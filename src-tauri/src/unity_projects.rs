@@ -262,7 +262,12 @@ pub(crate) fn has_bridge_package(path: &Path, packages: &[VpmPackage]) -> bool {
     if packages.iter().any(|package| package.name == name) {
         return true;
     }
-    if path.join("Packages").join(name).join("package.json").is_file() {
+    if path
+        .join("Packages")
+        .join(name)
+        .join("package.json")
+        .is_file()
+    {
         return true;
     }
     std::fs::read_to_string(path.join(UPM_MANIFEST))
@@ -445,7 +450,12 @@ pub(crate) fn build_list(
     let thumbs: HashMap<&str, (&Option<String>, &Option<String>)> = input
         .stored
         .iter()
-        .map(|row| (row.id.as_str(), (&row.thumbnail_path, &row.thumbnail_source)))
+        .map(|row| {
+            (
+                row.id.as_str(),
+                (&row.thumbnail_path, &row.thumbnail_source),
+            )
+        })
         .collect();
     let names: Vec<(String, String)> = candidates
         .iter()
@@ -486,7 +496,9 @@ pub(crate) fn build_list(
                 hidden: hidden.contains(id.as_str()),
                 avatars: input.links.get(id).cloned().unwrap_or_default(),
                 modified: facts.and_then(|facts| facts.modified),
-                thumbnail_path: thumbs.get(id.as_str()).and_then(|(path, _)| (*path).clone()),
+                thumbnail_path: thumbs
+                    .get(id.as_str())
+                    .and_then(|(path, _)| (*path).clone()),
                 thumbnail_version: None,
                 thumbnail_source: thumbs
                     .get(id.as_str())
@@ -1102,7 +1114,9 @@ mod tests {
             root.path(),
             "ViaVpm",
             "2022.3.22f1",
-            Some(r#"{"locked":{"com.vrchat.avatars":{"version":"3.10.6"},"app.vrclibman.unity":{"version":"0.9.3"}}}"#),
+            Some(
+                r#"{"locked":{"com.vrchat.avatars":{"version":"3.10.6"},"app.vrclibman.unity":{"version":"0.9.3"}}}"#,
+            ),
         );
         assert!(read_project(&via_vpm).unwrap().bridge_installed);
 

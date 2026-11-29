@@ -368,8 +368,9 @@ pub(crate) fn add_to_project_manifest(
     let text = std::fs::read_to_string(&manifest_path)
         .map_err(|_| "Packages/manifest.json を読めませんでした".to_string())?;
     let stripped = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    let mut root: Value = serde_json::from_str(stripped)
-        .map_err(|_| "Packages/manifest.json の形を読めないため、書き換えませんでした".to_string())?;
+    let mut root: Value = serde_json::from_str(stripped).map_err(|_| {
+        "Packages/manifest.json の形を読めないため、書き換えませんでした".to_string()
+    })?;
     let Some(object) = root.as_object_mut() else {
         return Err("Packages/manifest.json の形を読めないため、書き換えませんでした".into());
     };
@@ -377,7 +378,9 @@ pub(crate) fn add_to_project_manifest(
         .entry("dependencies".to_string())
         .or_insert_with(|| Value::Object(serde_json::Map::new()));
     let Some(deps) = deps_entry.as_object_mut() else {
-        return Err("Packages/manifest.json の dependencies を読めないため、書き換えませんでした".into());
+        return Err(
+            "Packages/manifest.json の dependencies を読めないため、書き換えませんでした".into(),
+        );
     };
     let reference = manifest_file_reference(package_dir)?;
     deps.insert(PACKAGE_NAME.to_string(), Value::String(reference));
@@ -840,13 +843,8 @@ fn handle_json(app: &AppHandle, route: Route, body: &str) -> Result<Value, (u16,
                 .iter()
                 .map(|package| (package.name.clone(), package.version.clone()))
                 .collect();
-            crate::unity_index_jobs::scan_project(
-                app,
-                &project.id,
-                Path::new(&project.path),
-                &vpm,
-            )
-            .map_err(internal)?;
+            crate::unity_index_jobs::scan_project(app, &project.id, Path::new(&project.path), &vpm)
+                .map_err(internal)?;
             project_reply(app, &project)
         }
         Route::Files => {
@@ -1033,8 +1031,8 @@ fn handle_json(app: &AppHandle, route: Route, body: &str) -> Result<Value, (u16,
                 crate::project_thumb::MAX_BRIDGE_BYTES,
             )
             .map_err(|error| bad_request(&error))?;
-            let prepared = crate::project_thumb::prepare_bytes(&raw)
-                .map_err(|error| bad_request(&error))?;
+            let prepared =
+                crate::project_thumb::prepare_bytes(&raw).map_err(|error| bad_request(&error))?;
             let source = if manual {
                 crate::project_thumb::SOURCE_MANUAL
             } else {
@@ -1363,7 +1361,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let project = root.path().join("Plum");
         std::fs::create_dir_all(project.join("Packages")).unwrap();
-        let pkg = Path::new(r"\\?\C:\Users\you\AppData\Local\app.vrclibman.desktop\unity-package\app.vrclibman.unity");
+        let pkg = Path::new(
+            r"\\?\C:\Users\you\AppData\Local\app.vrclibman.desktop\unity-package\app.vrclibman.unity",
+        );
         assert_eq!(
             manifest_file_reference(pkg).unwrap(),
             "file:C:/Users/you/AppData/Local/app.vrclibman.desktop/unity-package/app.vrclibman.unity"

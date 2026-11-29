@@ -904,9 +904,8 @@ pub(crate) fn project_contents(
 pub(crate) fn project_installed_counts(
     connection: &Connection,
 ) -> Result<HashMap<String, u32>, String> {
-    let mut statement = sql(connection.prepare(
-        "SELECT project_id FROM project_scans WHERE stale = 0 ORDER BY project_id",
-    ))?;
+    let mut statement = sql(connection
+        .prepare("SELECT project_id FROM project_scans WHERE stale = 0 ORDER BY project_id"))?;
     let projects: Vec<String> =
         sql(sql(statement.query_map([], |row| row.get(0)))?.collect::<Result<Vec<_>, _>>())?;
     let mut counts = HashMap::new();

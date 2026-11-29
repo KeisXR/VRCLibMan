@@ -978,10 +978,10 @@ fn respond_unity(
         return mcp_error(413, "指定が大きすぎます");
     }
     let text = match read_limited(request.as_reader(), limit).map(String::from_utf8) {
-            Ok(Ok(text)) => text,
-            Ok(Err(_)) => return mcp_error(400, "指定を読めません"),
-            Err(()) => return mcp_error(413, "指定が大きすぎます"),
-        };
+        Ok(Ok(text)) => text,
+        Ok(Err(_)) => return mcp_error(400, "指定を読めません"),
+        Err(()) => return mcp_error(413, "指定が大きすぎます"),
+    };
     // 記録は問い合わせの種類だけ。プロジェクト・商品名・パスは残さない。
     eprintln!("Unity の連携: {}", route.name());
     match unity_bridge::handle(app, route, &text) {
