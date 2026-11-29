@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { api } from "../api";
 import type { AvatarRecord, BaseBody, Knowledge } from "../types";
 import { errorText } from "../ui";
+import { confirmAction } from "../confirm";
 
 /** 一覧に一度に並べる上限。同梱の対応表は 900 件を超えるので、残りは検索で絞って出す。 */
 const LIST_LIMIT = 200;
@@ -117,28 +118,28 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [knowledge]);
 
-  function leaveAllowed() {
-    return !dirty || window.confirm("保存していない変更があります。破棄して移動しますか？");
+  async function leaveAllowed() {
+    return !dirty || await confirmAction("保存していない変更があります。破棄して移動しますか？");
   }
 
-  function openAvatar(next: AvatarDraft) {
-    if (!leaveAllowed()) return;
+  async function openAvatar(next: AvatarDraft) {
+    if (!await leaveAllowed()) return;
     setMode("avatars");
     setAvatar(next);
     setAvatarBase(next);
     setAliasInput("");
   }
 
-  function openBody(next: BodyDraft) {
-    if (!leaveAllowed()) return;
+  async function openBody(next: BodyDraft) {
+    if (!await leaveAllowed()) return;
     setMode("bodies");
     setBody(next);
     setBodyBase(next);
     setMemberQuery("");
   }
 
-  function switchMode(next: Mode) {
-    if (next === mode || !leaveAllowed()) return;
+  async function switchMode(next: Mode) {
+    if (next === mode || !await leaveAllowed()) return;
     if (mode === "avatars") { setAvatar(avatarBase); setAliasInput(""); } else setBody(bodyBase);
     setMode(next);
     setFilter("");
@@ -193,9 +194,9 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
     });
   }
 
-  function removeAvatar() {
+  async function removeAvatar() {
     if (!avatar.id || avatar.builtin) return;
-    if (!window.confirm("「" + avatarBase.displayName + "」を対応表から削除します。このアバターに結び付いた商品の対応は計算し直します。元に戻せません。続けますか？")) return;
+    if (!await confirmAction("「" + avatarBase.displayName + "」を対応表から削除します。このアバターに結び付いた商品の対応は計算し直します。元に戻せません。続けますか？")) return;
     void run(async () => {
       await api.deleteAvatar(avatar.id);
       setAvatar(NEW_AVATAR);
@@ -216,9 +217,9 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
     });
   }
 
-  function removeBody() {
+  async function removeBody() {
     if (!body.id) return;
-    if (!window.confirm("素体「" + bodyBase.displayName + "」を削除します。この素体に入っているアバターは素体なしになり、共通素体を通した衣装の表示が無くなります。初期データの素体は「デバッグ → 初期データを追加」で戻せます。続けますか？")) return;
+    if (!await confirmAction("素体「" + bodyBase.displayName + "」を削除します。この素体に入っているアバターは素体なしになり、共通素体を通した衣装の表示が無くなります。初期データの素体は「デバッグ → 初期データを追加」で戻せます。続けますか？")) return;
     void run(async () => {
       await api.deleteBaseBody(body.id);
       setBody(NEW_BODY);

@@ -4,6 +4,7 @@ import type { UnityBridgeStatus } from "../types";
 import { errorText } from "../ui";
 import type { NotifyOptions } from "../notice";
 import { SettingRow } from "./SettingRow";
+import { confirmAction } from "../confirm";
 
 /**
  * 設定の「Unity」節の中の「Unity の中から使う」（docs/unity-projects.md の段階 4）。
@@ -31,7 +32,7 @@ export function UnityBridgeSettings({ onNotify, onFail }: { onNotify: (message: 
   }
 
   async function regenerate() {
-    if (!window.confirm("接続用のコードを作り直します。開いている Unity の窓は、次の操作から新しいコードを使います。")) return;
+    if (!await confirmAction("接続用のコードを作り直します。開いている Unity の窓は、次の操作から新しいコードを使います。")) return;
     setBusy(true);
     try {
       await api.regenerateUnityBridgeToken();
