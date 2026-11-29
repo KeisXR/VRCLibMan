@@ -67,7 +67,9 @@ export function AgentSettings({ onNotify, onFail }: { onNotify: (message: string
         </SettingRow>
         <AgentClients onNotify={onNotify} onFail={onFail} />
         <SettingRow id="settings-ai-agent-config" label="接続用のコード" help="AI エージェントは、このアプリが用意したコードで接続します。作り直すと、つながっているエージェントは次の問い合わせから新しいコードを使います。">
-          <button className="button secondary" type="button" disabled={busy} onClick={() => void regenerate()}>接続用のコードを作り直す</button>
+          <div className="inline-control">
+            <button className="button secondary" type="button" disabled={busy} onClick={() => void regenerate()}>接続用のコードを作り直す</button>
+          </div>
         </SettingRow>
         <details className="settings-details" id="settings-ai-agent-about">
           <summary>AI エージェントに渡すもの</summary>
