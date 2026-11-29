@@ -3,12 +3,13 @@ import { api, chooseFolder, chooseProjectThumbnail, revealInFolder } from "../ap
 import { useShell } from "../App";
 import { UnityBridgePrompt, useOpenUnityProject, useUnityProjects } from "../components/UnityProjects";
 import type { AvatarCard, UnityProject } from "../types";
-import { errorText } from "../ui";
+import { ProgressTrack, errorText } from "../ui";
 import {
   PROJECT_KIND_LABEL,
   type ProjectGroupMode,
   type ProjectKindFilter,
   type ProjectViewMode,
+  backgroundSyncProgress,
   canOpenProject,
   filterProjects,
   groupProjects,
@@ -22,8 +23,9 @@ import {
 
 /** Unity プロジェクトの一覧（docs/unity-projects.md）。フォルダは読むだけ。 */
 export function ProjectsPage() {
-  const { fail, notify } = useShell();
+  const { fail, notify, progressBoard } = useShell();
   const { list, loading, error, reload, apply } = useUnityProjects();
+  const bgSync = backgroundSyncProgress(progressBoard);
   const { open, opening } = useOpenUnityProject();
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState<ProjectKindFilter>("all");
@@ -177,6 +179,12 @@ export function ProjectsPage() {
       </div>
 
       {error && <p className="note note-strong">{error}</p>}
+      {bgSync && (
+        <div className="project-bg-sync" role="status">
+          <span className="meta">{bgSync.message}</span>
+          <ProgressTrack current={bgSync.current} total={bgSync.total} label={bgSync.message} state={bgSync.state} />
+        </div>
+      )}
       {showBridgeBanner && (
         <UnityBridgePrompt
           scope="list"

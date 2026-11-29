@@ -2053,7 +2053,18 @@ function previewFileSize(path: string): number | null {
 }
 
 /** AI エージェント連携の見本。実際の受信口は無い。 */
-const previewMcp = { enabled: false, includeAdult: false, allowDownload: false, command: "C:\\Program Files\\VRCLibMan\\VRCLibMan.exe" };
+const previewMcp = {
+  enabled: false,
+  permissions: {
+    allowLibrary: true,
+    allowFiles: true,
+    allowUnityProject: true,
+    download: "off" as "off" | "ask" | "auto",
+    allowUnityImport: false,
+    includeAdult: false,
+  },
+  command: "C:\Program Files\VRCLibMan\VRCLibMan.exe",
+};
 const previewUnityBridge = { enabled: false, autoThumb: false, folder: "", version: "0.9.3" };
 
 /** AI エージェントの見本。実際のファイルには書かない。 */
@@ -2517,12 +2528,20 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
     case "unity_editors":
       return previewUnityStatus() as T;
     case "mcp_status":
-      return { ...previewMcp } as T;
-    case "set_mcp_settings":
+      return { ...previewMcp, permissions: { ...previewMcp.permissions } } as T;
+    case "set_mcp_settings": {
+      const next = (args.permissions ?? {}) as Record<string, unknown>;
       previewMcp.enabled = Boolean(args.enabled);
-      previewMcp.includeAdult = Boolean(args.includeAdult);
-      previewMcp.allowDownload = Boolean(args.allowDownload);
-      return { ...previewMcp } as T;
+      previewMcp.permissions = {
+        allowLibrary: next.allowLibrary !== false,
+        allowFiles: next.allowFiles !== false,
+        allowUnityProject: next.allowUnityProject !== false,
+        download: next.download === "ask" || next.download === "auto" ? next.download : "off",
+        allowUnityImport: Boolean(next.allowUnityImport),
+        includeAdult: Boolean(next.includeAdult),
+      };
+      return { ...previewMcp, permissions: { ...previewMcp.permissions } } as T;
+    }
     case "regenerate_mcp_token":
       return undefined as T;
     case "unity_bridge_status":

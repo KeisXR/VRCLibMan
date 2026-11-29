@@ -1,4 +1,5 @@
 import { mediaSrc } from "./media";
+import type { ProgressBoard, ProgressEntry } from "./progress";
 import type { AvatarCard, InstallVerdict, ProjectContents, ProjectProduct, UnityProject } from "./types";
 
 /** 判断だけの補助。業務の判定（開けるか、どの Unity か）は Rust の `unity_projects.rs` が持つ。 */
@@ -267,4 +268,14 @@ export function linkableProjects(projects: UnityProject[], avatarId: string): Un
 export function vpmPackageLabel(name: string, names: Record<string, string> | undefined): string {
   const display = names?.[name]?.trim();
   return display && display !== name ? `${display}（${name}）` : name;
+}
+
+/** 裏で走っている Unity パッケージ索引作り・プロジェクト照合の進捗。動いていなければ null。 */
+export function backgroundSyncProgress(board: ProgressBoard | undefined): ProgressEntry | null {
+  if (!board) return null;
+  for (const job of ["unity-project-sync", "unity-index"]) {
+    const entry = board.jobs[job];
+    if (entry && entry.state === "running") return entry;
+  }
+  return null;
 }

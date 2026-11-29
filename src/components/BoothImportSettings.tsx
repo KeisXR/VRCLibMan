@@ -9,6 +9,7 @@ import type {
 } from "../types";
 import { errorText } from "../ui";
 import { ImportMethodWizard } from "./ImportMethodWizard";
+import { confirmAction } from "../confirm";
 
 export const EXTENSION_RELEASES_URL =
   "https://github.com/KeisXR/VRCLibMan/releases";
@@ -238,7 +239,7 @@ export function BoothImportSettings({
 
   async function regenerate() {
     if (
-      !window.confirm(
+      !await confirmAction(
         "コードを作り直すと、貼ってあるコードは使えなくなり、結び付いた拡張も外れます。",
       )
     )

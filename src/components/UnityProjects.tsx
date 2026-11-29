@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, onUnityIndexChanged, onUnityProjectsChanged } from "../api";
 import { useShell } from "../App";
+import { confirmAction } from "../confirm";
 import type { UnityProject, UnityProjectList } from "../types";
 import { errorText } from "../ui";
 import { canOpenProject, linkableProjects, markProjectId, projectDetailHref, projectStateNote } from "../unityProjects";
@@ -226,9 +227,9 @@ export function UnityBridgePrompt({
 
   const installAll = async () => {
     if (
-      !window.confirm(
+      !(await confirmAction(
         `未導入の ${projects.length} 件のプロジェクトの Packages/manifest.json に VRCLibMan の Unity エディタ拡張を追加します。続けますか？`,
-      )
+      ))
     ) {
       return;
     }

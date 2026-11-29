@@ -6,6 +6,7 @@ import type { AvatarHit } from "../avatarSearch";
 import { CATEGORIES, CATEGORY_LABEL, GENRE_LABEL, genresForCategory } from "../types";
 import type { ProductEditView, ProductUpdate, PurchasedEditions } from "../types";
 import { Thumb, errorText } from "../ui";
+import { confirmAction } from "../confirm";
 
 function sameSet(left: ReadonlySet<string>, right: readonly string[]): boolean {
   return left.size === right.length && right.every((id) => left.has(id));
@@ -124,7 +125,7 @@ function EditForm({
   }
 
   async function markOwned() {
-    if (!window.confirm("この商品を、持っているアバター本体として記録します。")) return;
+    if (!await confirmAction("この商品を、持っているアバター本体として記録します。")) return;
     setBusy(true);
     try {
       await api.markOwnedAvatar(product.boothId);
@@ -260,11 +261,11 @@ export function ProductEditDialog({ boothId, onClose }: { boothId: string; onClo
 
   // 変更があるときだけ、捨ててよいかを尋ねる。誤って Escape を押しても、選び直した対応アバターを失わないため。
   const confirmDiscard = useCallback(
-    () => !dirtyRef.current || window.confirm("保存していない変更があります。変更を捨てて閉じますか？"),
+    async () => !dirtyRef.current || await confirmAction("保存していない変更があります。変更を捨てて閉じますか？"),
     [],
   );
-  const cancel = useCallback(() => {
-    if (confirmDiscard()) onClose();
+  const cancel = useCallback(async () => {
+    if (await confirmDiscard()) onClose();
   }, [confirmDiscard, onClose]);
 
   useEffect(() => {
@@ -303,11 +304,14 @@ export function ProductEditDialog({ boothId, onClose }: { boothId: string; onClo
         // ブラウザが取り消しを許さず、確認で「いいえ」と答えても閉じてしまうため。
         if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
         event.preventDefault();
-        cancel();
+        void cancel();
       }}
       onCancel={(event) => {
         // キー以外の閉じる要求。取り消せるときだけ確かめ、やめたら開いたままにする。
-        if (event.cancelable && !confirmDiscard()) event.preventDefault();
+        // 答えは後から届くので、変更があるときはいったん閉じずにおき、捨ててよいと答えたら閉じる。
+        if (!event.cancelable || !dirtyRef.current) return;
+        event.preventDefault();
+        void cancel();
       }}
       onClose={onClose}
     >

@@ -1,29 +1,89 @@
-//! 導入済みの判定の索引を作るワーカーと、コマンドから使う入口（docs/unity-projects.md の段階 2）。
+//! 導入済みの判定の索引作りと、Unity プロジェクトとのバックグラウンド照合を行うワーカー（docs/unity-projects.md の段階 2）。
 //!
-//! - 索引を作るのは専用のワーカー 1 本。起動の少しあと、ダウンロードの完了、フォルダスキャンの完了で起き、
-//!   まだ読んでいない・変わったファイルだけを読む。分類・全取得・ダウンロードの最中は待つ。
-//! - `library.sqlite` のロックは、対象のファイルを並べるあいだだけ持つ。読むのはロックの外。
-//! - 進捗（`job-progress` の `unity-index`）は、読むファイルがあるときだけ送る。
+//! - 索引作りとプロジェクト照合は専用のワーカー 1 本で行う。起動の少しあと、ダウンロード・スキャン・自動整理の完了、
+//!   プロジェクトの追加・結び付けのあと、および定期チェックで起き、未調査・古い・更新されたプロジェクトを裏で順に照合する。
+//! - 分類・全取得・ダウンロード・前面の手動スキャンの最中は次のファイル／次のプロジェクトの前で譲り、終わったら再開する。
+//! - `library.sqlite` のロックは対象のファイルを並べるあいだだけ持つ。読むのはロックの外。
+//! - 裏で動く進捗（`unity-index`・`unity-project-sync`）は `background: true` で送り、上部の帯とアプリ更新の作業中を邪魔しない。
 
 use crate::AppState;
 use crate::progress::ProgressGuard;
 use crate::unity_index_store::{self as store, Source};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
-use std::sync::mpsc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 pub(crate) const JOB: &str = "unity-index";
+pub(crate) const PROJECT_SYNC_JOB: &str = "unity-project-sync";
 /// 索引が変わった・プロジェクトを調べたあとに送る。画面は読み直す。
 pub(crate) const CHANGED_EVENT: &str = "unity-index-changed";
 /// 起動直後はほかの仕事を先に通す。
 const STARTUP_DELAY: Duration = Duration::from_secs(20);
 /// ほかの仕事の最中に起きたら、この間をおいて試し直す。
 const BUSY_RETRY: Duration = Duration::from_secs(60);
+/// すべて最新のときに、ALCOM の増減やプロジェクトの更新を見直す間隔。
+const PERIODIC_INTERVAL: Duration = Duration::from_secs(10 * 60);
+/// パッケージを渡した直後は Unity の Import 画面の操作を待ってから裏で調べ直す。
+const STALE_RECHECK_DELAY: Duration = Duration::from_secs(90);
+/// 続けて複数のプロジェクトを調べるとき、ディスクを占有しすぎないよう少し空ける。
+const BETWEEN_PROJECTS: Duration = Duration::from_millis(100);
 
 struct Worker {
     wake: mpsc::SyncSender<()>,
+    index_dirty: Arc<AtomicBool>,
+}
+
+/// 前面の操作（手動「調べ直す」・エディタ拡張の scan）が `PASS` を待っている／使っている件数。
+/// 0 でない間、バックグラウンドワーカーは次のファイル／次のプロジェクトの前で譲る。
+static FOREGROUND_WAITERS: AtomicUsize = AtomicUsize::new(0);
+
+struct ForegroundGuard;
+
+impl ForegroundGuard {
+    fn acquire() -> Self {
+        FOREGROUND_WAITERS.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for ForegroundGuard {
+    fn drop(&mut self) {
+        FOREGROUND_WAITERS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn foreground_waiting() -> bool {
+    FOREGROUND_WAITERS.load(Ordering::SeqCst) > 0
+}
+
+fn deferred_projects() -> &'static Mutex<HashMap<String, Instant>> {
+    static DEFERRED: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    DEFERRED.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn defer_project(project_id: &str, until: Instant) {
+    let mut map = deferred_projects()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    map.insert(project_id.to_string(), until);
+}
+
+fn clear_deferred(project_id: &str) {
+    let mut map = deferred_projects()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    map.remove(project_id);
+}
+
+fn snapshot_deferred(now: Instant) -> HashMap<String, Instant> {
+    let mut map = deferred_projects()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    map.retain(|_, until| *until > now);
+    map.clone()
 }
 
 pub(crate) fn index_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -313,10 +373,83 @@ fn busy(app: &AppHandle) -> bool {
         || crate::browser::download_job_armed()
 }
 
+/// プロジェクト 1 件を照合し直す必要があるか。
+/// 未調査・古い（索引変更や受け渡し後）・`Assets` 配下のツリーや `vpm-manifest.json` のスタンプが変わったとき真。
+/// 上限で途中までしか歩けなかったプロジェクト（`complete == false`）だけでは繰り返さない。
+/// 一時的な読み取り不能や時間切れで `Assets` のスタンプが取れなかった（`None`）ときは、スタンプ不一致だけでは再走査しない。
+pub(crate) fn project_needs_scan(
+    state: Option<&store::ProjectScanState>,
+    stamps: (Option<i64>, Option<i64>),
+) -> bool {
+    let Some(state) = state else {
+        return true;
+    };
+    if state.stale {
+        return true;
+    }
+    let assets_changed = stamps.0.is_some() && state.assets_stamp != stamps.0;
+    assets_changed || state.vpm_stamp != stamps.1
+}
+
+/// バックグラウンド照合で調べるプロジェクトを優先順に選ぶ。
+/// - 対象はフォルダが読めて隠していないプロジェクトだけ。
+/// - パッケージを渡した直後のクールダウン（`deferred`）中のものは今回飛ばし、最短の解除時刻を返す。
+/// - 並びは「開いている → 開いているかも → アバターと結び付け済み → 元の順（更新が新しい順）」。
+pub(crate) fn select_projects_to_scan<'a>(
+    projects: &'a [crate::unity_projects::UnityProject],
+    states: &HashMap<String, store::ProjectScanState>,
+    stamps: impl Fn(&Path) -> (Option<i64>, Option<i64>),
+    deferred: &HashMap<String, Instant>,
+    now: Instant,
+) -> (
+    Vec<&'a crate::unity_projects::UnityProject>,
+    Option<Instant>,
+) {
+    let mut selected: Vec<&crate::unity_projects::UnityProject> = Vec::new();
+    let mut next_deferred: Option<Instant> = None;
+    for project in projects {
+        if project.state != "ok" || project.hidden {
+            continue;
+        }
+        let state = states.get(&project.id);
+        // 未調査・stale はディスクを歩かずに判定できる。
+        let needs = match state {
+            None => true,
+            Some(saved) if saved.stale => true,
+            Some(saved) => project_needs_scan(Some(saved), stamps(Path::new(&project.path))),
+        };
+        if !needs {
+            continue;
+        }
+        if let Some(&until) = deferred.get(&project.id)
+            && until > now
+        {
+            next_deferred = Some(match next_deferred {
+                Some(earliest) => earliest.min(until),
+                None => until,
+            });
+            continue;
+        }
+        selected.push(project);
+    }
+    // 安定ソートで元の並び（`Assets` の更新日時が新しい順）を残す。
+    selected.sort_by_key(|project| {
+        let running = match project.running {
+            "open" => 0u8,
+            "maybe" => 1,
+            _ => 2,
+        };
+        let linked = u8::from(project.avatars.is_empty());
+        (running, linked)
+    });
+    (selected, next_deferred)
+}
+
 /// 索引を新しくする。`PASS` のロックを取ってから呼ぶ。読んだ数を返す。
 pub(crate) fn refresh_index(
     app: &AppHandle,
     connection: &mut rusqlite::Connection,
+    background: bool,
 ) -> Result<usize, String> {
     let candidates = {
         let state = app.state::<AppState>();
@@ -345,7 +478,14 @@ pub(crate) fn refresh_index(
         &picked.keep,
         |done, total| {
             let mut slot = progress.borrow_mut();
-            let guard = slot.get_or_insert_with(|| ProgressGuard::new(app.clone(), JOB));
+            let guard = slot.get_or_insert_with(|| {
+                let guard = ProgressGuard::new(app.clone(), JOB);
+                if background {
+                    guard.background()
+                } else {
+                    guard
+                }
+            });
             guard.update(
                 done as u32,
                 total as u32,
@@ -357,7 +497,7 @@ pub(crate) fn refresh_index(
                 ),
             );
         },
-        || busy(app),
+        || busy(app) || (background && foreground_waiting()),
     );
     if let Some(progress) = progress.borrow().as_ref() {
         match &counted {
@@ -376,22 +516,121 @@ pub(crate) fn refresh_index(
     Ok(read)
 }
 
-fn run_pass(app: &AppHandle) -> Result<bool, String> {
-    if busy(app) {
-        return Ok(false);
-    }
-    let _pass = store::PASS
-        .lock()
-        .map_err(|_| "索引を更新できません".to_string())?;
-    let mut connection = store::open(&index_path(app)?)?;
-    refresh_index(app, &mut connection)?;
-    Ok(!busy(app))
+enum NextWait {
+    /// 途中で新しいライブラリ更新が来たため、すぐ次のパスで索引からやり直す。
+    Now,
+    /// ほかの仕事に譲ったので、少しおいて続きを読む。
+    Retry(Duration),
+    /// すべて済んだ。次の定期確認（またはクールダウン解除）まで待つ。
+    Idle(Duration),
 }
 
-/// ワーカーを始める。起動の少しあとに 1 回、以降は `wake` で起きる。
+fn idle_wait(next_deferred: Option<Instant>) -> NextWait {
+    let wait = match next_deferred {
+        Some(until) => until
+            .saturating_duration_since(Instant::now())
+            .clamp(Duration::from_secs(1), PERIODIC_INTERVAL),
+        None => PERIODIC_INTERVAL,
+    };
+    NextWait::Idle(wait)
+}
+
+fn run_pass(app: &AppHandle, index_dirty: &AtomicBool) -> Result<NextWait, String> {
+    if busy(app) || foreground_waiting() {
+        return Ok(NextWait::Retry(BUSY_RETRY));
+    }
+    index_dirty.store(false, Ordering::SeqCst);
+    {
+        let _pass = store::PASS
+            .lock()
+            .map_err(|_| "索引を更新できません".to_string())?;
+        let mut connection = store::open(&index_path(app)?)?;
+        refresh_index(app, &mut connection, true)?;
+    }
+    if busy(app) || foreground_waiting() {
+        return Ok(NextWait::Retry(BUSY_RETRY));
+    }
+    let list = crate::commands::unity_project_list_blocking(app)?;
+    let states = read(app, store::scan_states)?;
+    let now = Instant::now();
+    let deferred = snapshot_deferred(now);
+    let (targets, next_deferred) = select_projects_to_scan(
+        &list.projects,
+        &states,
+        store::project_stamps,
+        &deferred,
+        now,
+    );
+    if targets.is_empty() {
+        return Ok(idle_wait(next_deferred));
+    }
+    let total = targets.len() as u32;
+    let progress = ProgressGuard::new(app.clone(), PROJECT_SYNC_JOB).background();
+    let mut done: u32 = 0;
+    for (index, project) in targets.iter().enumerate() {
+        if index_dirty.load(Ordering::SeqCst) {
+            progress.done_with(done, format!("Unity プロジェクト {done} 件を照合しました"));
+            return Ok(NextWait::Now);
+        }
+        if busy(app) || foreground_waiting() {
+            progress.cancel("ほかの作業を優先して一時停止しました");
+            return Ok(NextWait::Retry(BUSY_RETRY));
+        }
+        progress.update(
+            done,
+            total,
+            crate::progress::counted_message("Unity プロジェクトを照合しています", done, total, ""),
+        );
+        let vpm: Vec<(String, String)> = project
+            .packages
+            .iter()
+            .map(|package| (package.name.clone(), package.version.clone()))
+            .collect();
+        let project_path = Path::new(&project.path);
+        let scanned = {
+            let _pass = store::PASS
+                .lock()
+                .map_err(|_| "索引を更新できません".to_string())?;
+            let mut connection = store::open(&index_path(app)?)?;
+            let state = store::project_scan_state(&connection, &project.id)?;
+            let needs = match state.as_ref() {
+                None => true,
+                Some(saved) if saved.stale => true,
+                Some(saved) => project_needs_scan(Some(saved), store::project_stamps(project_path)),
+            };
+            if needs {
+                // 1 件だけ失敗しても残りのプロジェクトの照合は続ける（プロジェクト名・パスはログに出さない）。
+                match store::scan_project(&mut connection, &project.id, project_path, &vpm) {
+                    Ok(()) => {
+                        clear_deferred(&project.id);
+                        true
+                    }
+                    Err(_) => false,
+                }
+            } else {
+                false
+            }
+        };
+        done += 1;
+        if scanned {
+            let _ = app.emit(CHANGED_EVENT, ());
+        }
+        if index + 1 < targets.len() {
+            std::thread::sleep(BETWEEN_PROJECTS);
+        }
+    }
+    progress.done_with(done, format!("Unity プロジェクト {done} 件を照合しました"));
+    Ok(idle_wait(next_deferred))
+}
+
+/// ワーカーを始める。起動の少しあとに 1 回、以降は `wake` や定期チェックで起きる。
 pub(crate) fn start(app: &AppHandle) {
     let (sender, receiver) = mpsc::sync_channel(1);
-    app.manage(Worker { wake: sender });
+    let index_dirty = Arc::new(AtomicBool::new(false));
+    app.manage(Worker {
+        wake: sender,
+        index_dirty: Arc::clone(&index_dirty),
+    });
     let app = app.clone();
     std::thread::spawn(move || {
         let mut wait = STARTUP_DELAY;
@@ -400,53 +639,92 @@ pub(crate) fn start(app: &AppHandle) {
                 Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
-            wait = match run_pass(&app) {
-                // ほかの仕事に譲ったので、少しおいて続きを読む。
-                Ok(false) => BUSY_RETRY,
-                // 次は起こされるまで待つ。
-                Ok(true) | Err(_) => Duration::from_secs(24 * 60 * 60),
+            wait = match run_pass(&app, &index_dirty) {
+                Ok(NextWait::Now) => {
+                    let _ = receiver.try_recv();
+                    Duration::ZERO
+                }
+                Ok(NextWait::Retry(duration)) | Ok(NextWait::Idle(duration)) => duration,
+                Err(_) => BUSY_RETRY,
             };
         }
     });
 }
 
-/// 索引を作り直すよう起こす（ダウンロードやスキャンのあと）。
+/// 索引を作り直し、プロジェクトも照合するよう起こす（ダウンロードやスキャンのあと）。
 pub(crate) fn wake(app: &AppHandle) {
+    if let Some(worker) = app.try_state::<Worker>() {
+        worker.index_dirty.store(true, Ordering::SeqCst);
+        let _ = worker.wake.try_send(());
+    }
+}
+
+/// プロジェクト側の変化（追加・結び付け・クールダウン登録・前面スキャン終了）でワーカーを起こす。
+/// 進行中の別プロジェクト照合を中断させないよう、`index_dirty` は立てない。
+pub(crate) fn wake_projects(app: &AppHandle) {
     if let Some(worker) = app.try_state::<Worker>() {
         let _ = worker.wake.try_send(());
     }
 }
 
 /// プロジェクトを調べる。索引を先に新しくしてから、`Assets` を歩く。
+/// `force` が偽のときは、待っている間に裏の照合が終わって最新になっていれば再走査せずに返す。
 pub(crate) fn scan_project(
     app: &AppHandle,
     project_id: &str,
     project_path: &Path,
     vpm: &[(String, String)],
+    force: bool,
 ) -> Result<store::ProjectContents, String> {
-    let _pass = store::PASS
-        .lock()
-        .map_err(|_| "索引を更新できません".to_string())?;
-    let mut connection = store::open(&index_path(app)?)?;
-    refresh_index(app, &mut connection)?;
-    let progress = ProgressGuard::new(app.clone(), "unity-project-scan");
-    progress.update(0, 0, "プロジェクトを調べています");
-    match store::scan_project(&mut connection, project_id, project_path, vpm) {
-        Ok(()) => progress.done("プロジェクトを調べました"),
-        Err(error) => {
-            progress.fail(error.clone());
-            return Err(error);
+    let fg = ForegroundGuard::acquire();
+    clear_deferred(project_id);
+    let result = (|| -> Result<store::ProjectContents, String> {
+        let _pass = store::PASS
+            .lock()
+            .map_err(|_| "索引を更新できません".to_string())?;
+        let mut connection = store::open(&index_path(app)?)?;
+        refresh_index(app, &mut connection, false)?;
+        let should_scan = if force {
+            true
+        } else {
+            let state = store::project_scan_state(&connection, project_id)?;
+            match state.as_ref() {
+                None => true,
+                Some(saved) if saved.stale => true,
+                Some(saved) => project_needs_scan(Some(saved), store::project_stamps(project_path)),
+            }
+        };
+        if should_scan {
+            let progress = ProgressGuard::new(app.clone(), "unity-project-scan");
+            progress.update(0, 0, "プロジェクトを調べています");
+            match store::scan_project(&mut connection, project_id, project_path, vpm) {
+                Ok(()) => progress.done("プロジェクトを調べました"),
+                Err(error) => {
+                    progress.fail(error.clone());
+                    return Err(error);
+                }
+            }
+            let contents = store::project_contents(&connection, project_id)?;
+            let _ = app.emit(CHANGED_EVENT, ());
+            Ok(contents)
+        } else {
+            store::project_contents(&connection, project_id)
         }
+    })();
+    drop(fg);
+    // 前面のスキャンで一時停止させていたバックグラウンド照合があれば再開させる。
+    if !foreground_waiting() {
+        wake_projects(app);
     }
-    let contents = store::project_contents(&connection, project_id)?;
-    let _ = app.emit(CHANGED_EVENT, ());
-    Ok(contents)
+    result
 }
 
 /// そのプロジェクトへパッケージを渡したので、前に調べた結果を古いとする。索引を書くほかの仕事と同じく
 /// `PASS` を取ってから書く。調べている最中なら調べ終えてから書くので、調べ終わりの書き込みで「古い」が
 /// 消えない。調べ終わるまで「Unityで開く」を待たせないよう、別のスレッドで行う。
+/// Import 画面の操作を待ってから裏で自動的に調べ直すよう、クールダウンを置いてワーカーを起こす。
 pub(crate) fn mark_project_stale(app: &AppHandle, project_id: String) {
+    defer_project(&project_id, Instant::now() + STALE_RECHECK_DELAY);
     let app = app.clone();
     std::thread::spawn(move || {
         let _pass = store::PASS
@@ -458,6 +736,7 @@ pub(crate) fn mark_project_stale(app: &AppHandle, project_id: String) {
         match marked {
             Ok(()) => {
                 let _ = app.emit(CHANGED_EVENT, ());
+                wake_projects(&app);
             }
             Err(error) => {
                 eprintln!("[unity-index] 渡したプロジェクトの結果を古いとできません: {error}")
@@ -495,6 +774,124 @@ mod tests {
                 && is_package_source("x.ZIP")
                 && !is_package_source("x.png")
         );
+    }
+
+    #[test]
+    fn background_selection_prioritizes_open_and_linked_and_respects_defer() {
+        use crate::unity_projects::{ProjectAvatar, UnityProject};
+        let make =
+            |id: &str, running: &'static str, linked: bool, hidden: bool, state: &'static str| {
+                UnityProject {
+                    id: id.into(),
+                    name: id.into(),
+                    path: format!("/p/{id}"),
+                    state,
+                    version: "2022.3.22f1".into(),
+                    kind: "avatar",
+                    packages: Vec::new(),
+                    source: "alcom",
+                    hidden,
+                    running,
+                    editor_available: true,
+                    avatars: if linked {
+                        vec![ProjectAvatar {
+                            id: "a".into(),
+                            name: "A".into(),
+                        }]
+                    } else {
+                        Vec::new()
+                    },
+                    modified: Some(100),
+                    thumbnail_path: None,
+                    thumbnail_version: None,
+                    thumbnail_source: None,
+                    installed_count: None,
+                    bridge_installed: false,
+                }
+            };
+        let projects = vec![
+            make("fresh", "closed", true, false, "ok"),
+            make("plain", "closed", false, false, "ok"),
+            make("linked", "closed", true, false, "ok"),
+            make("open", "open", false, false, "ok"),
+            make("maybe", "maybe", false, false, "ok"),
+            make("stale_now", "closed", false, false, "ok"),
+            make("deferred_early", "open", true, false, "ok"),
+            make("deferred_late", "closed", false, false, "ok"),
+            make("assets_changed", "closed", false, false, "ok"),
+            make("vpm_changed", "closed", false, false, "ok"),
+            make("incomplete_ok", "closed", false, false, "ok"),
+            make("hidden", "open", true, true, "ok"),
+            make("missing", "closed", true, false, "missing"),
+        ];
+        let mut states = HashMap::new();
+        let state = |stale: bool, complete: bool, assets: Option<i64>, vpm: Option<i64>| {
+            store::ProjectScanState {
+                scanned_at: 50,
+                complete,
+                stale,
+                assets_stamp: assets,
+                vpm_stamp: vpm,
+            }
+        };
+        states.insert("fresh".into(), state(false, true, Some(100), Some(200)));
+        states.insert("stale_now".into(), state(true, true, Some(100), Some(200)));
+        states.insert(
+            "deferred_early".into(),
+            state(true, true, Some(100), Some(200)),
+        );
+        states.insert(
+            "deferred_late".into(),
+            state(true, true, Some(100), Some(200)),
+        );
+        states.insert(
+            "assets_changed".into(),
+            state(false, true, Some(99), Some(200)),
+        );
+        states.insert(
+            "vpm_changed".into(),
+            state(false, true, Some(100), Some(199)),
+        );
+        // 途中まで（complete == false）でも、変更が無ければ自動で繰り返さない。
+        states.insert(
+            "incomplete_ok".into(),
+            state(false, false, Some(100), Some(200)),
+        );
+
+        let now = Instant::now();
+        let early = now + Duration::from_secs(30);
+        let late = now + Duration::from_secs(80);
+        let mut deferred = HashMap::new();
+        deferred.insert("deferred_early".into(), early);
+        deferred.insert("deferred_late".into(), late);
+        // 期限切れの defer は対象に含める。
+        deferred.insert("stale_now".into(), now);
+
+        let (selected, next_deferred) = select_projects_to_scan(
+            &projects,
+            &states,
+            |_| (Some(100), Some(200)),
+            &deferred,
+            now,
+        );
+        let ids: Vec<&str> = selected.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "open",
+                "maybe",
+                "linked",
+                "plain",
+                "stale_now",
+                "assets_changed",
+                "vpm_changed",
+            ]
+        );
+        assert_eq!(next_deferred, Some(early));
+        // Assets スタンプ取得が時間切れ等で None のときは、stale でなければ再走査しない。
+        let fresh = state(false, true, Some(100), Some(200));
+        assert!(!project_needs_scan(Some(&fresh), (None, Some(200))));
+        assert!(project_needs_scan(Some(&fresh), (None, Some(201))));
     }
 
     fn at(root: &str, rest: &str) -> String {

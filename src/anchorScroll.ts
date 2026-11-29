@@ -92,8 +92,8 @@ export type SettingsSectionId =
 
 /** 画面（`#/import` など）を開き、その中の節までスクロールする。その画面にいるときは、その場でなめらかに動かす。 */
 export function openPageSection(hash: string, section: string): void {
-  const page = (value: string) => value.replace(/^#/, "").split("/").filter(Boolean)[0] ?? "";
-  const here = page(window.location.hash) === page(hash);
+  const norm = (value: string) => value.replace(/^#/, "").replace(/\/+$/, "") || "/";
+  const here = norm(window.location.hash) === norm(hash);
   if (!here) window.location.hash = hash;
   scrollToAnchor(section, { smooth: here });
 }

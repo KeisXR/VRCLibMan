@@ -34,6 +34,7 @@ import {
   placeLabelForFile,
   useRemoteProductProbe,
 } from "../remoteProductProbe";
+import { confirmAction } from "../confirm";
 
 /** 統合の確認。統合元は消え、元に戻す操作は無い。 */
 export function mergeConfirmText(from: string, into: string): string {
@@ -172,7 +173,7 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
   async function merge() {
     if (!detail || !intoId) return;
     const into = knowledge?.avatars.find((avatar) => avatar.id === intoId)?.displayName ?? intoId;
-    if (!window.confirm(mergeConfirmText(detail.displayName, into))) return;
+    if (!await confirmAction(mergeConfirmText(detail.displayName, into))) return;
     try {
       await api.mergeAvatars(detail.id, intoId);
       notify("アバターを統合し、対応づけをやり直しました");

@@ -176,6 +176,31 @@ test("the edit dialog sends 「自動」 and says when no avatar matches", async
     await escape(edited);
     assert.deepEqual([closed, asked.length], [2, 2], "an accepted discard closes");
     await act(async () => { root.render(null); });
+
+    // キー以外の閉じる要求（dialog の cancel イベント）。確認の答えは後から届くので、
+    // 変更があるときはいったん閉じるのを止め、答えを待ってから閉じる。
+    const requestClose = async () => {
+      const event = new window.Event("cancel", { cancelable: true });
+      await act(async () => {
+        document.querySelector("dialog").dispatchEvent(event);
+        await tick();
+      });
+      return event;
+    };
+    await openCounting();
+    const untouched = await requestClose();
+    assert.deepEqual([untouched.defaultPrevented, asked.length], [false, 2], "without changes the dialog closes on its own, unasked");
+    await act(async () => { root.render(null); });
+
+    await openCounting();
+    await change(document.querySelector('select[aria-label="ジャンル"]'), "");
+    answer = false;
+    const declined = await requestClose();
+    assert.deepEqual([declined.defaultPrevented, closed, asked.length], [true, 2, 3], "a declined discard keeps the dialog open");
+    answer = true;
+    const accepted = await requestClose();
+    assert.deepEqual([accepted.defaultPrevented, closed, asked.length], [true, 3, 4], "an accepted discard closes after the answer");
+    await act(async () => { root.render(null); });
   } finally {
     await server.close();
   }

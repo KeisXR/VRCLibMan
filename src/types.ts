@@ -872,12 +872,29 @@ export interface UnityBridgeStatus {
   error?: string;
 }
 
+/** AI エージェントからの BOOTH ダウンロードの許可段階。 */
+export type DownloadPermission = "off" | "ask" | "auto";
+
+/** AI エージェントに許可する操作ごとの権限。 */
+export interface McpPermissions {
+  /** ライブラリの閲覧（検索・アバター一覧・対応アセット） */
+  allowLibrary: boolean;
+  /** 手元ファイル・パスの閲覧（保存パスと zip の中身） */
+  allowFiles: boolean;
+  /** Unity プロジェクト情報の閲覧（導入済み・未導入の確認） */
+  allowUnityProject: boolean;
+  /** BOOTH からの 1 ファイルダウンロード（許可しない / 確認してから / 確認なし） */
+  download: DownloadPermission;
+  /** Unity へのインポート（Import 画面へ渡す） */
+  allowUnityImport: boolean;
+  /** R-18（年齢制限のある商品）を閲覧対象に含める */
+  includeAdult: boolean;
+}
+
 /** AI エージェント連携（MCP）の設定。 */
 export interface McpStatus {
   enabled: boolean;
-  includeAdult: boolean;
-  /** AI エージェントが、利用者の同意を得て 1 ファイルずつダウンロードできる */
-  allowDownload: boolean;
+  permissions: McpPermissions;
   /** エージェントの MCP 設定に書く実行ファイル。分からないときは空文字 */
   command: string;
 }

@@ -1,5 +1,6 @@
 import { formatBytes } from "./media";
 import type { CopyResult } from "./types";
+import { confirmAction } from "./confirm";
 
 /** 「リモートへコピー」（push）と「ローカルへコピー」（pull）。 */
 export type CopyDirection = "push" | "pull";
@@ -31,10 +32,10 @@ export async function copyWithConfirm(
   direction: CopyDirection,
   filename: string,
   run: (overwrite: boolean) => Promise<CopyResult>,
-  confirm: (message: string) => boolean = (message) => window.confirm(message),
+  confirm: (message: string) => boolean | Promise<boolean> = confirmAction,
 ): Promise<string> {
   const first = await run(false);
-  if (first.status !== "conflict" || !confirm(conflictQuestion(direction, filename, first))) {
+  if (first.status !== "conflict" || !await confirm(conflictQuestion(direction, filename, first))) {
     return copyDoneMessage(direction, filename, first);
   }
   return copyDoneMessage(direction, filename, await run(true));

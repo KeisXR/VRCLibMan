@@ -10,6 +10,7 @@ import { ItemCard } from "./AvatarDetailPage";
 import {
   PROJECT_KIND_LABEL,
   VERDICT_LABEL,
+  backgroundSyncProgress,
   bodySuggestions,
   canOpenProject,
   hasUnityBridgePackage,
@@ -28,8 +29,9 @@ const SUGGESTION_PAGE = 30;
 
 /** プロジェクトの詳細（docs/unity-projects.md の段階 2）。入っている商品を GUID の一致で見せる。読むだけ。 */
 export function ProjectDetailPage({ id }: { id: string }) {
-  const { fail, notify } = useShell();
+  const { fail, notify, progressBoard } = useShell();
   const { list, apply } = useUnityProjects();
+  const bgSync = backgroundSyncProgress(progressBoard);
   const { open, opening } = useOpenUnityProject();
   const project = list?.projects.find((item) => item.id === id) ?? null;
   const [contents, setContents] = useState<ProjectContents | null>(null);
@@ -56,11 +58,11 @@ export function ProjectDetailPage({ id }: { id: string }) {
   const shown = useRef(id);
   shown.current = id;
 
-  const scan = useCallback(async () => {
+  const scan = useCallback(async (force = true) => {
     setScanning(true);
     setError(null);
     try {
-      const value = await api.scanUnityProject(id);
+      const value = await api.scanUnityProject(id, force);
       if (shown.current === id) setContents(value);
     } catch (err) {
       if (shown.current === id) setError(errorText(err));
@@ -94,12 +96,12 @@ export function ProjectDetailPage({ id }: { id: string }) {
     };
   }, [id, fail]);
 
-  // 結果が無いか古ければ、開いたときに 1 回だけ調べる。
+  // 結果が無いか古ければ、開いたときに 1 回だけ優先して調べる（直前に裏の照合が終わっていれば再走査しない）。
   useEffect(() => {
     if (!contents || !project || project.state !== "ok" || autoScanned.current === id) return;
     if (needsScan(contents)) {
       autoScanned.current = id;
-      void scan();
+      void scan(false);
     }
   }, [contents, project, id, scan]);
 
@@ -225,7 +227,7 @@ export function ProjectDetailPage({ id }: { id: string }) {
             <button className="button primary" type="button" disabled={!canOpenProject(project) || opening === project.id} onClick={() => void open(project)}>
               {project.running === "open" ? "開いています" : "開く"}
             </button>
-            <button className="button secondary" type="button" disabled={scanning || project.state !== "ok"} onClick={() => void scan()}>
+            <button className="button secondary" type="button" disabled={scanning || project.state !== "ok"} onClick={() => void scan(true)}>
               {scanning ? "調べています…" : "調べ直す"}
             </button>
             <button className="button secondary" type="button" disabled={thumbBusy} onClick={() => void pickThumbnail()}>
@@ -267,7 +269,11 @@ export function ProjectDetailPage({ id }: { id: string }) {
       )}
 
       {contents?.scannedAt != null && contents.stale && !scanning && (
-        <p className="note">前に調べたあとにライブラリが変わったか、このプロジェクトに Unity パッケージを渡しました。古い結果は出さないので、「調べ直す」を押してください。</p>
+        <p className="note">
+          {bgSync
+            ? "裏でプロジェクトを照らし合わせています。終わると自動で更新されます。"
+            : "前に調べたあとにライブラリが変わったか、このプロジェクトに Unity パッケージを渡しました。裏で順に調べ直します（今すぐ確認するときは「調べ直す」を押してください）。"}
+        </p>
       )}
 
       {/* 古い結果からは何も言わない（入っている・入っていないのどちらも）。調べ直すと出る。 */}
