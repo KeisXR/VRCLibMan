@@ -2098,6 +2098,7 @@ details.generic summary { cursor: pointer; color: var(--text-secondary); }
   font-size: 13px;
 }
 .settings-nav-search::placeholder { color: var(--faint); }
+.settings-nav-search::-webkit-search-cancel-button { -webkit-appearance: none; display: none; }
 .settings-nav-search-clear {
   position: absolute;
   right: 5px;
@@ -2341,7 +2342,7 @@ details.generic summary { cursor: pointer; color: var(--text-secondary); }
 .segment-control span {
   display: inline-block;
   padding: 5px 12px;
-  border-radius: 8px;
+  border-radius: calc(var(--radius-control) - 3px);
   color: var(--text-secondary);
   font-size: 13px;
   font-weight: 500;

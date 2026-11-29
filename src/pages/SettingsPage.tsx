@@ -73,11 +73,14 @@ export function SettingsPage() {
 
   useEffect(() => {
     const onSelectEvent = (event: Event) => {
+      consumePendingSettingsCategory();
       const detail = (event as CustomEvent<{ category?: string; target?: string }>).detail;
       const next = detail?.category ?? settingsCategoryForTarget(detail?.target);
       if (!next) return;
       setSearchQuery("");
       setActiveCategory(next);
+      const scroller = scrollParent(pageRef.current);
+      if (scroller) scroller.scrollTop = 0;
     };
     window.addEventListener(SETTINGS_SELECT_EVENT, onSelectEvent);
     return () => window.removeEventListener(SETTINGS_SELECT_EVENT, onSelectEvent);

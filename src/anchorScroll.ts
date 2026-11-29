@@ -43,7 +43,7 @@ export function scrollToAnchor(id: string, { smooth = false, timeoutMs = 3000 } 
 
   const place = (behavior: ScrollBehavior) => {
     const node = document.getElementById(id);
-    if (!node) return false;
+    if (!node || node.closest("[hidden]")) return false;
     if (node.tagName === "DETAILS") node.setAttribute("open", "");
     anchorTarget(node).scrollIntoView?.({ behavior, block: "start" });
     return true;

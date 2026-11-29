@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { parseHTML } from "linkedom";
 import { createServer } from "vite";
 
 test("active settings section follows the scroll position", async () => {
@@ -61,4 +62,39 @@ test("narrow settings nav stays as a sticky one-line bar with an accent underlin
   const nav = readFileSync("src/components/SettingsNav.tsx", "utf8");
   assert.match(nav, /prefers-reduced-motion: reduce/);
   assert.match(nav, /aria-current=\{isCurrent \? "location" : undefined\}/);
+  assert.match(css, /\.settings-nav-search::-webkit-search-cancel-button/);
+});
+
+test("anchor scroll waits until a hidden settings category is revealed, and live switches clear pending selection", async () => {
+  const { window } = parseHTML(`<!doctype html><html><body>
+    <section id="settings-data" hidden><div id="settings-app-update"></div></section>
+  </body></html>`);
+  window.location = new URL("http://127.0.0.1:1420/#/settings");
+  for (const name of ["window", "document", "location", "HTMLElement", "Event", "CustomEvent", "EventTarget"]) {
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: window[name] });
+  }
+  const scrolled = [];
+  window.HTMLElement.prototype.scrollIntoView = function (options) {
+    scrolled.push([this.id, this.closest("[hidden]") !== null, options?.behavior]);
+  };
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  try {
+    const { scrollToAnchor } = await server.ssrLoadModule("/src/anchorScroll.ts");
+    const { SETTINGS_SELECT_EVENT, selectSettingsTarget, consumePendingSettingsCategory } = await server.ssrLoadModule("/src/settingsNav.ts");
+    const section = document.getElementById("settings-data");
+    const stop = scrollToAnchor("settings-app-update", { smooth: true, timeoutMs: 1000 });
+    assert.equal(scrolled.length, 0, "does not scroll while parent category is hidden");
+    section.removeAttribute("hidden");
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    stop();
+    assert.deepEqual(scrolled, [["settings-app-update", false, "smooth"]], "scrolls once the category becomes visible");
+
+    const onSelect = () => { consumePendingSettingsCategory(); };
+    window.addEventListener(SETTINGS_SELECT_EVENT, onSelect);
+    selectSettingsTarget("settings-force-dark");
+    window.removeEventListener(SETTINGS_SELECT_EVENT, onSelect);
+    assert.equal(consumePendingSettingsCategory(), null, "consuming inside the live listener prevents stale category on remount");
+  } finally {
+    await server.close();
+  }
 });

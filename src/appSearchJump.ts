@@ -124,7 +124,7 @@ export function jumpToAppLocation(href: string, target?: string, fallback?: stri
   const step = () => {
     if (!alive()) return;
     const found = target ? document.getElementById(target) : null;
-    if (found) {
+    if (found && !found.closest("[hidden]")) {
       reveal(found, alive);
       return;
     }
@@ -133,7 +133,7 @@ export function jumpToAppLocation(href: string, target?: string, fallback?: stri
       return;
     }
     const parent = fallback ? document.getElementById(fallback) : null;
-    if (parent) reveal(parent, alive);
+    if (parent && !parent.closest("[hidden]")) reveal(parent, alive);
   };
   nextFrame(step);
 }
