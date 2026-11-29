@@ -23,6 +23,7 @@ import { scrollToAnchor } from "../anchorScroll";
 import { UnlinkedFiles } from "../components/UnlinkedFiles";
 import { ExtensionInstructions } from "../components/BoothImportSettings";
 import { BuiltinBrowserImport } from "../components/BuiltinBrowserControls";
+import { confirmAction } from "../confirm";
 
 function extractNotice(result: ExtractReport): string {
   const head = result.cancelled ? "分類を中断しました" : `${result.processed} 件を分類しました`;
@@ -238,7 +239,7 @@ export function ImportPage() {
   async function extract(target: "unclassified" | "stale" | "all") {
     if (
       target === "all" &&
-      !window.confirm(
+      !await confirmAction(
         "すべて再分類すると、既存の分類結果を上書きすることがあります。手動で固定した情報は維持します。続けますか？",
       )
     )
@@ -246,7 +247,7 @@ export function ImportPage() {
     if (target === "stale") {
       const status = await api.classificationStatus();
       if (
-        !window.confirm(
+        !await confirmAction(
           `古い分類ルールで分類された ${status.staleCount} 件を再分類します。手動で固定したカテゴリや対応アバターは維持します。続けますか？`,
         )
       )

@@ -4,6 +4,7 @@ import { useShell } from "../App";
 import type { LibraryWalkReport } from "../types";
 import { errorText } from "../ui";
 import { SettingRow } from "./SettingRow";
+import { confirmAction } from "../confirm";
 
 /**
  * 「ライブラリ全取得」の説明。かかる時間の目安は Rust の `library_walk::DETAIL_DELAY_MS`（1 件 3 秒以上）から。
@@ -165,7 +166,7 @@ export function BuiltinBrowserAccessSettings() {
   async function changeInterval(value: number) {
     if (!intervalReady || value === intervalMs) return;
     if (value === 250 && intervalMs !== 250 &&
-        !window.confirm("0.25秒間隔はBOOTHのアクセス制限やアカウントへの影響が発生し得る高リスク設定です。規約上の安全性は保証されません。変更しますか？")) {
+        !await confirmAction("0.25秒間隔はBOOTHのアクセス制限やアカウントへの影響が発生し得る高リスク設定です。規約上の安全性は保証されません。変更しますか？")) {
       return;
     }
     try {

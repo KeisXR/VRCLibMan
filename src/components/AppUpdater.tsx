@@ -2,6 +2,7 @@ import { appUpdater, openExternal } from "../api";
 import { formatBytes } from "../media";
 import { useAppUpdater } from "../useAppUpdater";
 import { errorText } from "../ui";
+import { confirmAction } from "../confirm";
 
 export function AppUpdater({
   beforeInstall,
@@ -14,7 +15,7 @@ export function AppUpdater({
 
   async function install() {
     if (
-      !window.confirm(
+      !await confirmAction(
         `v${status?.version} に更新して再起動します。作業を終えてから実行してください。ライブラリと設定は引き継がれます。`,
       )
     )

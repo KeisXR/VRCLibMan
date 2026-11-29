@@ -6,6 +6,7 @@ import {
   consumePendingSettingsCategory,
   scrollParent,
   settingsCategoryForTarget,
+  settingsSubpageExit,
 } from "./settingsNav";
 
 /**
@@ -30,6 +31,16 @@ function scrollSettingsToTop() {
   if (scroller) scroller.scrollTop = 0;
 }
 
+/**
+ * 設定のサブ画面（`#/settings/agent-permissions` など）でもカテゴリの列は出ている。そこで列のカテゴリや
+ * 検索を使ったら設定画面の本文へ戻す。戻さないと、列の選択だけが変わって画面はそのままになる。
+ */
+function leaveSettingsSubpage() {
+  if (typeof window === "undefined") return;
+  const next = settingsSubpageExit(window.location.hash);
+  if (next) window.location.hash = next;
+}
+
 export function SettingsNavProvider({ bar, children }: { bar: boolean; children: ReactNode }) {
   const [active, setActive] = useState<string>(() => consumePendingSettingsCategory() ?? DEFAULT_SETTINGS_CATEGORY);
   const [query, setQuery] = useState("");
@@ -50,14 +61,19 @@ export function SettingsNavProvider({ bar, children }: { bar: boolean; children:
   }, []);
 
   const select = useCallback((id: string) => {
+    leaveSettingsSubpage();
     setQuery("");
     setActive(id);
     const node = document.getElementById(id);
     if (node?.tagName === "DETAILS") node.setAttribute("open", "");
     scrollSettingsToTop();
   }, []);
+  const search = useCallback((value: string) => {
+    if (value.trim()) leaveSettingsSubpage();
+    setQuery(value);
+  }, []);
 
-  const value = useMemo(() => ({ active, select, query, setQuery, bar }), [active, select, query, bar]);
+  const value = useMemo(() => ({ active, select, query, setQuery: search, bar }), [active, select, query, search, bar]);
   return <SettingsNavContext.Provider value={value}>{children}</SettingsNavContext.Provider>;
 }
 

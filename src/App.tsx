@@ -7,6 +7,7 @@ import { ImportPage } from "./pages/ImportPage";
 import { ClassificationLogPage } from "./pages/ClassificationLogPage";
 import { AssetUpdateLogPage } from "./pages/AssetUpdateLogPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { AgentPermissionsPage } from "./pages/AgentPermissionsPage";
 import { WorldsPage } from "./pages/WorldsPage";
 import { ProjectsPage } from "./pages/ProjectsPage";
 import { ProjectDetailPage } from "./pages/ProjectDetailPage";
@@ -92,6 +93,8 @@ interface ShellValue {
   builtinBrowser: boolean;
   refreshAccount: () => void;
   workInProgress: boolean;
+  /** 進行中・直近の仕事の進捗（裏で動く仕事を含む）。 */
+  progressBoard?: ProgressBoard;
   /** Library-wide search text, shared by the sidebar search box and the search page. */
   searchQuery: string;
   setSearchQuery: (query: string) => void;
@@ -135,6 +138,9 @@ function parseRoute(hash: string): Route {
   // The former browser page was merged into import and settings; keep old links working.
   if (parts[0] === "browser") return { page: "import" };
   if (parts[0] === "projects" && parts[1]) return { page: "projects", id: decodePart(parts[1]) };
+  if (parts[0] === "settings" && parts[1] === "agent-permissions") {
+    return { page: "settings", id: "agent-permissions" };
+  }
   if (parts[0] === "search" || parts[0] === "import" || parts[0] === "settings" || parts[0] === "projects") {
     return { page: parts[0] };
   }
@@ -332,8 +338,8 @@ export default function App() {
   // BOOTH からの受け取りは上部の帯に出さず、サイドバーの「ダウンロード」に出す。アプリ更新の再起動は待つ。
   const working = anyWorkInProgress(progressBoard) || downloads.active > 0;
   const shell = useMemo<ShellValue>(
-    () => ({ revision, refresh, notify, fail, builtinBrowser, refreshAccount, workInProgress: working, searchQuery, setSearchQuery }),
-    [revision, refresh, notify, fail, builtinBrowser, refreshAccount, working, searchQuery],
+    () => ({ revision, refresh, notify, fail, builtinBrowser, refreshAccount, workInProgress: working, progressBoard, searchQuery, setSearchQuery }),
+    [revision, refresh, notify, fail, builtinBrowser, refreshAccount, working, progressBoard, searchQuery],
   );
   const strip = progressStrip(progressBoard);
   const density =
@@ -390,7 +396,7 @@ export default function App() {
         {route.page === "classification-log" && <ClassificationLogPage boothId={route.id} />}
         {route.page === "asset-update-log" && <AssetUpdateLogPage onAcknowledge={acknowledgeAssetUpdate} />}
         {route.page === "import" && <ImportPage />}
-        {route.page === "settings" && <SettingsPage />}
+        {route.page === "settings" && (route.id === "agent-permissions" ? <AgentPermissionsPage /> : <SettingsPage />)}
       </main>
     ),
     [route, density, pendingAssetUpdates, pendingUpdateLabel, acknowledgeAssetUpdate],

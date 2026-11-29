@@ -35,6 +35,16 @@ test("active settings section follows the scroll position", async () => {
     assert.equal(selectSettingsTarget("settings-force-dark"), "settings-booth");
     assert.equal(consumePendingSettingsCategory(), "settings-booth");
     assert.equal(consumePendingSettingsCategory(), null);
+    // AI エージェントの権限（#/settings/agent-permissions）でも列は出るので、列を使ったら設定画面へ戻す。
+    const { settingsSubpageExit } = await server.ssrLoadModule("/src/settingsNav.ts");
+    assert.equal(settingsSubpageExit("#/settings/agent-permissions"), "#/settings");
+    assert.equal(settingsSubpageExit("#/settings"), null);
+    assert.equal(settingsSubpageExit("#/settings/"), null);
+    assert.equal(settingsSubpageExit("#/projects/abc"), null);
+    const context = readFileSync("src/settingsNavContext.tsx", "utf8");
+    const provider = context.slice(context.indexOf("export function SettingsNavProvider("), context.indexOf("export function useSettingsNav("));
+    assert.ok(provider.includes("leaveSettingsSubpage();"), "selecting a category from a settings subpage returns to the settings page");
+    assert.ok(provider.includes("setQuery: search"), "searching from a settings subpage returns to the settings page");
   } finally {
     await server.close();
   }

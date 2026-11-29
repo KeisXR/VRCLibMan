@@ -297,3 +297,27 @@ test("version notes say older or different only from what Rust decided, and coun
     assert.doesNotMatch(adjusted, /改変/);
   });
 });
+
+test("background sync progress reads only running unity-project-sync / unity-index jobs and matches Rust names", async () => {
+  const rust = readFileSync(new URL("../src-tauri/src/unity_index_jobs.rs", import.meta.url), "utf8");
+  const indexJob = rust.match(/const JOB: &str = "([^"]+)"/)?.[1];
+  const syncJob = rust.match(/const PROJECT_SYNC_JOB: &str = "([^"]+)"/)?.[1];
+  assert.equal(indexJob, "unity-index");
+  assert.equal(syncJob, "unity-project-sync");
+  await withModules(["/src/unityProjects.ts"], ({ backgroundSyncProgress }) => {
+    assert.equal(backgroundSyncProgress(undefined), null);
+    assert.equal(backgroundSyncProgress({ jobs: {}, seq: 0 }), null);
+    const entry = (job, state) => ({ job, current: 1, total: 3, message: `${job} 1 / 3`, state, background: true, seq: 1, endedAt: state === "running" ? null : 10 });
+    assert.equal(backgroundSyncProgress({ jobs: { [syncJob]: entry(syncJob, "done") }, seq: 1 }), null);
+    assert.equal(backgroundSyncProgress({ jobs: { scan: entry("scan", "running") }, seq: 1 }), null);
+    assert.equal(backgroundSyncProgress({ jobs: { [indexJob]: entry(indexJob, "running") }, seq: 1 })?.job, indexJob);
+    // プロジェクト照合が走っていれば、索引作りよりそちらを優先して見せる。
+    assert.equal(
+      backgroundSyncProgress({
+        jobs: { [indexJob]: entry(indexJob, "running"), [syncJob]: entry(syncJob, "running") },
+        seq: 2,
+      })?.job,
+      syncJob,
+    );
+  });
+});

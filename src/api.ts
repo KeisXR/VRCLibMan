@@ -62,6 +62,7 @@ import type {
   GenreKind,
   GenreProducts,
   UnityStatus,
+  McpPermissions,
   McpStatus,
   UnityBridgeStatus,
   AgentClient,
@@ -342,8 +343,8 @@ export const api = {
   /** 空文字で未設定に戻す。Unity 本体でないファイルは Rust 側で拒否する。 */
   setUnityEditor: (path: string) => call<UnityStatus>("set_unity_editor", { path }),
   mcpStatus: () => call<McpStatus>("mcp_status"),
-  setMcpSettings: (enabled: boolean, includeAdult: boolean, allowDownload: boolean) =>
-    call<McpStatus>("set_mcp_settings", { enabled, includeAdult, allowDownload }),
+  setMcpSettings: (enabled: boolean, permissions: McpPermissions) =>
+    call<McpStatus>("set_mcp_settings", { enabled, permissions }),
   regenerateMcpToken: () => call<void>("regenerate_mcp_token"),
   unityBridgeStatus: () => call<UnityBridgeStatus>("unity_bridge_status"),
   setUnityBridge: (enabled: boolean) => call<UnityBridgeStatus>("set_unity_bridge", { enabled }),
@@ -404,7 +405,8 @@ export const api = {
   /** プロジェクトと同じ版の Unity で開く。開いていれば起動しない。 */
   openUnityProject: (projectId: string) => call<{ alreadyOpen: boolean }>("open_unity_project", { projectId }),
   /** プロジェクトを調べる。ライブラリの索引を新しくしてから Assets を歩く。読むだけ。 */
-  scanUnityProject: (projectId: string) => call<ProjectContents>("scan_unity_project", { projectId }),
+  scanUnityProject: (projectId: string, force = true) =>
+    call<ProjectContents>("scan_unity_project", { projectId, force }),
   /** 前に調べた結果。調べ直さない。 */
   unityProjectContents: (projectId: string) => call<ProjectContents>("unity_project_contents", { projectId }),
   /** 商品が入っていると分かったプロジェクト（調べたものだけ）。 */

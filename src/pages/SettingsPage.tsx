@@ -21,6 +21,7 @@ import { RemoteSyncReport } from "../components/RemoteSyncReport";
 import { AVATAR_HERO_CHOICES, AVATAR_HERO_BASE, normalizeAvatarHero } from "../avatarHero";
 import { readWithTimeout } from "../ipcRecovery";
 import { HOW_TO_USE_URL } from "../helpLinks";
+import { confirmAction } from "../confirm";
 import { settingsCategoryForTarget } from "../settingsNav";
 import { useSettingsNavOrLocal } from "../settingsNavContext";
 import {
@@ -418,7 +419,7 @@ export function SettingsPage() {
                       className="button danger"
                       type="button"
                       onClick={() => void (async () => {
-                        if (!window.confirm("ブラウザを閉じ、内蔵ブラウザで開いたすべてのサイトのログイン状態と閲覧データ、開いたサイトの記録を消します。ブックマークは残ります。")) return;
+                        if (!await confirmAction("ブラウザを閉じ、内蔵ブラウザで開いたすべてのサイトのログイン状態と閲覧データ、開いたサイトの記録を消します。ブックマークは残ります。")) return;
                         try {
                           await api.clearBoothSession();
                           setSessionStored(false);

@@ -56,14 +56,14 @@ test("irreversible library actions confirm, and exclusion can be undone", async 
   });
   const detail = readFileSync("src/pages/AvatarDetailPage.tsx", "utf8");
   const merge = detail.slice(detail.indexOf("async function merge()"), detail.indexOf("const linkedIds"));
-  assert.match(merge, /window\.confirm\(mergeConfirmText/);
+  assert.match(merge, /!await confirmAction\(mergeConfirmText/);
   assert.match(detail, /item\.editionUnset && <span className="badge" title=\{EDITION_UNSET_HINT\}>/, "the badge follows the Rust flag");
   const knowledge = readFileSync("src/components/KnowledgeEditor.tsx", "utf8");
   for (const name of ["removeAvatar", "removeBody"]) {
     const start = knowledge.indexOf(`function ${name}()`);
     assert.ok(start >= 0, `${name} exists`);
     const body = knowledge.slice(start, knowledge.indexOf("void run(", start));
-    assert.match(body, /window\.confirm\(/, `${name} asks first`);
+    assert.match(body, /!await confirmAction\(/, `${name} asks first and waits for the answer`);
   }
   const exclusions = readFileSync("src/components/ProductExclusions.tsx", "utf8");
   assert.equal((exclusions.match(/restoreExcluded\(/g) ?? []).length, 3, "both exclusion paths offer 元に戻す");

@@ -1,6 +1,12 @@
 # Importing a VRCLibMan package into Unity
 
-`product_files` gives an absolute `path` to either a `.unitypackage` or a `.zip`. VRCLibMan only reads; getting the package into the project is your step, and only after the user agrees.
+## Preferred: use `import_to_unity` (when listed)
+
+If VRCLibMan's `import_to_unity` tool is available, prefer it over manual zip extraction. It extracts selected `.unitypackage` entries (or wraps loose files such as png/mp3/fbx) into VRCLibMan's cache and opens Unity's interactive Import dialog directly on the target project without modifying the original zip or writing to the project folder. Pass `entries` when a zip has multiple `.unitypackage` files, and pass `project` when multiple Unity editors are open.
+
+## Fallback: via Unity MCP server or manual import
+
+When `import_to_unity` is not permitted, `product_files` gives an absolute `path` to either a `.unitypackage` or a `.zip`. Getting the package into the project is your step, and only after the user agrees.
 
 ## Package is a plain .unitypackage
 

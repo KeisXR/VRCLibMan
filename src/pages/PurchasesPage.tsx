@@ -27,6 +27,7 @@ import type {
   PurchaseSummary,
 } from "../types";
 import { Pager, Thumb, errorText } from "../ui";
+import { confirmAction } from "../confirm";
 
 const JOB = "browser-purchases";
 const GIFT_PRICE_JOB = "gift-prices";
@@ -368,7 +369,7 @@ function LabelManager({ labels, onChanged }: { labels: PurchaseLabel[]; onChange
   }
 
   async function remove(label: PurchaseLabel) {
-    if (label.items > 0 && !window.confirm(`ラベル「${label.name}」を消しますか？ ${label.items} 件の商品から外れます。`)) return;
+    if (label.items > 0 && !await confirmAction(`ラベル「${label.name}」を消しますか？ ${label.items} 件の商品から外れます。`)) return;
     try {
       await api.deletePurchaseLabel(label.id);
       notify(`ラベル「${label.name}」を消しました`);

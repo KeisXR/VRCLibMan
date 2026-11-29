@@ -90,6 +90,11 @@ export function selectSettingsTarget(id: string | null | undefined): string | nu
   return category;
 }
 
+/** 設定のサブ画面（`#/settings/<名前>`）にいるときだけ、設定画面の本文のハッシュを返す。 */
+export function settingsSubpageExit(hash: string): string | null {
+  return /^#\/settings\/[^/]/.test(hash) ? "#/settings" : null;
+}
+
 /** 画面のマウント時に保留中のカテゴリがあれば取り出して返す。 */
 export function consumePendingSettingsCategory(): string | null {
   const next = pendingSettingsCategory;
