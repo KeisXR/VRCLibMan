@@ -26,11 +26,6 @@
   --control-border: #d4d7e0;
   --hover: #f4f5f8;
   --row-hover: rgba(32, 34, 43, 0.028);
-  --mica-tint: radial-gradient(ellipse 90% 70% at 12% 0%, rgba(160, 185, 225, 0.14), transparent 58%),
-               radial-gradient(ellipse 70% 60% at 92% 100%, rgba(166, 54, 31, 0.04), transparent 55%),
-               #f2f4f7;
-  --mica-layer: rgba(255, 255, 255, 0.9);
-  --mica-highlight: rgba(255, 255, 255, 0.92);
   --toggle-border: #6d7280;
   --toggle-hover: rgba(32, 34, 43, 0.05);
   --toggle-knob-off: #585c68;
@@ -86,11 +81,6 @@
     --control-border: #3a3a44;
     --hover: #2a2a30;
     --row-hover: rgba(255, 255, 255, 0.03);
-    --mica-tint: radial-gradient(ellipse 90% 70% at 15% 0%, rgba(120, 145, 190, 0.09), transparent 60%),
-                 radial-gradient(ellipse 70% 60% at 90% 100%, rgba(217, 119, 87, 0.05), transparent 55%),
-                 #151518;
-    --mica-layer: rgba(28, 28, 31, 0.84);
-    --mica-highlight: rgba(255, 255, 255, 0.07);
     --toggle-border: #8b8b96;
     --toggle-hover: rgba(255, 255, 255, 0.06);
     --toggle-knob-off: #cfcfd8;
@@ -1188,7 +1178,7 @@ button.account-pill:hover { background: var(--hover); }
 .button.danger { color: var(--danger); }
 .button.danger:hover { background: var(--hover); }
 /* 押せることを見せたい副操作。地なしの .button が説明文に紛れる場所で使う（主ボタンほど強くしない）。 */
-.button.secondary { background: var(--surface-secondary); box-shadow: inset 0 0 0 1px var(--control-border), inset 0 1px 0 var(--mica-highlight); }
+.button.secondary { background: var(--surface-secondary); box-shadow: inset 0 0 0 1px var(--control-border); }
 .button.secondary:hover { background: var(--hover); }
 .button:disabled { opacity: 0.45; cursor: default; }
 .icon-button {
@@ -2033,8 +2023,7 @@ details.generic summary { cursor: pointer; color: var(--text-secondary); }
 }
 
 /* Settings */
-.import-page { max-width: 980px; }
-.settings-page { max-width: 1080px; }
+.settings-page, .import-page { max-width: 980px; }
 .settings-sections { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
 .settings-section {
   overflow: hidden;
@@ -2054,69 +2043,12 @@ details.generic summary { cursor: pointer; color: var(--text-secondary); }
 /* 節へ移るとき（anchorScroll.ts）、上部の sticky の帯（通知・進捗）の下に見出しが隠れないようにする。 */
 .settings-section { scroll-margin-top: calc(var(--topbar-height, 8px) + 12px); }
 
-/* 設定画面（案B：アプリ左サイドバー維持 ＋ Mica 調のフラット2ペイン・カテゴリ切替） */
-.settings-layout {
-  display: grid;
-  grid-template-columns: 216px minmax(0, 1fr);
-  gap: 0;
-  align-items: stretch;
-  border-radius: var(--radius);
-  border: 1px solid var(--line);
-  background: var(--mica-tint);
-  box-shadow: var(--shadow), inset 0 1px 0 var(--mica-highlight);
-  overflow: clip;
-}
-.settings-nav-pane {
-  padding: 16px 10px 14px;
-  border-right: 1px solid var(--line);
-  min-width: 0;
-}
-.settings-nav-search-wrap {
-  position: relative;
-  margin: 0 2px 12px;
-}
-.settings-nav-search-icon {
-  position: absolute;
-  left: 10px;
-  top: 50%;
-  transform: translateY(-50%);
-  color: var(--text-secondary);
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.6;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  pointer-events: none;
-}
-.settings-nav-search {
-  width: 100%;
-  padding: 7px 26px 7px 30px;
-  border: 1px solid var(--control-border);
-  border-radius: var(--radius-control);
-  background: var(--surface);
-  color: var(--text);
-  font-size: 13px;
-}
-.settings-nav-search::placeholder { color: var(--faint); }
-.settings-nav-search::-webkit-search-cancel-button { -webkit-appearance: none; display: none; }
-.settings-nav-search-clear {
-  position: absolute;
-  right: 5px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-pill);
-  background: transparent;
-  color: var(--text-secondary);
-  display: grid;
-  place-items: center;
-  font-size: 14px;
-  line-height: 1;
-}
-.settings-nav-search-clear:hover { background: var(--hover); color: var(--text); }
+/* 設定画面。カテゴリはアセットのジャンル列と同じ 2 本目の列（.genre-rail.settings-rail、App.tsx）に置き、
+   本文はほかの画面と同じ地のまま、選んだ 1 カテゴリだけを出す。列が入らない狭い窓だけ、本文の上に帯（.settings-nav-pane）を出す。 */
+.settings-rail-search { padding: 0 var(--space-2) var(--space-2); flex-shrink: 0; }
+.settings-rail-search .search,
+.settings-nav-search-wrap .search { width: 100%; min-width: 0; }
+.settings-nav-search-wrap { margin: 0 0 var(--space-2); }
 /* 設定のカテゴリ一覧。広い幅は左の縦の列、狭い幅（下の @container 800px）は上に固定した1行の帯。
    今いるカテゴリは aria-current（SettingsNav.tsx）。詳しくは docs/design/README.md の「設定画面」。 */
 .settings-nav { position: sticky; top: 0; z-index: 3; display: flex; flex-direction: column; gap: 2px; }
@@ -2140,22 +2072,10 @@ details.generic summary { cursor: pointer; color: var(--text-secondary); }
 .settings-nav button .nav-icon { flex: none; width: 16px; height: 16px; }
 .settings-nav button:hover { background: var(--hover); color: var(--text); }
 .settings-nav button[aria-current] { background: var(--surface); color: var(--text); font-weight: 650; box-shadow: var(--shadow); } /* 朱の縦棒・下線は「線のアクセント」の集約ブロック */
-.settings-nav-sep { display: block; height: 1px; margin: 7px 8px; background: var(--line); }
 /* 1行の帯であふれたときだけ出す、続きの向きを示す端のボタン（SettingsNav.tsx）。 */
 .settings-nav .settings-nav-more { display: none; }
 
-.settings-page .settings-sections {
-  gap: 0;
-  padding: 28px 36px 48px;
-  background: var(--mica-layer);
-  min-height: 520px;
-}
-.settings-page > .settings-sections {
-  border-radius: var(--radius);
-  border: 1px solid var(--line);
-  box-shadow: var(--shadow), inset 0 1px 0 var(--mica-highlight);
-  min-height: auto;
-}
+.settings-page .settings-sections { gap: 0; }
 .settings-page .settings-section {
   overflow: visible;
   border: 0;
@@ -2210,7 +2130,6 @@ details.generic summary { cursor: pointer; color: var(--text-secondary); }
   min-width: 190px;
   max-width: 100%;
   border: 1px solid var(--control-border);
-  box-shadow: inset 0 1px 0 var(--mica-highlight);
 }
 .settings-page .inline-control > input { min-width: 220px; }
 .settings-page .setting-row-stack .inline-control { justify-content: flex-start; flex-wrap: wrap; }
@@ -2880,7 +2799,6 @@ details.generic summary { cursor: pointer; color: var(--text-secondary); }
 /* 部品1: 全周の枠 */
 .rail-icon-button.attention { border-color: var(--line-accent); }
 .field input:focus, .field select:focus, .field textarea:focus,
-.settings-nav-search:focus,
 .setting-control > input:focus, .setting-control > select:focus,
 .inline-control > input:focus, .inline-control > select:focus {
   border-color: var(--line-accent);
@@ -2963,17 +2881,14 @@ input:focus-visible, select:focus-visible, textarea:focus-visible,
 
 .settings-page { container-type: inline-size; }
 @container (max-width: 800px) {
-  .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .settings-nav-pane {
     position: sticky;
     top: 0;
     z-index: 3;
-    padding: 10px 14px 0;
-    border-right: 0;
-    border-bottom: 1px solid var(--line);
+    margin-bottom: var(--space-3);
+    padding-top: var(--space-2);
     background: var(--bg);
   }
-  .settings-nav-search-wrap { margin: 0 0 6px; }
   /* 折り返さずに横へスクロールする1行の帯。スクロールしても上に残す。 */
   .settings-nav {
     flex-direction: row;
@@ -2988,10 +2903,8 @@ input:focus-visible, select:focus-visible, textarea:focus-visible,
   }
   .settings-nav button { padding: 6px 12px; }
   .settings-nav button[aria-current] { box-shadow: none; background: transparent; } /* 帯では影を消し、朱の直線の下線にする（集約ブロック） */
-  .settings-nav-sep { width: 1px; height: 18px; margin: auto 4px; flex: none; }
-  .settings-page .settings-sections { padding: 20px 20px 40px; }
   /* 帯の下に見出しが隠れないよう、帯の高さ（SettingsNav.tsx が測る）だけ余白を取る。 */
-  .settings-layout [id^="settings-"] { scroll-margin-top: calc(var(--settings-nav-h, 48px) + var(--topbar-height, 8px) + var(--space-3)); }
+  .settings-layout:has(> .settings-nav-pane) [id^="settings-"] { scroll-margin-top: calc(var(--settings-nav-h, 48px) + var(--topbar-height, 8px) + var(--space-3)); }
   /* 隠れた項目がある側の端に「‹」「›」とぼかしを重ねる。押すと帯の 7 割ぶん送る。 */
   .settings-nav .settings-nav-more:not([hidden]) {
     position: sticky;

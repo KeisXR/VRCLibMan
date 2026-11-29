@@ -1,19 +1,93 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   DEFAULT_SETTINGS_CATEGORY,
   SETTINGS_NAV_ITEMS,
   settingsNavEdges,
   settingsNavWheelDelta,
 } from "../settingsNav";
+import { useSettingsNav } from "../settingsNavContext";
+import { GenreToggleIcon } from "./genreIcons";
 import { SettingsIcon } from "./settingsIcons";
 
 const reducedMotion = () =>
   typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+/** 設定の検索欄。左サイドバーの「ライブラリ・設定を検索」と同じ部品（`.search`）。Esc で消す。 */
+function SettingsSearch({ query, onQueryChange, className }: { query: string; onQueryChange: (value: string) => void; className: string }) {
+  return (
+    <div className={className}>
+      <input
+        className="search"
+        type="search"
+        aria-label="設定を検索"
+        placeholder="設定を検索"
+        value={query}
+        onChange={(event) => onQueryChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && query) {
+            event.preventDefault();
+            onQueryChange("");
+          }
+        }}
+      />
+    </div>
+  );
+}
+
 /**
- * 設定のカテゴリ一覧と設定内検索。
- * 広い幅では左の縦の列、設定ページが 800px 以下では上に固定した1行の帯になる（styles.css）。
- * 選んだカテゴリに `aria-current="location"` を付ける。詳しくは docs/design/README.md の「設定画面」。
+ * 設定のカテゴリの列。アセット・ワールド・アバター詳細のジャンル列（`GenreRail`）と同じ部品で、
+ * 左サイドバーの隣の 2 本目の列に置く（App.tsx）。開閉と幅もジャンル列と共通（`ui_genre_collapsed`・`ui_genre_width`）。
+ * 閉じるとアイコンだけになり、検索欄は隠す。選んだカテゴリに `aria-current="location"` を付ける。
+ */
+export function SettingsRail({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void }) {
+  const nav = useSettingsNav();
+  if (!nav) return null;
+  const { active, select, query, setQuery } = nav;
+  const searching = query.trim().length > 0;
+  const toggleLabel = collapsed ? "設定の項目を開く" : "設定の項目を閉じる";
+  return (
+    <aside className={collapsed ? "genre-rail settings-rail collapsed" : "genre-rail settings-rail"} aria-label="設定の項目" data-collapsed={collapsed ? "true" : "false"}>
+      <header className="genre-rail-head">
+        <h2>設定</h2>
+        <button
+          type="button"
+          className="genre-rail-toggle"
+          aria-expanded={!collapsed}
+          aria-controls="settings-rail-nav"
+          aria-label={toggleLabel}
+          title={toggleLabel}
+          onClick={onToggle}
+        >
+          <GenreToggleIcon collapsed={collapsed} />
+        </button>
+      </header>
+      {!collapsed && <SettingsSearch className="settings-rail-search" query={query} onQueryChange={setQuery} />}
+      <nav id="settings-rail-nav" className="genre-rail-nav" aria-label="設定の項目">
+        {SETTINGS_NAV_ITEMS.map((item) => {
+          const isCurrent = !searching && active === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              className={isCurrent ? "genre-link active" : "genre-link"}
+              data-target={item.id}
+              title={collapsed ? item.label : undefined}
+              aria-current={isCurrent ? "location" : undefined}
+              onClick={() => select(item.id)}
+            >
+              <SettingsIcon name={item.icon} />
+              <span className="genre-link-label">{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+    </aside>
+  );
+}
+
+/**
+ * 2 本目の列が入らない狭い窓で、設定の本文の上に出す 1 行の帯と検索欄（アセットのジャンルのチップ帯と同じ場面）。
+ * 横にスクロールし、選んだカテゴリに `aria-current="location"` を付ける。詳しくは docs/design/README.md の「設定のカテゴリ一覧」。
  */
 export function SettingsNav({
   active = DEFAULT_SETTINGS_CATEGORY,
@@ -124,45 +198,7 @@ export function SettingsNav({
 
   return (
     <div className="settings-nav-pane">
-      {onQueryChange && (
-        <div className="settings-nav-search-wrap">
-          <svg
-            className="settings-nav-search-icon"
-            width="15"
-            height="15"
-            viewBox="0 0 18 18"
-            aria-hidden="true"
-            focusable="false"
-          >
-            <circle cx="8" cy="8" r="4.6" />
-            <path d="m11.5 11.5 3.8 3.8" />
-          </svg>
-          <input
-            type="search"
-            className="settings-nav-search"
-            aria-label="設定を検索"
-            placeholder="設定を検索…"
-            value={query}
-            onChange={(event) => onQueryChange(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape" && query) {
-                event.preventDefault();
-                onQueryChange("");
-              }
-            }}
-          />
-          {query && (
-            <button
-              type="button"
-              className="settings-nav-search-clear"
-              aria-label="検索をクリア"
-              onClick={() => onQueryChange("")}
-            >
-              ×
-            </button>
-          )}
-        </div>
-      )}
+      {onQueryChange && <SettingsSearch className="settings-nav-search-wrap" query={query} onQueryChange={onQueryChange} />}
       <nav
         className="settings-nav"
         aria-label="設定の項目"
@@ -180,22 +216,19 @@ export function SettingsNav({
         >
           <span aria-hidden="true">‹</span>
         </button>
-        {SETTINGS_NAV_ITEMS.map((item, index) => {
-          const prev = index > 0 ? SETTINGS_NAV_ITEMS[index - 1] : null;
+        {SETTINGS_NAV_ITEMS.map((item) => {
           const isCurrent = !searching && active === item.id;
           return (
-            <Fragment key={item.id}>
-              {prev && prev.group !== item.group && <span className="settings-nav-sep" aria-hidden="true" />}
-              <button
-                type="button"
-                data-target={item.id}
-                aria-current={isCurrent ? "location" : undefined}
-                onClick={() => onSelect?.(item.id)}
-              >
-                <SettingsIcon name={item.icon} />
-                <span>{item.label}</span>
-              </button>
-            </Fragment>
+            <button
+              key={item.id}
+              type="button"
+              data-target={item.id}
+              aria-current={isCurrent ? "location" : undefined}
+              onClick={() => onSelect?.(item.id)}
+            >
+              <SettingsIcon name={item.icon} />
+              <span>{item.label}</span>
+            </button>
           );
         })}
         <button

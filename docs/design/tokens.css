@@ -41,17 +41,12 @@
   --warn: #8a6a12;
   --danger: #9d3b32;
 
-  /* 線・ホバー・影・Mica / トグル */
+  /* 線・ホバー・影・トグル */
   --line: #e9eaf0;
   --border: #e9eaf0;
   --control-border: #d4d7e0;    /* 副ボタン・設定入力欄の控えめな枠線 */
   --hover: #f4f5f8;
   --row-hover: rgba(32, 34, 43, 0.028);
-  --mica-tint: radial-gradient(ellipse 90% 70% at 12% 0%, rgba(160, 185, 225, 0.14), transparent 58%),
-               radial-gradient(ellipse 70% 60% at 92% 100%, rgba(166, 54, 31, 0.04), transparent 55%),
-               #f2f4f7;
-  --mica-layer: rgba(255, 255, 255, 0.9);
-  --mica-highlight: rgba(255, 255, 255, 0.92);
   --toggle-border: #6d7280;     /* WinUI 3 調トグルの OFF 枠 */
   --toggle-hover: rgba(32, 34, 43, 0.05);
   --toggle-knob-off: #585c68;
@@ -114,11 +109,6 @@
     --control-border: #3a3a44;
     --hover: #2a2a30;
     --row-hover: rgba(255, 255, 255, 0.03);
-    --mica-tint: radial-gradient(ellipse 90% 70% at 15% 0%, rgba(120, 145, 190, 0.09), transparent 60%),
-                 radial-gradient(ellipse 70% 60% at 90% 100%, rgba(217, 119, 87, 0.05), transparent 55%),
-                 #151518;
-    --mica-layer: rgba(28, 28, 31, 0.84);
-    --mica-highlight: rgba(255, 255, 255, 0.07);
     --toggle-border: #8b8b96;
     --toggle-hover: rgba(255, 255, 255, 0.06);
     --toggle-knob-off: #cfcfd8;

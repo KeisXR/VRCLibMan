@@ -62,7 +62,12 @@ test("narrow settings nav stays as a sticky one-line bar with an accent underlin
   const nav = readFileSync("src/components/SettingsNav.tsx", "utf8");
   assert.match(nav, /prefers-reduced-motion: reduce/);
   assert.match(nav, /aria-current=\{isCurrent \? "location" : undefined\}/);
-  assert.match(css, /\.settings-nav-search::-webkit-search-cancel-button/);
+  // カテゴリの列はジャンル列と同じ部品。本文の地はほかの画面と同じで、グラデーションや重ねの面を使わない。
+  assert.match(nav, /className=\{collapsed \? "genre-rail settings-rail collapsed" : "genre-rail settings-rail"\}/);
+  assert.match(nav, /className="search"/, "the settings search is the sidebar's search field");
+  assert.doesNotMatch(css, /--mica-/);
+  const app = readFileSync("src/App.tsx", "utf8");
+  assert.match(app, /<SettingsRail collapsed=\{layout\.genreCollapsed\} onToggle=\{toggleGenre\} \/>/, "the column shares the genre column's open state");
 });
 
 test("anchor scroll waits until a hidden settings category is revealed, and live switches clear pending selection", async () => {

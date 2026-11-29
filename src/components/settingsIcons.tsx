@@ -1,5 +1,5 @@
 /**
- * 設定画面のカテゴリ一覧用アイコン。左サイドバー（`navIcons.tsx`）と同じ 18px グリッド・線幅 1.5・
+ * 設定画面のカテゴリ一覧用アイコン。左サイドバー（`navIcons.tsx`）とジャンル列（`genreIcons.tsx`）と同じ 18px グリッド・線幅 1.5・
  * `currentColor` で描き、ホバー・選択中・ダークモードに追従する。装飾なので `aria-hidden`。
  */
 import type { ReactNode } from "react";
@@ -78,7 +78,7 @@ const PATHS: Record<SettingsIconName, ReactNode> = {
 
 export function SettingsIcon({ name }: { name: SettingsIconName }) {
   return (
-    <svg className="nav-icon" width="18" height="18" viewBox="0 0 18 18" aria-hidden="true" focusable="false">
+    <svg className="nav-icon genre-icon" width="18" height="18" viewBox="0 0 18 18" aria-hidden="true" focusable="false">
       {PATHS[name]}
     </svg>
   );

@@ -5,21 +5,19 @@ export interface SettingsNavItem {
   id: string;
   label: string;
   icon: SettingsIconName;
-  /** 左のカテゴリ一覧で区切り線を入れるまとまり番号。 */
-  group: number;
 }
 
 /** 設定画面のカテゴリ一覧。id は他の画面からの移動先でもあるので変えない。 */
 export const SETTINGS_NAV_ITEMS: ReadonlyArray<SettingsNavItem> = [
-  { id: "settings-library", label: "ライブラリ", icon: "library", group: 0 },
-  { id: "settings-booth", label: "BOOTH", icon: "booth", group: 0 },
-  { id: "settings-asset-updates", label: "アセットの更新", icon: "assetUpdates", group: 0 },
-  { id: "settings-unity", label: "Unity", icon: "unity", group: 1 },
-  { id: "settings-startup", label: "起動と常駐", icon: "startup", group: 2 },
-  { id: "settings-design", label: "デザイン", icon: "design", group: 2 },
-  { id: "settings-knowledge", label: "対応表を編集", icon: "knowledge", group: 3 },
-  { id: "settings-data", label: "アプリ情報とデータ", icon: "data", group: 4 },
-  { id: "settings-debug", label: "デバッグ", icon: "debug", group: 4 },
+  { id: "settings-library", label: "ライブラリ", icon: "library" },
+  { id: "settings-booth", label: "BOOTH", icon: "booth" },
+  { id: "settings-asset-updates", label: "アセットの更新", icon: "assetUpdates" },
+  { id: "settings-unity", label: "Unity", icon: "unity" },
+  { id: "settings-startup", label: "起動と常駐", icon: "startup" },
+  { id: "settings-design", label: "デザイン", icon: "design" },
+  { id: "settings-knowledge", label: "対応表を編集", icon: "knowledge" },
+  { id: "settings-data", label: "アプリ情報とデータ", icon: "data" },
+  { id: "settings-debug", label: "デバッグ", icon: "debug" },
 ];
 
 export const DEFAULT_SETTINGS_CATEGORY = SETTINGS_NAV_ITEMS[0].id;

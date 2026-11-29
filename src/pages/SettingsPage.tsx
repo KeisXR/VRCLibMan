@@ -21,13 +21,8 @@ import { RemoteSyncReport } from "../components/RemoteSyncReport";
 import { AVATAR_HERO_CHOICES, AVATAR_HERO_BASE, normalizeAvatarHero } from "../avatarHero";
 import { readWithTimeout } from "../ipcRecovery";
 import { HOW_TO_USE_URL } from "../helpLinks";
-import {
-  DEFAULT_SETTINGS_CATEGORY,
-  SETTINGS_SELECT_EVENT,
-  consumePendingSettingsCategory,
-  scrollParent,
-  settingsCategoryForTarget,
-} from "../settingsNav";
+import { settingsCategoryForTarget } from "../settingsNav";
+import { useSettingsNavOrLocal } from "../settingsNavContext";
 import {
   APP_SEARCH_ENTRIES,
   appEntryNote,
@@ -55,11 +50,9 @@ export function SettingsPage() {
       }, (err: unknown) => fail(`設定は保存しましたが、フォルダを調べられませんでした。${errorText(err)}`));
     }
   });
-  const [activeCategory, setActiveCategory] = useState<string>(
-    () => consumePendingSettingsCategory() ?? DEFAULT_SETTINGS_CATEGORY,
-  );
-  const [searchQuery, setSearchQuery] = useState("");
-  const pageRef = useRef<HTMLElement>(null);
+  // 今のカテゴリと検索は、App の 2 本目の列（SettingsRail）と共有する（settingsNavContext.tsx）。
+  const nav = useSettingsNavOrLocal();
+  const { active: activeCategory, query: searchQuery, setQuery: setSearchQuery } = nav;
   const [knowledge, setKnowledge] = useState<Knowledge | null>(null);
   const [status, setStatus] = useState("");
   const [integration, setIntegration] = useState<IntegrationStatus | null>(null);
@@ -70,21 +63,6 @@ export function SettingsPage() {
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [loadingSettings, setLoadingSettings] = useState(true);
   const [loadErrors, setLoadErrors] = useState<Record<string, string>>({});
-
-  useEffect(() => {
-    const onSelectEvent = (event: Event) => {
-      consumePendingSettingsCategory();
-      const detail = (event as CustomEvent<{ category?: string; target?: string }>).detail;
-      const next = detail?.category ?? settingsCategoryForTarget(detail?.target);
-      if (!next) return;
-      setSearchQuery("");
-      setActiveCategory(next);
-      const scroller = scrollParent(pageRef.current);
-      if (scroller) scroller.scrollTop = 0;
-    };
-    window.addEventListener(SETTINGS_SELECT_EVENT, onSelectEvent);
-    return () => window.removeEventListener(SETTINGS_SELECT_EVENT, onSelectEvent);
-  }, []);
 
   useEffect(() => {
     if (!settings?.remoteAutoSync) return;
@@ -142,15 +120,6 @@ export function SettingsPage() {
     );
     return () => { cancelled = true; };
   }, [builtinBrowserOn]);
-
-  function selectCategory(id: string) {
-    setSearchQuery("");
-    setActiveCategory(id);
-    const node = document.getElementById(id);
-    if (node?.tagName === "DETAILS") node.setAttribute("open", "");
-    const scroller = scrollParent(pageRef.current);
-    if (scroller) scroller.scrollTop = 0;
-  }
 
   function flushSettings() { void flush().catch(() => {}); }
 
@@ -240,7 +209,7 @@ export function SettingsPage() {
   ) : null;
 
   return (
-    <section className="settings-page" ref={pageRef}>
+    <section className="settings-page">
       <div className="page-head">
         <div>
           <h1>設定</h1>
@@ -260,12 +229,14 @@ export function SettingsPage() {
 
       {settings && (
         <div className="settings-layout">
-          <SettingsNav
-            active={activeCategory}
-            onSelect={selectCategory}
-            query={searchQuery}
-            onQueryChange={setSearchQuery}
-          />
+          {nav.bar && (
+            <SettingsNav
+              active={activeCategory}
+              onSelect={nav.select}
+              query={searchQuery}
+              onQueryChange={setSearchQuery}
+            />
+          )}
           <div className="settings-sections">
             {searching && (
               <section className="settings-section settings-search-results" aria-label="設定の検索結果">
@@ -288,7 +259,7 @@ export function SettingsPage() {
                             setSearchQuery("");
                             if (entry.href === "#/settings") {
                               const category = settingsCategoryForTarget(targets.target ?? targets.fallback);
-                              if (category) setActiveCategory(category);
+                              if (category) nav.select(category);
                             }
                             jumpToAppLocation(entry.href, targets.target, targets.fallback);
                           }}
