@@ -1,39 +1,123 @@
-import { useEffect, useMemo, useState } from "react";
-import { api, chooseFolder, revealInFolder } from "../api";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { api, chooseFolder, chooseProjectThumbnail, revealInFolder } from "../api";
 import { useShell } from "../App";
-import { useOpenUnityProject, useUnityProjects } from "../components/UnityProjects";
+import { UnityBridgePrompt, useOpenUnityProject, useUnityProjects } from "../components/UnityProjects";
 import type { AvatarCard, UnityProject } from "../types";
 import { ProgressTrack, errorText } from "../ui";
 import {
   PROJECT_KIND_LABEL,
+  type ProjectGroupMode,
+  type ProjectKindFilter,
+  type ProjectViewMode,
   backgroundSyncProgress,
   canOpenProject,
   filterProjects,
+  groupProjects,
+  hasUnityBridgePackage,
   modifiedLabel,
+  normalizeProjectsView,
   projectDetailHref,
   projectStateNote,
+  resolveProjectThumb,
 } from "../unityProjects";
 
-/** Unity プロジェクトの一覧（docs/unity-projects.md の段階 1）。フォルダは読むだけ。 */
+/** Unity プロジェクトの一覧（docs/unity-projects.md）。フォルダは読むだけ。 */
 export function ProjectsPage() {
-  const { fail, progressBoard } = useShell();
+  const { fail, notify, progressBoard } = useShell();
   const { list, loading, error, reload, apply } = useUnityProjects();
   const bgSync = backgroundSyncProgress(progressBoard);
   const { open, opening } = useOpenUnityProject();
   const [query, setQuery] = useState("");
+  const [kind, setKind] = useState<ProjectKindFilter>("all");
+  const [groupMode, setGroupMode] = useState<ProjectGroupMode>("recent");
+  const [viewMode, setViewMode] = useState<ProjectViewMode>("list");
   const [showHidden, setShowHidden] = useState(false);
-  const [avatars, setAvatars] = useState<AvatarCard[]>([]);
+  const [allAvatars, setAllAvatars] = useState<AvatarCard[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [bridgeHintDismissed, setBridgeHintDismissed] = useState(() => {
+    try {
+      return window.sessionStorage.getItem("vrclibman.projects.bridgeHintDismissed") === "1";
+    } catch {
+      return false;
+    }
+  });
 
   useEffect(() => {
+    let live = true;
     api.avatars().then(
-      (cards) => setAvatars(cards.filter((card) => card.owned)),
-      () => setAvatars([]),
+      (cards) => {
+        if (live) setAllAvatars(cards);
+      },
+      () => {
+        if (live) setAllAvatars([]);
+      },
     );
+    api.settings().then(
+      (settings) => {
+        if (live) setViewMode(normalizeProjectsView(settings.uiProjectsView));
+      },
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
   }, []);
 
-  const projects = useMemo(() => filterProjects(list?.projects ?? [], query, showHidden), [list, query, showHidden]);
+  useEffect(() => {
+    if (!openMenuId) return;
+    const onPointer = () => setOpenMenuId(null);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpenMenuId(null);
+    };
+    window.addEventListener("click", onPointer);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("click", onPointer);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [openMenuId]);
+
+  const ownedAvatars = useMemo(() => allAvatars.filter((card) => card.owned), [allAvatars]);
+  const avatarsById = useMemo(() => new Map(allAvatars.map((card) => [card.id, card])), [allAvatars]);
+
+  const visibleBase = useMemo(
+    () => (list?.projects ?? []).filter((project) => !project.hidden || showHidden),
+    [list, showHidden],
+  );
+  const kindCounts = useMemo(
+    () => ({
+      all: visibleBase.length,
+      avatar: visibleBase.filter((project) => project.kind === "avatar").length,
+      world: visibleBase.filter((project) => project.kind === "world").length,
+    }),
+    [visibleBase],
+  );
+  const projects = useMemo(
+    () => filterProjects(list?.projects ?? [], query, showHidden, kind),
+    [list, query, showHidden, kind],
+  );
+  const groups = useMemo(() => groupProjects(projects, groupMode), [projects, groupMode]);
   const hiddenCount = list?.projects.filter((project) => project.hidden).length ?? 0;
+  const visibleOk = useMemo(
+    () => (list?.projects ?? []).filter((project) => !project.hidden && project.state === "ok"),
+    [list],
+  );
+  const uninstalledBridge = useMemo(
+    () => visibleOk.filter((project) => !hasUnityBridgePackage(project)),
+    [visibleOk],
+  );
+  const installedBridgeCount = visibleOk.length - uninstalledBridge.length;
+  const showBridgeBanner = !bridgeHintDismissed && uninstalledBridge.length > 0;
+
+  const dismissBridgeHint = () => {
+    setBridgeHintDismissed(true);
+    try {
+      window.sessionStorage.setItem("vrclibman.projects.bridgeHintDismissed", "1");
+    } catch {
+      // sessionStorage が使えない環境では画面状態だけ閉じる。
+    }
+  };
 
   const run = async (key: string, work: () => Promise<void>) => {
     setBusy(key);
@@ -46,10 +130,35 @@ export function ProjectsPage() {
     }
   };
 
+  const changeViewMode = (next: ProjectViewMode) => {
+    setViewMode(next);
+    void api.updateSettings({ uiProjectsView: next }).catch(() => undefined);
+  };
+
   const addProject = () =>
     run("add", async () => {
       const path = await chooseFolder();
       if (path) apply(await api.addUnityProject(path));
+    });
+
+  const pickThumbnail = (project: UnityProject) =>
+    run(project.id, async () => {
+      const sourcePath = await chooseProjectThumbnail();
+      if (!sourcePath) return;
+      apply(await api.setUnityProjectThumbnail(project.id, sourcePath));
+      notify(`${project.name} のサムネイルを設定しました`);
+    });
+
+  const clearThumbnail = (project: UnityProject) =>
+    run(project.id, async () => {
+      apply(await api.clearUnityProjectThumbnail(project.id));
+      notify(`${project.name} のサムネイルを外しました`);
+    });
+
+  const installBridge = (project: UnityProject) =>
+    run(project.id, async () => {
+      apply(await api.installUnityBridgeToProject(project.id));
+      notify(`${project.name} に Unity エディタ拡張を追加しました。Unity を開くと「Tools > VRCLibMan」が使えます`);
     });
 
   return (
@@ -76,6 +185,15 @@ export function ProjectsPage() {
           <ProgressTrack current={bgSync.current} total={bgSync.total} label={bgSync.message} state={bgSync.state} />
         </div>
       )}
+      {showBridgeBanner && (
+        <UnityBridgePrompt
+          scope="list"
+          projects={uninstalledBridge}
+          installedCount={installedBridgeCount}
+          onInstalled={apply}
+          onDismiss={dismissBridgeHint}
+        />
+      )}
       {list && !list.alcomFound && (
         <div className="empty">
           <p>ALCOM か VCC のプロジェクトが見つかりません。ALCOM を使っていないときは、「フォルダを選んで追加」でプロジェクトを足せます。</p>
@@ -84,20 +202,85 @@ export function ProjectsPage() {
       )}
 
       {list && list.projects.length > 0 && (
-        <div className="toolbar projects-toolbar">
-          <input
-            className="search"
-            value={query}
-            placeholder="プロジェクト名・アバターで絞り込む"
-            aria-label="プロジェクトを絞り込む"
-            onChange={(event) => setQuery(event.target.value)}
-          />
-          {hiddenCount > 0 && (
-            <label className="switch-label">
-              <input type="checkbox" checked={showHidden} onChange={(event) => setShowHidden(event.target.checked)} />
-              隠したものも表示（{hiddenCount}）
-            </label>
-          )}
+        <div className="projects-controls">
+          <div className="projects-controls-top">
+            <nav className="tabs projects-kind-tabs" aria-label="プロジェクトの種類">
+              {(
+                [
+                  ["all", "すべて", kindCounts.all],
+                  ["avatar", "アバター", kindCounts.avatar],
+                  ["world", "ワールド", kindCounts.world],
+                ] as const
+              ).map(([key, label, count]) => (
+                <button
+                  key={key}
+                  type="button"
+                  className={kind === key ? "tab active" : "tab"}
+                  aria-current={kind === key ? "true" : undefined}
+                  onClick={() => setKind(key)}
+                >
+                  {label}
+                  <span className="tab-count">{count}</span>
+                </button>
+              ))}
+            </nav>
+            <div className="projects-view-controls">
+              <div className="projects-segment" role="group" aria-label="まとめ方">
+                <button
+                  type="button"
+                  className={groupMode === "recent" ? "projects-seg active" : "projects-seg"}
+                  aria-pressed={groupMode === "recent"}
+                  onClick={() => setGroupMode("recent")}
+                >
+                  更新順
+                </button>
+                <button
+                  type="button"
+                  className={groupMode === "avatar" ? "projects-seg active" : "projects-seg"}
+                  aria-pressed={groupMode === "avatar"}
+                  onClick={() => setGroupMode("avatar")}
+                >
+                  アバター別
+                </button>
+              </div>
+              <div className="projects-segment" role="group" aria-label="表示形式">
+                <button
+                  type="button"
+                  className={viewMode === "list" ? "projects-seg active" : "projects-seg"}
+                  aria-pressed={viewMode === "list"}
+                  onClick={() => changeViewMode("list")}
+                >
+                  <ListViewIcon />
+                  リスト
+                </button>
+                <button
+                  type="button"
+                  className={viewMode === "card" ? "projects-seg active" : "projects-seg"}
+                  aria-pressed={viewMode === "card"}
+                  onClick={() => changeViewMode("card")}
+                >
+                  <CardViewIcon />
+                  カード
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="toolbar projects-toolbar">
+            <input
+              className="search"
+              value={query}
+              placeholder="プロジェクト名・アバターで絞り込む"
+              aria-label="プロジェクトを絞り込む"
+              onChange={(event) => setQuery(event.target.value)}
+            />
+            {hiddenCount > 0 && (
+              <label className="switch-label">
+                <input type="checkbox" checked={showHidden} onChange={(event) => setShowHidden(event.target.checked)} />
+                隠したものも表示（{hiddenCount}）
+              </label>
+            )}
+          </div>
         </div>
       )}
 
@@ -109,128 +292,408 @@ export function ProjectsPage() {
       )}
       {list && list.projects.length > 0 && projects.length === 0 && <p className="meta">当てはまるプロジェクトはありません。</p>}
 
-      <ul className="project-list">
-        {projects.map((project) => (
-          <ProjectRow
-            key={project.id}
-            project={project}
-            avatars={avatars}
-            busy={busy === project.id}
-            opening={opening === project.id}
-            onOpen={() => void open(project)}
-            onReveal={() => void revealInFolder(project.path).catch((err: unknown) => fail(errorText(err)))}
-            onHide={(hidden) => void run(project.id, async () => apply(await api.setUnityProjectHidden(project.id, hidden)))}
-            onRemove={() => void run(project.id, async () => apply(await api.removeUnityProject(project.id)))}
-            onLink={(avatarId, linked) =>
-              void run(project.id, async () => apply(await api.linkUnityProjectAvatar(project.id, avatarId, linked)))
-            }
-          />
+      <div className="project-groups">
+        {groups.map((group) => (
+          <div className="project-group" key={group.key}>
+            {group.title && (
+              <h2 className="project-group-title">
+                {group.title}
+                <span className="count">{group.items.length}</span>
+              </h2>
+            )}
+            <ul className={viewMode === "card" ? "project-grid" : "project-list"}>
+              {group.items.map((project) => (
+                <ProjectEntry
+                  key={project.id}
+                  project={project}
+                  viewMode={viewMode}
+                  avatars={ownedAvatars}
+                  avatarsById={avatarsById}
+                  busy={busy === project.id}
+                  opening={opening === project.id}
+                  menuOpen={openMenuId === project.id}
+                  onToggleMenu={() => setOpenMenuId((cur) => (cur === project.id ? null : project.id))}
+                  onCloseMenu={() => setOpenMenuId(null)}
+                  onOpen={() => void open(project)}
+                  onInspect={() => (window.location.hash = projectDetailHref(project.id))}
+                  onReveal={() => void revealInFolder(project.path).catch((err: unknown) => fail(errorText(err)))}
+                  onHide={(hidden) => void run(project.id, async () => apply(await api.setUnityProjectHidden(project.id, hidden)))}
+                  onRemove={() => void run(project.id, async () => apply(await api.removeUnityProject(project.id)))}
+                  onLink={(avatarId, linked) =>
+                    void run(project.id, async () => apply(await api.linkUnityProjectAvatar(project.id, avatarId, linked)))
+                  }
+                  onPickThumbnail={() => void pickThumbnail(project)}
+                  onClearThumbnail={() => void clearThumbnail(project)}
+                  onInstallBridge={() => void installBridge(project)}
+                />
+              ))}
+            </ul>
+          </div>
         ))}
-      </ul>
+      </div>
       {list?.alcomFound && <p className="meta projects-source">ALCOM / VCC の一覧（{list.alcomPath}）を読んでいます。</p>}
     </section>
   );
 }
 
-function ProjectRow({
+function ProjectEntry({
   project,
+  viewMode,
   avatars,
+  avatarsById,
   busy,
   opening,
+  menuOpen,
+  onToggleMenu,
+  onCloseMenu,
   onOpen,
+  onInspect,
   onReveal,
   onHide,
   onRemove,
   onLink,
+  onPickThumbnail,
+  onClearThumbnail,
+  onInstallBridge,
 }: {
   project: UnityProject;
+  viewMode: ProjectViewMode;
   avatars: AvatarCard[];
+  avatarsById: ReadonlyMap<string, AvatarCard>;
   busy: boolean;
   opening: boolean;
+  menuOpen: boolean;
+  onToggleMenu: () => void;
+  onCloseMenu: () => void;
   onOpen: () => void;
+  onInspect: () => void;
   onReveal: () => void;
   onHide: (hidden: boolean) => void;
   onRemove: () => void;
   onLink: (avatarId: string, linked: boolean) => void;
+  onPickThumbnail: () => void;
+  onClearThumbnail: () => void;
+  onInstallBridge: () => void;
 }) {
+  const [linkPickerOpen, setLinkPickerOpen] = useState(false);
+  const selectRef = useRef<HTMLSelectElement | null>(null);
   const note = projectStateNote(project);
   const linkedIds = new Set(project.avatars.map((avatar) => avatar.id));
   // ワールドのプロジェクトはアバターに結び付けない。ワールドの商品の「Unityで開く」で、結び付けなしに候補になる。
   const linkable = project.kind === "world" ? [] : avatars.filter((avatar) => !linkedIds.has(avatar.id));
   const modified = modifiedLabel(project.modified);
-  return (
-    <li className={project.hidden ? "project-row hidden-project" : "project-row"}>
-      <div className="project-main">
-        <div className="project-title">
-          <strong title={project.path}>{project.name}</strong>
-          {project.state === "ok" && <span className="badge">{PROJECT_KIND_LABEL[project.kind]}</span>}
-          {project.running === "open" && <span className="badge project-open">開いています</span>}
-          {project.source !== "alcom" && <span className="badge">{project.source === "manual" ? "手で追加" : "ALCOM の一覧に無し"}</span>}
-          {project.hidden && <span className="badge">隠しています</span>}
-        </div>
-        <p className="meta project-meta">
-          {[project.version && `Unity ${project.version}`, modified && `更新 ${modified}`, note && note !== "開いています" ? note : null]
-            .filter(Boolean)
-            .join("・")}
-        </p>
-        <div className="project-avatars">
-          {project.avatars.map((avatar) => (
-            <span className="chip project-avatar" key={avatar.id}>
-              <a href={`#/avatar/${encodeURIComponent(avatar.id)}`}>{avatar.name}</a>
-              <button
-                className="chip-remove"
-                type="button"
-                aria-label={`${avatar.name} の結び付けを外す`}
-                title="結び付けを外す"
-                disabled={busy}
-                onClick={() => onLink(avatar.id, false)}
-              >
-                ×
-              </button>
-            </span>
-          ))}
-          {linkable.length > 0 && (
-            <select
-              className="project-avatar-add"
-              aria-label={`${project.name} にアバターを結び付ける`}
-              value=""
-              disabled={busy}
-              onChange={(event) => {
-                if (event.target.value) onLink(event.target.value, true);
+  const thumb = resolveProjectThumb(project, avatarsById);
+  const hasCustomThumb = Boolean(project.thumbnailPath);
+  const canInspect = project.state === "ok";
+
+  useEffect(() => {
+    if (!menuOpen) setLinkPickerOpen(false);
+  }, [menuOpen]);
+
+  useEffect(() => {
+    if (linkPickerOpen) selectRef.current?.focus();
+  }, [linkPickerOpen]);
+
+  const metaParts = [
+    viewMode === "list" && project.state === "ok" ? PROJECT_KIND_LABEL[project.kind] : null,
+    viewMode === "list" && project.version ? `Unity ${project.version}` : null,
+    project.installedCount != null ? `導入済み ${project.installedCount} 件` : null,
+    modified ? `更新 ${modified}` : null,
+    note && note !== "開いています" ? note : null,
+  ].filter(Boolean);
+
+  const actionMenu = (
+    <div className="project-menu-wrap" onClick={(event) => event.stopPropagation()}>
+      <button
+        className="button secondary project-open-btn"
+        type="button"
+        disabled={!canOpenProject(project) || opening}
+        onClick={onOpen}
+      >
+        {project.running === "open" ? "開いています" : "開く"}
+      </button>
+      <button
+        className="button project-more-btn"
+        type="button"
+        aria-label={`${project.name} の操作`}
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        onClick={onToggleMenu}
+      >
+        ⋯
+      </button>
+      {menuOpen && (
+        <div className="account-popover project-popover" role="menu">
+          {canInspect && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onCloseMenu();
+                onInspect();
               }}
             >
-              <option value="">{project.avatars.length === 0 ? "アバターを結び付ける…" : "アバターを足す…"}</option>
-              {linkable.map((avatar) => (
-                <option key={avatar.id} value={avatar.id}>
-                  {avatar.displayName}
-                </option>
-              ))}
-            </select>
+              中身を見る
+            </button>
+          )}
+          {linkable.length > 0 &&
+            (linkPickerOpen ? (
+              <div className="project-menu-select-wrap">
+                <select
+                  ref={selectRef}
+                  className="project-avatar-add"
+                  aria-label={`${project.name} にアバターを結び付ける`}
+                  value=""
+                  disabled={busy}
+                  onChange={(event) => {
+                    if (event.target.value) {
+                      onLink(event.target.value, true);
+                      onCloseMenu();
+                    }
+                  }}
+                >
+                  <option value="">アバターを選ぶ…</option>
+                  {linkable.map((avatar) => (
+                    <option key={avatar.id} value={avatar.id}>
+                      {avatar.displayName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              <button type="button" role="menuitem" disabled={busy} onClick={() => setLinkPickerOpen(true)}>
+                {project.avatars.length === 0 ? "アバターを結び付ける…" : "アバターを足す…"}
+              </button>
+            ))}
+          <button
+            type="button"
+            role="menuitem"
+            disabled={busy}
+            onClick={() => {
+              onCloseMenu();
+              onPickThumbnail();
+            }}
+          >
+            サムネイルを設定…
+          </button>
+          {hasCustomThumb && (
+            <button
+              type="button"
+              role="menuitem"
+              disabled={busy}
+              onClick={() => {
+                onCloseMenu();
+                onClearThumbnail();
+              }}
+            >
+              サムネイルを外す
+            </button>
+          )}
+          {canInspect && !hasUnityBridgePackage(project) && (
+            <button
+              type="button"
+              role="menuitem"
+              disabled={busy}
+              onClick={() => {
+                onCloseMenu();
+                onInstallBridge();
+              }}
+            >
+              Unity エディタ拡張を追加
+            </button>
+          )}
+          <div className="project-menu-sep" role="separator" />
+          <button
+            type="button"
+            role="menuitem"
+            disabled={project.state === "missing"}
+            onClick={() => {
+              onCloseMenu();
+              onReveal();
+            }}
+          >
+            フォルダを表示
+          </button>
+          {project.source === "alcom" ? (
+            <button
+              type="button"
+              role="menuitem"
+              disabled={busy}
+              onClick={() => {
+                onCloseMenu();
+                onHide(!project.hidden);
+              }}
+            >
+              {project.hidden ? "一覧に戻す" : "一覧から隠す"}
+            </button>
+          ) : (
+            <button
+              type="button"
+              role="menuitem"
+              disabled={busy}
+              onClick={() => {
+                onCloseMenu();
+                onRemove();
+              }}
+            >
+              一覧から消す
+            </button>
           )}
         </div>
+      )}
+    </div>
+  );
+
+  const avatarChips = project.avatars.length > 0 && (
+    <div className="project-avatars" onClick={(event) => event.stopPropagation()}>
+      {project.avatars.map((avatar) => (
+        <span className="chip project-avatar" key={avatar.id}>
+          <a href={`#/avatar/${encodeURIComponent(avatar.id)}`}>{avatar.name}</a>
+          <button
+            className="chip-remove"
+            type="button"
+            aria-label={`${avatar.name} の結び付けを外す`}
+            title="結び付けを外す"
+            disabled={busy}
+            onClick={() => onLink(avatar.id, false)}
+          >
+            ×
+          </button>
+        </span>
+      ))}
+    </div>
+  );
+
+  const thumbContent = thumb.src ? (
+    <img className="project-thumb-img" src={thumb.src} alt="" loading="lazy" />
+  ) : (
+    <span className="project-thumb-placeholder" aria-hidden="true">
+      <ProjectPlaceholderIcon kind={project.kind} />
+    </span>
+  );
+
+  if (viewMode === "card") {
+    return (
+      <li
+        className={[
+          "project-card",
+          project.hidden ? "hidden-project" : "",
+          menuOpen ? "menu-open" : "",
+          canInspect ? "clickable" : "",
+        ]
+          .filter(Boolean)
+          .join(" ")}
+        onClick={canInspect ? onInspect : undefined}
+      >
+        <div className="project-card-media">
+          {thumbContent}
+          {project.running === "open" && (
+            <span className="project-card-open-badge">
+              <span className="project-open-dot" aria-hidden="true" />
+              開いています
+            </span>
+          )}
+          <span className="project-thumb-source" aria-hidden="true">
+            {thumb.label}
+          </span>
+        </div>
+        <div className="project-card-body">
+          <div className="project-card-head">
+            <strong className="project-name" title={project.path}>
+              {project.name}
+            </strong>
+            {project.state === "ok" && <span className="badge">{PROJECT_KIND_LABEL[project.kind]}</span>}
+          </div>
+          <p className="meta project-meta">{metaParts.join("・")}</p>
+          {(project.source !== "alcom" || project.hidden) && (
+            <div className="project-flags">
+              {project.source !== "alcom" && (
+                <span className="badge">{project.source === "manual" ? "手で追加" : "ALCOM の一覧に無し"}</span>
+              )}
+              {project.hidden && <span className="badge">隠しています</span>}
+            </div>
+          )}
+          {avatarChips}
+          <div className="project-card-foot">
+            <span className="meta project-version-label">{project.version ? `Unity ${project.version}` : ""}</span>
+            {actionMenu}
+          </div>
+        </div>
+      </li>
+    );
+  }
+
+  return (
+    <li
+      className={[
+        "project-row",
+        project.hidden ? "hidden-project" : "",
+        menuOpen ? "menu-open" : "",
+        canInspect ? "clickable" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
+      onClick={canInspect ? onInspect : undefined}
+    >
+      <div className="project-row-thumb" title={thumb.label}>
+        {thumbContent}
       </div>
-      <div className="project-actions">
-        <button className="button primary" type="button" disabled={!canOpenProject(project) || opening} onClick={onOpen}>
-          開く
-        </button>
-        {project.state === "ok" && (
-          <button className="button secondary" type="button" onClick={() => (window.location.hash = projectDetailHref(project.id))}>
-            中身を見る
-          </button>
-        )}
-        <button className="button secondary" type="button" disabled={project.state === "missing"} onClick={onReveal}>
-          フォルダを表示
-        </button>
-        {project.source === "alcom" ? (
-          <button className="button secondary" type="button" disabled={busy} onClick={() => onHide(!project.hidden)}>
-            {project.hidden ? "一覧に戻す" : "一覧から隠す"}
-          </button>
-        ) : (
-          <button className="button secondary" type="button" disabled={busy} onClick={onRemove}>
-            一覧から消す
-          </button>
-        )}
+      <div className="project-main">
+        <div className="project-title">
+          <strong className="project-name" title={project.path}>
+            {project.name}
+          </strong>
+          {project.running === "open" && (
+            <span className="project-open-inline">
+              <span className="project-open-dot" aria-hidden="true" />
+              開いています
+            </span>
+          )}
+          {project.source !== "alcom" && (
+            <span className="badge">{project.source === "manual" ? "手で追加" : "ALCOM の一覧に無し"}</span>
+          )}
+          {project.hidden && <span className="badge">隠しています</span>}
+          {avatarChips}
+        </div>
+        <p className="meta project-meta">{metaParts.join("・")}</p>
       </div>
+      <div className="project-actions">{actionMenu}</div>
     </li>
+  );
+}
+
+function ListViewIcon() {
+  return (
+    <svg className="project-seg-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+      <path d="M2.5 4h11M2.5 8h11M2.5 12h11" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function CardViewIcon() {
+  return (
+    <svg className="project-seg-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+      <rect x="2" y="2" width="5" height="5" rx="1" />
+      <rect x="9" y="2" width="5" height="5" rx="1" />
+      <rect x="2" y="9" width="5" height="5" rx="1" />
+      <rect x="9" y="9" width="5" height="5" rx="1" />
+    </svg>
+  );
+}
+
+function ProjectPlaceholderIcon({ kind }: { kind: UnityProject["kind"] }) {
+  if (kind === "world") {
+    return (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
+      <path d="M12 10.5l3 1.7v3.4l-3 1.7-3-1.7v-3.4l3-1.7z" />
+    </svg>
   );
 }

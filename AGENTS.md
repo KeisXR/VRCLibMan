@@ -59,7 +59,7 @@ PC 間の移行は [データ移行](docs/remote-sync.md) に従う。現在は�
 - DB の `MutexGuard` を `.await` の間に持たない。抽出の実行中フラグは `Arc<AtomicBool>`。
 - 画面が DB を読むだけのコマンドは `#[tauri::command(async)]` にする。同期コマンドは UI スレッドで DB のロックを待ち、その間アプリ全体が止まるため（`commands.rs` の `read_commands_run_off_the_ui_thread`）。
 - Tauri のコマンド引数は Rust のパラメータ名と一致させる。複数語は camelCase（`productId`、`fromId`、`intoId`）。構造体は `rename_all = "camelCase"`。
-- `tauri` の feature に `protocol-asset` が必要。`tauri.conf.json` の asset scope は、画面が画像を読む `$APPDATA/thumbs/**`・`$APPDATA/previews/**`・`$APPDATA/hero_images/**` だけにする。Tauri は asset プロトコルを内蔵ブラウザのタブにも登録するので、範囲を広げると外部ページから `library.sqlite` や Linux のログイン状態を読める（[検証記録](docs/verification.md#内蔵ブラウザのタブから-asset-プロトコルで読める範囲2026-11-17)）。画像の保存先を足すときは範囲と `test/link.test.mjs` も足す。
+- `tauri` の feature に `protocol-asset` が必要。`tauri.conf.json` の asset scope は、画面が画像を読む `$APPDATA/thumbs/**`・`$APPDATA/previews/**`・`$APPDATA/hero_images/**`・`$APPDATA/project_thumbs/**` だけにする。Tauri は asset プロトコルを内蔵ブラウザのタブにも登録するので、範囲を広げると外部ページから `library.sqlite` や Linux のログイン状態を読める（[検証記録](docs/verification.md#内蔵ブラウザのタブから-asset-プロトコルで読める範囲2026-11-17)）。画像の保存先を足すときは範囲と `test/link.test.mjs` も足す。
 - メイン画面と操作バーには `tauri.conf.json` の `csp` を付ける。動かすスクリプトはアプリに入っているものだけ（インラインと `eval` は不可）、画像はアプリ自身・asset プロトコル・BOOTH の画像サーバー（`booth.pm`・`pximg.net` とそのサブドメイン）だけ、通信は Tauri の IPC だけ。商品名などの文字がスクリプトとして動く不具合が入っても、設定の変更やファイルを開くコマンドへ届かせないため。保存していないサムネイルの URL は `src/media.ts` の `remoteImageUrl` が同じ範囲に絞る。範囲を変えるときは両方と `test/media.test.mjs` を直す（[検証記録](docs/verification.md#残りの指摘への対応自動整理の判定csp開く種類拡張の保存領域2026-11-17)）。
 - 画面遷移はハッシュ（`#/` `#/avatar/{id}` `#/projects` `#/projects/{id}` `#/classification-log` `#/import` `#/settings`）。ルータライブラリは無い。
 - ジャンル列（アセット・ワールド・アバター詳細）は `ui_genre_collapsed` でアイコンだけの 52px の列に閉じる。アセットとワールドでは一覧を絞り込み、アバター詳細では絞り込まずにジャンルの見出しへスクロールする目次になる（設定画面のカテゴリ一覧と同じ）。ジャンルを足したら `src/components/genreIcons.tsx` にアイコンも足す。詳しくは [デザインガイド](docs/design/README.md#ジャンル列の開閉とアイコン)。
@@ -244,8 +244,9 @@ BOOTH商品の更新確認と履歴はアプリ本体の更新とは別機能。
 
 左メニューの「プロジェクト」とアバター詳細の「Unity プロジェクト」の行。設計と振る舞いは [Unity プロジェクト連携](docs/unity-projects.md)（段階 1〜3 を実装、段階 4 は未実装の設計）。
 
-- 一覧は ALCOM / VCC の `settings.json` の `userProjects` を毎回読み、DB に写さない。DB（版 16 の `unity_projects`・`unity_project_avatars`）に残すのは、手で足した・隠した・アバターと結び付けたプロジェクトだけ。写すと ALCOM 側の追加・削除とずれるため。
-- プロジェクトのフォルダには書き込まない。読むのは `ProjectSettings/ProjectVersion.txt`、`Packages/vpm-manifest.json`、`Assets` の更新日時だけ（`unity_projects.rs`）。読み取りは 1 件 2 秒・全体 5 秒で打ち切り、読めないものは「確認できません」として残す。
+- 一覧は ALCOM / VCC の `settings.json` の `userProjects` を毎回読み、DB に写さない。DB（版 16 の `unity_projects`・`unity_project_avatars`、版 17 で `thumbnail_path`・`thumbnail_source` を追加）に残すのは、手で足した・隠した・アバターと結び付けた・専用サムネイルを設定したプロジェクトだけ。写すと ALCOM 側の追加・削除とずれるため。一覧の既定はリスト表示（`ui_projects_view` でカード表示と切替）、サムネイルは 4:3（1200×900 基準、`project_thumbs` に保存しデータ移行には含めない）で、専用サムネイル＞結び付けたアバター画像＞プレースホルダの順に表示する。
+- Unity 拡張からのプロジェクトサムネイル自動取得（`/unity/project-thumb`、`unity_bridge_auto_thumb`、既定オフ）は、VRChat SDK のアップロード成功時にオンかつ手動設定サムネイルが無いときだけ保存し、手動設定は上書きしない。Unity の窓の「サムネを撮影」は本人の操作として今のシーンをメモリ上で 1200×900 の PNG に撮って送り、プロジェクトのフォルダへは書き込まない。
+- プロジェクトのフォルダには原則書き込まない。読むのは `ProjectSettings/ProjectVersion.txt`、`Packages/vpm-manifest.json`、`Packages/manifest.json`、`Assets` の更新日時だけ（`unity_projects.rs`）。例外は利用者が「このプロジェクトに追加」または「Unity エディタ拡張を追加」を押したとき（`install_unity_bridge_to_project`）だけで、一覧にあるプロジェクトの `Packages/manifest.json` の `dependencies` に `app.vrclibman.unity` の `file:` 参照を書き足す（ほかの項目は変えず、一時ファイルから置き換え、壊れた JSON は書かない）。読み取りは 1 件 2 秒・全体 5 秒で打ち切り、読めないものは「確認できません」として残す。
 - プロジェクトは、`ProjectVersion.txt` とちょうど同じ版の Unity でだけ `-projectPath` で開く。違う版で開くと Unity がプロジェクトを変換し、元に戻せないため。開いていると判定したときは起動しない。コマンドは一覧にあるプロジェクトの id だけを受け、任意のパスを開かない。
 - 開いているかは Windows の Unity の窓のタイトルだけで決める。「 - Unity 」より前の見出しがプロジェクト名で始まり（名前の「 - 」で区切らない）、版が同じものを開いているとし、1 つの窓に当てはまるプロジェクトが 2 つ以上あれば決めない（`unity_projects::running_states`）。`Temp/UnityLockfile` は Unity が閉じていても残るので使わない。
 - アバターとの結び付けは本人が決めたものだけで、フォルダ名などから推測しない。アバターの統合で統合先へ移し、アバターの削除で消える。パスと id はデータ移行の ZIP に含めない。

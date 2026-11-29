@@ -44,6 +44,7 @@ mod presence;
 mod presence_linux;
 mod preview_image;
 mod progress;
+mod project_thumb;
 mod purchase_walk;
 mod purchased_editions;
 mod purchases;
@@ -85,6 +86,7 @@ pub struct AppState {
     pub thumbs_dir: std::path::PathBuf,
     pub previews_dir: std::path::PathBuf,
     pub hero_images_dir: std::path::PathBuf,
+    pub project_thumbs_dir: std::path::PathBuf,
     pub receiver_error: Mutex<Option<String>>,
     pub import_guard: Mutex<local_import::ImportGuard>,
     pub background_mode: AtomicBool,
@@ -135,9 +137,11 @@ pub fn run() {
             let thumbs = directory.join("thumbs");
             let previews = directory.join("previews");
             let hero_images = directory.join("hero_images");
+            let project_thumbs = directory.join("project_thumbs");
             std::fs::create_dir_all(&thumbs)?;
             std::fs::create_dir_all(&previews)?;
             std::fs::create_dir_all(&hero_images)?;
+            std::fs::create_dir_all(&project_thumbs)?;
             let connection = db::open(&directory.join("library.sqlite"))
                 .map_err(std::io::Error::other)?;
             // The model classifiers are gone. Their settings go now; a saved cloud API key is
@@ -148,6 +152,7 @@ pub fn run() {
             }
             // `reresolve_all` can drop an unlinked `owned-*` row at any time. Collected here.
             let _ = hero_image::prune(&connection, &hero_images);
+            let _ = project_thumb::prune(&connection, &project_thumbs);
             app.manage(AppState {
                 db: Mutex::new(connection),
                 cancel_extract: AtomicBool::new(false),
@@ -155,6 +160,7 @@ pub fn run() {
                 thumbs_dir: thumbs,
                 previews_dir: previews,
                 hero_images_dir: hero_images,
+                project_thumbs_dir: project_thumbs,
                 receiver_error: Mutex::new(None),
                 import_guard: Mutex::new(local_import::ImportGuard::default()),
                 background_mode: AtomicBool::new(false),
@@ -243,7 +249,15 @@ pub fn run() {
                         }))
                         .unwrap_or(false);
                     if on {
-                        let _ = unity_bridge::status(&handle, true);
+                        let auto_thumb = handle
+                            .try_state::<AppState>()
+                            .and_then(|state| {
+                                state.db.lock().ok().map(|connection| {
+                                    unity_bridge::auto_thumb_enabled(&connection).unwrap_or(false)
+                                })
+                            })
+                            .unwrap_or(false);
+                        let _ = unity_bridge::status(&handle, true, auto_thumb);
                     }
                 });
             }
@@ -279,6 +293,7 @@ pub fn run() {
             commands::regenerate_mcp_token,
             commands::unity_bridge_status,
             commands::set_unity_bridge,
+            commands::set_unity_bridge_auto_thumb,
             commands::regenerate_unity_bridge_token,
             commands::agent_clients,
             commands::change_agent_config,
@@ -401,6 +416,10 @@ pub fn run() {
             commands::remove_unity_project,
             commands::set_unity_project_hidden,
             commands::link_unity_project_avatar,
+            commands::set_unity_project_thumbnail,
+            commands::clear_unity_project_thumbnail,
+            commands::install_unity_bridge_to_project,
+            commands::install_unity_bridge_to_all_projects,
             commands::open_unity_project,
             commands::scan_unity_project,
             commands::unity_project_contents,

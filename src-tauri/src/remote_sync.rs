@@ -339,6 +339,7 @@ mod tests {
             thumbs_dir: directory.join("thumbs"),
             previews_dir: directory.join("previews"),
             hero_images_dir: directory.join("hero_images"),
+            project_thumbs_dir: directory.join("project_thumbs"),
             receiver_error: Mutex::new(None),
             import_guard: Mutex::new(crate::local_import::ImportGuard::default()),
             background_mode: std::sync::atomic::AtomicBool::new(false),

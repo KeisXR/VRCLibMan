@@ -1077,6 +1077,30 @@ pub(crate) fn project_contents(
     })
 }
 
+/// 調べ済みのプロジェクトごとの、導入済み・一部導入済みの商品数。古い結果（`stale`）は入れない。
+pub(crate) fn project_installed_counts(
+    connection: &Connection,
+) -> Result<HashMap<String, u32>, String> {
+    let mut statement = sql(connection
+        .prepare("SELECT project_id FROM project_scans WHERE stale = 0 ORDER BY project_id"))?;
+    let projects: Vec<String> =
+        sql(sql(statement.query_map([], |row| row.get(0)))?.collect::<Result<Vec<_>, _>>())?;
+    let mut counts = HashMap::new();
+    for project in projects {
+        let contents = project_contents(connection, &project)?;
+        if contents.scanned_at.is_none() || contents.stale {
+            continue;
+        }
+        let count = contents
+            .products
+            .iter()
+            .filter(|product| matches!(product.verdict, Verdict::Installed | Verdict::Partial))
+            .count() as u32;
+        counts.insert(project, count);
+    }
+    Ok(counts)
+}
+
 /// 商品が入っていると分かったプロジェクト（導入済みか一部）。調べていないプロジェクトは入らない。
 pub(crate) fn product_projects(
     connection: &Connection,

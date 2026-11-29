@@ -31,6 +31,17 @@ export function UnityBridgeSettings({ onNotify, onFail }: { onNotify: (message: 
     }
   }
 
+  async function toggleAutoThumb(enabled: boolean) {
+    setBusy(true);
+    try {
+      setStatus(await api.setUnityBridgeAutoThumb(enabled));
+    } catch (err) {
+      onFail(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function regenerate() {
     if (!await confirmAction("接続用のコードを作り直します。開いている Unity の窓は、次の操作から新しいコードを使います。")) return;
     setBusy(true);
@@ -66,12 +77,28 @@ export function UnityBridgeSettings({ onNotify, onFail }: { onNotify: (message: 
             <button className="button secondary" type="button" onClick={() => void revealInFolder(status.folder).catch((err: unknown) => onFail(errorText(err)))}>フォルダを表示</button>
           </SettingRow>
         )}
+        <SettingRow
+          id="settings-unity-bridge-auto-thumb"
+          label="アップロード時にサムネイルを自動取得"
+          help="Unity で VRChat にアップロードしたとき、サムネイル画像を自動でプロジェクト一覧に反映します。手動で設定したサムネイルは上書きしません。"
+        >
+          <label className="switch-label">
+            <input
+              aria-label="アップロード時にサムネイルを自動取得"
+              type="checkbox"
+              disabled={busy || status == null}
+              checked={status?.autoThumb ?? false}
+              onChange={(e) => void toggleAutoThumb(e.target.checked)}
+            />
+          </label>
+        </SettingRow>
         <SettingRow id="settings-unity-bridge-code" label="接続用のコード" help="Unity の窓は、このアプリが用意したコードで接続します。作り直すと、開いている Unity の窓は次の操作から新しいコードを使います。">
           <button className="button secondary" type="button" disabled={busy} onClick={() => void regenerate()}>接続用のコードを作り直す</button>
         </SettingRow>
         <details className="settings-details" id="settings-unity-bridge-about">
           <summary>Unity の窓でできること</summary>
           <p>入っている商品と、版や改変の知らせ、結び付けたアバターに対応していてまだ入っていない商品を並べます。判定はこのアプリの「プロジェクト」と同じです。</p>
+          <p>「サムネを撮影」を押すと、いまのシーンをプロジェクト一覧のサムネイル（4:3）としてこのアプリへ送れます。</p>
           <p>「取り込む…」で手元のファイルの中のパッケージを選ぶと、足りないシェーダーやツールを確かめてから、Unity の Import 画面を開きます。取り込むかどうかは Import 画面で決めます。このアプリはプロジェクトのフォルダに書き込みません。</p>
           <p>ダウンロードはこのアプリで行います。ブラウザやほかのアプリのページからは使えません。</p>
         </details>
