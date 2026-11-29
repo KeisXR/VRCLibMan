@@ -2025,6 +2025,10 @@ details.generic summary { cursor: pointer; color: var(--text-secondary); }
 .settings-section > header h2 { margin: 0; font-size: 16px; }
 .settings-section > header p { margin: 3px 0 0; color: var(--text-secondary); font-size: 13px; }
 .setting-row { display: grid; grid-template-columns: minmax(180px, .8fr) minmax(280px, 1.2fr); gap: var(--space-5); align-items: start; padding: 16px 24px; border-bottom: 1px solid var(--line); }
+.setting-row.setting-row-stack { grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
+.setting-row.setting-row-stack .setting-control { justify-content: stretch; }
+.agent-perm-choices { display: flex; flex-direction: column; gap: var(--space-2); width: 100%; margin: 0; padding: 0; border: 0; }
+.agent-perm-choices .choice-row { margin-bottom: 0; }
 .setting-copy { padding-top: 6px; }
 /* 節へ移るとき（anchorScroll.ts）、上部の sticky の帯（通知・進捗）の下に見出しが隠れないようにする。 */
 .settings-section { scroll-margin-top: calc(var(--topbar-height, 8px) + 12px); }

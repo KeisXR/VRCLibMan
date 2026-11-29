@@ -62,6 +62,7 @@ import type {
   GenreKind,
   GenreProducts,
   UnityStatus,
+  McpPermissions,
   McpStatus,
   UnityBridgeStatus,
   AgentClient,
@@ -342,8 +343,8 @@ export const api = {
   /** 空文字で未設定に戻す。Unity 本体でないファイルは Rust 側で拒否する。 */
   setUnityEditor: (path: string) => call<UnityStatus>("set_unity_editor", { path }),
   mcpStatus: () => call<McpStatus>("mcp_status"),
-  setMcpSettings: (enabled: boolean, includeAdult: boolean, allowDownload: boolean) =>
-    call<McpStatus>("set_mcp_settings", { enabled, includeAdult, allowDownload }),
+  setMcpSettings: (enabled: boolean, permissions: McpPermissions) =>
+    call<McpStatus>("set_mcp_settings", { enabled, permissions }),
   regenerateMcpToken: () => call<void>("regenerate_mcp_token"),
   unityBridgeStatus: () => call<UnityBridgeStatus>("unity_bridge_status"),
   setUnityBridge: (enabled: boolean) => call<UnityBridgeStatus>("set_unity_bridge", { enabled }),
