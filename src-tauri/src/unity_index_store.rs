@@ -22,10 +22,12 @@ pub(crate) const FILE_NAME: &str = "unity-index.sqlite";
 /// 2・3: 段階 3 の `project_found_refs` を足し、`guid_owners` を VPM パッケージの版ごとにした。
 /// 4: `project_packages` にマテリアルなどの大きさの一致（`other_matched`・`other_same_size`）を足した。
 /// 5: unitypackage の無い zip の単体のファイルを名前と大きさで照らす（`packages.loose`・`package_files`）。
-/// 6: `project_scans` に調べたときの `Assets` と `vpm-manifest.json` の更新日時（`assets_modified`・`vpm_modified`）を足した。
+/// 6: `project_scans` に調べたときの `Assets` 配下のスタンプと `vpm-manifest.json` のスタンプ（`assets_stamp`・`vpm_stamp`）を足した。
 pub(crate) const INDEX_VERSION: i64 = 6;
 /// 共有のファイルの大きさを確かめる時間の上限。
 const STAT_TIMEOUT: Duration = Duration::from_secs(2);
+/// `Assets` 配下の変更検知（ファイルは開かずディレクトリ列挙だけ）の上限。
+const STAMP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// 索引を書く仕事は一度に 1 つ（ワーカーとコマンドが同じ索引を書く）。
 pub(crate) static PASS: Mutex<()> = Mutex::new(());
@@ -83,8 +85,8 @@ CREATE TABLE IF NOT EXISTS project_scans (
     complete INTEGER NOT NULL,
     stale INTEGER NOT NULL DEFAULT 0,
     meta_files INTEGER NOT NULL,
-    assets_modified INTEGER,
-    vpm_modified INTEGER
+    assets_stamp INTEGER,
+    vpm_stamp INTEGER
 );
 CREATE TABLE IF NOT EXISTS guid_owners (
     guid BLOB NOT NULL,
@@ -178,25 +180,103 @@ fn stat(path: &Path) -> Option<(i64, i64)> {
     .flatten()
 }
 
-fn modified_secs(path: &Path) -> Option<i64> {
-    std::fs::metadata(path)
-        .ok()?
+fn fnv1a_update(mut hash: u64, bytes: &[u8]) -> u64 {
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn file_stamp(path: &Path) -> Option<i64> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta
         .modified()
         .ok()?
         .duration_since(SystemTime::UNIX_EPOCH)
-        .ok()
-        .map(|elapsed| elapsed.as_secs() as i64)
+        .ok()?;
+    let mut hash: u64 = 0xcbf29ce484222325;
+    hash = fnv1a_update(hash, &meta.len().to_le_bytes());
+    hash = fnv1a_update(hash, &modified.as_secs().to_le_bytes());
+    hash = fnv1a_update(hash, &modified.subsec_nanos().to_le_bytes());
+    Some(hash as i64)
 }
 
-/// プロジェクトの変更を検知するための更新日時（`Assets` と `Packages/vpm-manifest.json`）。
-/// 切れた共有で待たないよう `STAT_TIMEOUT` で打ち切る。
-pub(crate) fn project_timestamps(project_path: &Path) -> (Option<i64>, Option<i64>) {
+/// `Assets` 配下の全ファイル（`.meta` を含む）とサブフォルダの相対パス・大きさ・更新日時（ナノ秒）から、
+/// 列挙順に依存しないスタンプを作る。ファイルは開かないため、ネストしたフォルダ配下の追加・削除・
+/// 書き換えを高速に検知できる。読めないフォルダや上限・時間切れがあれば `None`。
+fn assets_tree_stamp(assets_root: &Path, deadline: Instant, limit: usize) -> Option<i64> {
+    if !assets_root.is_dir() {
+        return None;
+    }
+    let mut xor: u64 = 0;
+    let mut sum: u64 = 0;
+    let mut count: u64 = 0;
+    for entry in walkdir::WalkDir::new(assets_root)
+        .follow_links(false)
+        .into_iter()
+    {
+        if Instant::now() >= deadline {
+            return None;
+        }
+        let Ok(entry) = entry else {
+            return None;
+        };
+        if entry.depth() == 0 {
+            continue;
+        }
+        let file_type = entry.file_type();
+        if !file_type.is_file() && !file_type.is_dir() {
+            continue;
+        }
+        count += 1;
+        if count as usize > limit {
+            return None;
+        }
+        let rel = entry
+            .path()
+            .strip_prefix(assets_root)
+            .unwrap_or(entry.path());
+        let mut hash: u64 = 0xcbf29ce484222325;
+        hash = fnv1a_update(hash, &[u8::from(file_type.is_dir())]);
+        for part in rel.components() {
+            hash = fnv1a_update(hash, part.as_os_str().to_string_lossy().as_bytes());
+            hash = fnv1a_update(hash, &[0]);
+        }
+        if file_type.is_file() {
+            let Ok(meta) = entry.metadata() else {
+                return None;
+            };
+            hash = fnv1a_update(hash, &meta.len().to_le_bytes());
+            if let Ok(modified) = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+                .ok_or(())
+            {
+                hash = fnv1a_update(hash, &modified.as_secs().to_le_bytes());
+                hash = fnv1a_update(hash, &modified.subsec_nanos().to_le_bytes());
+            }
+        }
+        xor ^= hash;
+        sum = sum.wrapping_add(hash);
+    }
+    let mut combined: u64 = 0xcbf29ce484222325;
+    combined = fnv1a_update(combined, &count.to_le_bytes());
+    combined = fnv1a_update(combined, &xor.to_le_bytes());
+    combined = fnv1a_update(combined, &sum.to_le_bytes());
+    Some(combined as i64)
+}
+
+/// プロジェクトの変更を検知するためのスタンプ（`Assets` 配下のツリーと `Packages/vpm-manifest.json`）。
+/// 切れた共有や巨大なフォルダで待たないよう `STAMP_TIMEOUT` で打ち切る。
+pub(crate) fn project_stamps(project_path: &Path) -> (Option<i64>, Option<i64>) {
     let root = project_path.to_path_buf();
-    crate::library_files::wait_for(STAT_TIMEOUT, move || {
-        (
-            modified_secs(&root.join("Assets")),
-            modified_secs(&root.join("Packages").join("vpm-manifest.json")),
-        )
+    crate::library_files::wait_for(STAMP_TIMEOUT, move || {
+        let deadline = Instant::now() + STAMP_TIMEOUT;
+        let assets = assets_tree_stamp(&root.join("Assets"), deadline, MAX_PROJECT_FILES * 2);
+        let vpm = file_stamp(&root.join("Packages").join("vpm-manifest.json"));
+        (assets, vpm)
     })
     .unwrap_or((None, None))
 }
@@ -207,8 +287,8 @@ pub(crate) struct ProjectScanState {
     pub scanned_at: i64,
     pub complete: bool,
     pub stale: bool,
-    pub assets_modified: Option<i64>,
-    pub vpm_modified: Option<i64>,
+    pub assets_stamp: Option<i64>,
+    pub vpm_stamp: Option<i64>,
 }
 
 /// 前に調べたプロジェクトの状態をすべて読む。
@@ -216,7 +296,7 @@ pub(crate) fn scan_states(
     connection: &Connection,
 ) -> Result<HashMap<String, ProjectScanState>, String> {
     let mut statement = sql(connection.prepare(
-        "SELECT project_id, scanned_at, complete, stale, assets_modified, vpm_modified FROM project_scans",
+        "SELECT project_id, scanned_at, complete, stale, assets_stamp, vpm_stamp FROM project_scans",
     ))?;
     let rows = sql(statement.query_map([], |row| {
         Ok((
@@ -225,8 +305,8 @@ pub(crate) fn scan_states(
                 scanned_at: row.get(1)?,
                 complete: row.get::<_, i64>(2)? != 0,
                 stale: row.get::<_, i64>(3)? != 0,
-                assets_modified: row.get(4)?,
-                vpm_modified: row.get(5)?,
+                assets_stamp: row.get(4)?,
+                vpm_stamp: row.get(5)?,
             },
         ))
     }))?;
@@ -245,7 +325,7 @@ pub(crate) fn project_scan_state(
 ) -> Result<Option<ProjectScanState>, String> {
     sql(connection
         .query_row(
-            "SELECT scanned_at, complete, stale, assets_modified, vpm_modified
+            "SELECT scanned_at, complete, stale, assets_stamp, vpm_stamp
              FROM project_scans WHERE project_id = ?1",
             params![project_id],
             |row| {
@@ -253,8 +333,8 @@ pub(crate) fn project_scan_state(
                     scanned_at: row.get(0)?,
                     complete: row.get::<_, i64>(1)? != 0,
                     stale: row.get::<_, i64>(2)? != 0,
-                    assets_modified: row.get(3)?,
-                    vpm_modified: row.get(4)?,
+                    assets_stamp: row.get(3)?,
+                    vpm_stamp: row.get(4)?,
                 })
             },
         )
@@ -640,8 +720,8 @@ pub(crate) fn scan_project(
         map
     };
 
-    // 歩く前に更新日時を取っておく。歩いている最中にプロジェクトが変わったとき、次の確認で拾えるようにするため。
-    let (assets_modified, vpm_modified) = project_timestamps(project_path);
+    // 歩く前にスタンプを取っておく。歩いている最中にプロジェクトが変わったとき、次の確認で拾えるようにするため。
+    let (assets_stamp, vpm_stamp) = project_stamps(project_path);
 
     // プロジェクトの Assets を歩く。
     let scan = unity_index::scan_metas(
@@ -794,15 +874,15 @@ pub(crate) fn scan_project(
         }
     }
     sql(tx.execute(
-        "INSERT OR REPLACE INTO project_scans (project_id, scanned_at, complete, stale, meta_files, assets_modified, vpm_modified)
+        "INSERT OR REPLACE INTO project_scans (project_id, scanned_at, complete, stale, meta_files, assets_stamp, vpm_stamp)
          VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6)",
         params![
             project_id,
             now_secs(),
             i64::from(scan.complete),
             scan.files as i64,
-            assets_modified,
-            vpm_modified
+            assets_stamp,
+            vpm_stamp
         ],
     ))?;
     sql(tx.commit())
@@ -2285,7 +2365,7 @@ mod tests {
     }
 
     #[test]
-    fn scan_records_assets_and_vpm_timestamps() {
+    fn scan_records_stamps_and_detects_nested_assets_changes() {
         let mut f = fixture();
         let all = sources(&f.library);
         refresh(&mut f.connection, &all, |_, _| {}, || false).unwrap();
@@ -2296,14 +2376,44 @@ mod tests {
         assert!(scan_states(&f.connection).unwrap().is_empty());
         assert!(project_scan_state(&f.connection, "p1").unwrap().is_none());
 
-        let expected = project_timestamps(&f.project);
-        assert!(expected.0.is_some() && expected.1.is_some());
+        let before = project_stamps(&f.project);
+        assert!(before.0.is_some() && before.1.is_some());
         scan_project(&mut f.connection, "p1", &f.project, &[]).unwrap();
 
         let state = project_scan_state(&f.connection, "p1").unwrap().unwrap();
         assert!(!state.stale && state.complete);
-        assert_eq!((state.assets_modified, state.vpm_modified), expected);
+        assert_eq!((state.assets_stamp, state.vpm_stamp), before);
         assert_eq!(scan_states(&f.connection).unwrap().get("p1"), Some(&state));
+        // 変更が無ければ同じスタンプになる。
+        assert_eq!(project_stamps(&f.project), before);
+
+        // ネストしたフォルダの奥に .meta を追加すると、Assets ルートの mtime が変わらなくてもスタンプが変わる。
+        let nested_meta = f.project.join("Assets/Shop/Outfit/extra.png.meta");
+        std::fs::write(&nested_meta, format!("guid: {}\n", guid(77))).unwrap();
+        let after_add = project_stamps(&f.project);
+        assert_ne!(after_add.0, before.0);
+        assert_eq!(after_add.1, before.1);
+
+        // 同じ .meta をその場で書き換えてもスタンプが変わる。
+        std::fs::write(
+            &nested_meta,
+            format!("fileFormatVersion: 2\nguid: {}\n", guid(78)),
+        )
+        .unwrap();
+        let after_edit = project_stamps(&f.project);
+        assert_ne!(after_edit.0, after_add.0);
+
+        // 削除して元に戻すと、元のスタンプと一致する。
+        std::fs::remove_file(&nested_meta).unwrap();
+        assert_eq!(project_stamps(&f.project).0, before.0);
+
+        // vpm-manifest.json の変更も検知する。
+        std::fs::write(
+            &manifest,
+            r#"{"locked":{"jp.lilxyzw.liltoon":{"version":"2.4.1"}}}"#,
+        )
+        .unwrap();
+        assert_ne!(project_stamps(&f.project).1, before.1);
 
         mark_project_stale(&f.connection, "p1").unwrap();
         assert!(

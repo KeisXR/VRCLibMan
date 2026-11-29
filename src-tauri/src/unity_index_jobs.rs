@@ -374,16 +374,21 @@ fn busy(app: &AppHandle) -> bool {
 }
 
 /// プロジェクト 1 件を照合し直す必要があるか。
-/// 未調査・古い（索引変更や受け渡し後）・`Assets` か `vpm-manifest.json` の更新日時が変わったとき真。
+/// 未調査・古い（索引変更や受け渡し後）・`Assets` 配下のツリーや `vpm-manifest.json` のスタンプが変わったとき真。
 /// 上限で途中までしか歩けなかったプロジェクト（`complete == false`）だけでは繰り返さない。
+/// 一時的な読み取り不能や時間切れで `Assets` のスタンプが取れなかった（`None`）ときは、スタンプ不一致だけでは再走査しない。
 pub(crate) fn project_needs_scan(
     state: Option<&store::ProjectScanState>,
-    timestamps: (Option<i64>, Option<i64>),
+    stamps: (Option<i64>, Option<i64>),
 ) -> bool {
     let Some(state) = state else {
         return true;
     };
-    state.stale || state.assets_modified != timestamps.0 || state.vpm_modified != timestamps.1
+    if state.stale {
+        return true;
+    }
+    let assets_changed = stamps.0.is_some() && state.assets_stamp != stamps.0;
+    assets_changed || state.vpm_stamp != stamps.1
 }
 
 /// バックグラウンド照合で調べるプロジェクトを優先順に選ぶ。
@@ -393,7 +398,7 @@ pub(crate) fn project_needs_scan(
 pub(crate) fn select_projects_to_scan<'a>(
     projects: &'a [crate::unity_projects::UnityProject],
     states: &HashMap<String, store::ProjectScanState>,
-    timestamps: impl Fn(&Path) -> (Option<i64>, Option<i64>),
+    stamps: impl Fn(&Path) -> (Option<i64>, Option<i64>),
     deferred: &HashMap<String, Instant>,
     now: Instant,
 ) -> (
@@ -407,8 +412,13 @@ pub(crate) fn select_projects_to_scan<'a>(
             continue;
         }
         let state = states.get(&project.id);
-        let current = timestamps(Path::new(&project.path));
-        if !project_needs_scan(state, current) {
+        // 未調査・stale はディスクを歩かずに判定できる。
+        let needs = match state {
+            None => true,
+            Some(saved) if saved.stale => true,
+            Some(saved) => project_needs_scan(Some(saved), stamps(Path::new(&project.path))),
+        };
+        if !needs {
             continue;
         }
         if let Some(&until) = deferred.get(&project.id)
@@ -547,7 +557,7 @@ fn run_pass(app: &AppHandle, index_dirty: &AtomicBool) -> Result<NextWait, Strin
     let (targets, next_deferred) = select_projects_to_scan(
         &list.projects,
         &states,
-        store::project_timestamps,
+        store::project_stamps,
         &deferred,
         now,
     );
@@ -583,8 +593,12 @@ fn run_pass(app: &AppHandle, index_dirty: &AtomicBool) -> Result<NextWait, Strin
                 .map_err(|_| "索引を更新できません".to_string())?;
             let mut connection = store::open(&index_path(app)?)?;
             let state = store::project_scan_state(&connection, &project.id)?;
-            let timestamps = store::project_timestamps(project_path);
-            if project_needs_scan(state.as_ref(), timestamps) {
+            let needs = match state.as_ref() {
+                None => true,
+                Some(saved) if saved.stale => true,
+                Some(saved) => project_needs_scan(Some(saved), store::project_stamps(project_path)),
+            };
+            if needs {
                 // 1 件だけ失敗しても残りのプロジェクトの照合は続ける（プロジェクト名・パスはログに出さない）。
                 match store::scan_project(&mut connection, &project.id, project_path, &vpm) {
                     Ok(()) => {
@@ -674,8 +688,11 @@ pub(crate) fn scan_project(
             true
         } else {
             let state = store::project_scan_state(&connection, project_id)?;
-            let timestamps = store::project_timestamps(project_path);
-            project_needs_scan(state.as_ref(), timestamps)
+            match state.as_ref() {
+                None => true,
+                Some(saved) if saved.stale => true,
+                Some(saved) => project_needs_scan(Some(saved), store::project_stamps(project_path)),
+            }
         };
         if should_scan {
             let progress = ProgressGuard::new(app.clone(), "unity-project-scan");
@@ -808,8 +825,8 @@ mod tests {
                 scanned_at: 50,
                 complete,
                 stale,
-                assets_modified: assets,
-                vpm_modified: vpm,
+                assets_stamp: assets,
+                vpm_stamp: vpm,
             }
         };
         states.insert("fresh".into(), state(false, true, Some(100), Some(200)));
@@ -866,6 +883,10 @@ mod tests {
             ]
         );
         assert_eq!(next_deferred, Some(early));
+        // Assets スタンプ取得が時間切れ等で None のときは、stale でなければ再走査しない。
+        let fresh = state(false, true, Some(100), Some(200));
+        assert!(!project_needs_scan(Some(&fresh), (None, Some(200))));
+        assert!(project_needs_scan(Some(&fresh), (None, Some(201))));
     }
 
     fn at(root: &str, rest: &str) -> String {
