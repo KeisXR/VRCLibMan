@@ -396,7 +396,10 @@ pub(crate) fn select_projects_to_scan<'a>(
     timestamps: impl Fn(&Path) -> (Option<i64>, Option<i64>),
     deferred: &HashMap<String, Instant>,
     now: Instant,
-) -> (Vec<&'a crate::unity_projects::UnityProject>, Option<Instant>) {
+) -> (
+    Vec<&'a crate::unity_projects::UnityProject>,
+    Option<Instant>,
+) {
     let mut selected: Vec<&crate::unity_projects::UnityProject> = Vec::new();
     let mut next_deferred: Option<Instant> = None;
     for project in projects {
@@ -566,12 +569,7 @@ fn run_pass(app: &AppHandle, index_dirty: &AtomicBool) -> Result<NextWait, Strin
         progress.update(
             done,
             total,
-            crate::progress::counted_message(
-                "Unity プロジェクトを照合しています",
-                done,
-                total,
-                "",
-            ),
+            crate::progress::counted_message("Unity プロジェクトを照合しています", done, total, ""),
         );
         let vpm: Vec<(String, String)> = project
             .packages
@@ -764,30 +762,31 @@ mod tests {
     #[test]
     fn background_selection_prioritizes_open_and_linked_and_respects_defer() {
         use crate::unity_projects::{ProjectAvatar, UnityProject};
-        let make = |id: &str, running: &'static str, linked: bool, hidden: bool, state: &'static str| {
-            UnityProject {
-                id: id.into(),
-                name: id.into(),
-                path: format!("/p/{id}"),
-                state,
-                version: "2022.3.22f1".into(),
-                kind: "avatar",
-                packages: Vec::new(),
-                source: "alcom",
-                hidden,
-                running,
-                editor_available: true,
-                avatars: if linked {
-                    vec![ProjectAvatar {
-                        id: "a".into(),
-                        name: "A".into(),
-                    }]
-                } else {
-                    Vec::new()
-                },
-                modified: Some(100),
-            }
-        };
+        let make =
+            |id: &str, running: &'static str, linked: bool, hidden: bool, state: &'static str| {
+                UnityProject {
+                    id: id.into(),
+                    name: id.into(),
+                    path: format!("/p/{id}"),
+                    state,
+                    version: "2022.3.22f1".into(),
+                    kind: "avatar",
+                    packages: Vec::new(),
+                    source: "alcom",
+                    hidden,
+                    running,
+                    editor_available: true,
+                    avatars: if linked {
+                        vec![ProjectAvatar {
+                            id: "a".into(),
+                            name: "A".into(),
+                        }]
+                    } else {
+                        Vec::new()
+                    },
+                    modified: Some(100),
+                }
+            };
         let projects = vec![
             make("fresh", "closed", true, false, "ok"),
             make("plain", "closed", false, false, "ok"),
@@ -846,8 +845,13 @@ mod tests {
         // 期限切れの defer は対象に含める。
         deferred.insert("stale_now".into(), now);
 
-        let (selected, next_deferred) =
-            select_projects_to_scan(&projects, &states, |_| (Some(100), Some(200)), &deferred, now);
+        let (selected, next_deferred) = select_projects_to_scan(
+            &projects,
+            &states,
+            |_| (Some(100), Some(200)),
+            &deferred,
+            now,
+        );
         let ids: Vec<&str> = selected.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(
             ids,

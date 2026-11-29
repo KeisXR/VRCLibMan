@@ -2306,6 +2306,11 @@ mod tests {
         assert_eq!(scan_states(&f.connection).unwrap().get("p1"), Some(&state));
 
         mark_project_stale(&f.connection, "p1").unwrap();
-        assert!(project_scan_state(&f.connection, "p1").unwrap().unwrap().stale);
+        assert!(
+            project_scan_state(&f.connection, "p1")
+                .unwrap()
+                .unwrap()
+                .stale
+        );
     }
 }
