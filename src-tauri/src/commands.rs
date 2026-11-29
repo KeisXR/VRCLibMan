@@ -184,11 +184,14 @@ pub fn unity_bridge_status(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<crate::unity_bridge::UnityBridgeStatus, String> {
-    let on = {
+    let (on, auto_thumb) = {
         let connection = db(&state)?;
-        crate::unity_bridge::enabled(&connection)?
+        (
+            crate::unity_bridge::enabled(&connection)?,
+            crate::unity_bridge::auto_thumb_enabled(&connection)?,
+        )
     };
-    Ok(crate::unity_bridge::status(&app, on))
+    Ok(crate::unity_bridge::status(&app, on, auto_thumb))
 }
 
 /// 「Unity の中から使う」を切り替える。メイン画面からだけ受け付ける。
@@ -206,11 +209,31 @@ pub fn set_unity_bridge(
         .path()
         .app_data_dir()
         .map_err(|_| "アプリのデータフォルダが見つかりません".to_string())?;
-    {
+    let auto_thumb = {
         let mut connection = db(&state)?;
         crate::unity_bridge::save(&mut connection, &directory, enabled)?;
+        crate::unity_bridge::auto_thumb_enabled(&connection)?
+    };
+    Ok(crate::unity_bridge::status(&app, enabled, auto_thumb))
+}
+
+/// Unity 拡張からのプロジェクトサムネイル自動取得を切り替える。メイン画面からだけ受け付ける。
+#[tauri::command(async)]
+pub fn set_unity_bridge_auto_thumb(
+    view: tauri::Webview,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<crate::unity_bridge::UnityBridgeStatus, String> {
+    if view.label() != "main" {
+        return Err("この画面からは変更できません".into());
     }
-    Ok(crate::unity_bridge::status(&app, enabled))
+    let on = {
+        let connection = db(&state)?;
+        crate::unity_bridge::save_auto_thumb(&connection, enabled)?;
+        crate::unity_bridge::enabled(&connection)?
+    };
+    Ok(crate::unity_bridge::status(&app, on, enabled))
 }
 
 /// Unity のエディタ拡張の認証コードを作り直す。メイン画面からだけ受け付ける。
@@ -1064,8 +1087,16 @@ pub(crate) fn unity_project_list_blocking(
     let found = projects::candidates(&input);
     let paths: Vec<String> = found.iter().map(|(_, path, _)| path.clone()).collect();
     let reads = projects::read_projects(&paths, projects::READ_TIMEOUT, projects::LIST_TIMEOUT);
+    let mut list = projects::build_list(&input, &found, &reads);
+    let installed_counts =
+        crate::unity_index_jobs::read(app, crate::unity_index_store::project_installed_counts)
+            .unwrap_or_default();
+    for project in &mut list {
+        crate::project_thumb::fill_display(project);
+        project.installed_count = installed_counts.get(&project.id).copied();
+    }
     Ok(projects::UnityProjectList {
-        projects: projects::build_list(&input, &found, &reads),
+        projects: list,
         alcom_found: alcom.is_some(),
         alcom_path: sources
             .alcom_settings
@@ -1180,6 +1211,7 @@ pub async fn remove_unity_project(
             let state = app.state::<AppState>();
             let connection = db(&state)?;
             db::forget_unity_project(&connection, &project.id)?;
+            crate::project_thumb::remove_files(&state.project_thumbs_dir, &project.id);
         }
         unity_project_list_blocking(app)
     })
@@ -1231,6 +1263,185 @@ pub async fn link_unity_project_avatar(
             )?;
         }
         unity_project_list_blocking(app)
+    })
+    .await
+}
+
+/// プロジェクトのサムネイルを手動で設定する。読み込みと検証は DB のロックの外で行う。
+#[tauri::command]
+#[allow(non_snake_case)]
+pub async fn set_unity_project_thumbnail(
+    view: tauri::Webview,
+    app: AppHandle,
+    projectId: String,
+    sourcePath: String,
+) -> Result<crate::unity_projects::UnityProjectList, String> {
+    require_main(&view)?;
+    unity_project_task(app, move |app| {
+        let project = find_unity_project(app, &projectId)?;
+        let prepared = crate::project_thumb::prepare_file(std::path::Path::new(&sourcePath))?;
+        {
+            let state = app.state::<AppState>();
+            let mut connection = db(&state)?;
+            crate::project_thumb::store(
+                &mut connection,
+                &state.project_thumbs_dir,
+                &project.id,
+                &project.path,
+                &prepared,
+                crate::project_thumb::SOURCE_MANUAL,
+                true,
+            )?;
+        }
+        unity_project_list_blocking(app)
+    })
+    .await
+}
+
+/// プロジェクト専用のサムネイルを外す（アバター画像または未設定に戻る）。
+#[tauri::command]
+#[allow(non_snake_case)]
+pub async fn clear_unity_project_thumbnail(
+    view: tauri::Webview,
+    app: AppHandle,
+    projectId: String,
+) -> Result<crate::unity_projects::UnityProjectList, String> {
+    require_main(&view)?;
+    unity_project_task(app, move |app| {
+        let project = find_unity_project(app, &projectId)?;
+        {
+            let state = app.state::<AppState>();
+            let mut connection = db(&state)?;
+            crate::project_thumb::clear(
+                &mut connection,
+                &state.project_thumbs_dir,
+                &project.id,
+                &project.path,
+            )?;
+        }
+        unity_project_list_blocking(app)
+    })
+    .await
+}
+
+/// VRCLibMan の Unity エディタ拡張を有効化・展開し、選んだプロジェクトの
+/// `Packages/manifest.json` にローカルパッケージ参照を直接追加する。メイン画面からだけ受ける。
+#[tauri::command]
+#[allow(non_snake_case)]
+pub async fn install_unity_bridge_to_project(
+    view: tauri::Webview,
+    app: AppHandle,
+    projectId: String,
+) -> Result<crate::unity_projects::UnityProjectList, String> {
+    require_main(&view)?;
+    unity_project_task(app, move |app| {
+        let project = find_unity_project(app, &projectId)?;
+        if project.state != "ok" {
+            return Err("このプロジェクトのフォルダが見つからないため、追加できません".into());
+        }
+        let directory = app
+            .path()
+            .app_data_dir()
+            .map_err(|_| "アプリのデータフォルダが見つかりません".to_string())?;
+        let auto_thumb = {
+            let state = app.state::<AppState>();
+            let mut connection = db(&state)?;
+            if !crate::unity_bridge::enabled(&connection)? {
+                crate::unity_bridge::save(&mut connection, &directory, true)?;
+            }
+            crate::unity_bridge::auto_thumb_enabled(&connection)?
+        };
+        let bridge = crate::unity_bridge::status(app, true, auto_thumb);
+        if let Some(error) = bridge.error {
+            return Err(error);
+        }
+        if bridge.folder.is_empty() {
+            return Err("同梱したエディタ拡張のフォルダを用意できませんでした".into());
+        }
+        crate::unity_bridge::add_to_project_manifest(
+            std::path::Path::new(&project.path),
+            std::path::Path::new(&bridge.folder),
+        )?;
+        unity_project_list_blocking(app)
+    })
+    .await
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BulkInstallBridgeFailure {
+    pub name: String,
+    pub error: String,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BulkInstallBridgeResult {
+    pub list: crate::unity_projects::UnityProjectList,
+    pub added: u32,
+    pub failed: Vec<BulkInstallBridgeFailure>,
+}
+
+/// 隠していない未導入のプロジェクトすべてに、VRCLibMan の Unity エディタ拡張を一括追加する。
+#[tauri::command]
+pub async fn install_unity_bridge_to_all_projects(
+    view: tauri::Webview,
+    app: AppHandle,
+) -> Result<BulkInstallBridgeResult, String> {
+    require_main(&view)?;
+    unity_project_task(app, move |app| {
+        let current = unity_project_list_blocking(app)?;
+        let targets: Vec<crate::unity_projects::UnityProject> = current
+            .projects
+            .into_iter()
+            .filter(|project| !project.hidden && project.state == "ok" && !project.bridge_installed)
+            .collect();
+        if targets.is_empty() {
+            return Ok(BulkInstallBridgeResult {
+                list: unity_project_list_blocking(app)?,
+                added: 0,
+                failed: Vec::new(),
+            });
+        }
+        let directory = app
+            .path()
+            .app_data_dir()
+            .map_err(|_| "アプリのデータフォルダが見つかりません".to_string())?;
+        let auto_thumb = {
+            let state = app.state::<AppState>();
+            let mut connection = db(&state)?;
+            if !crate::unity_bridge::enabled(&connection)? {
+                crate::unity_bridge::save(&mut connection, &directory, true)?;
+            }
+            crate::unity_bridge::auto_thumb_enabled(&connection)?
+        };
+        let bridge = crate::unity_bridge::status(app, true, auto_thumb);
+        if let Some(error) = bridge.error {
+            return Err(error);
+        }
+        if bridge.folder.is_empty() {
+            return Err("同梱したエディタ拡張のフォルダを用意できませんでした".into());
+        }
+        let pkg_dir = std::path::Path::new(&bridge.folder);
+        let mut added = 0u32;
+        let mut failed = Vec::new();
+        for project in targets {
+            match crate::unity_bridge::add_to_project_manifest(
+                std::path::Path::new(&project.path),
+                pkg_dir,
+            ) {
+                Ok(()) => added += 1,
+                Err(error) => failed.push(BulkInstallBridgeFailure {
+                    name: project.name,
+                    error,
+                }),
+            }
+        }
+        Ok(BulkInstallBridgeResult {
+            list: unity_project_list_blocking(app)?,
+            added,
+            failed,
+        })
     })
     .await
 }
@@ -3398,6 +3609,11 @@ mod agent_project_tests {
             editor_available: true,
             avatars: vec![],
             modified: None,
+            thumbnail_path: None,
+            thumbnail_version: None,
+            thumbnail_source: None,
+            installed_count: None,
+            bridge_installed: false,
         }
     }
 
@@ -3615,6 +3831,11 @@ mod package_check_tests {
             editor_available: true,
             avatars: Vec::new(),
             modified: None,
+            thumbnail_path: None,
+            thumbnail_version: None,
+            thumbnail_source: None,
+            installed_count: None,
+            bridge_installed: false,
         }
     }
 

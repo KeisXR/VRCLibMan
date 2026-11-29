@@ -182,6 +182,7 @@ const store: Store = {
     uiRailCollapsed: false,
     uiGenreWidth: 200,
     uiGenreCollapsed: false,
+    uiProjectsView: "list",
     previewPane: false,
     previewPaneWidth: 300,
     avatarHero: "small",
@@ -2053,7 +2054,7 @@ function previewFileSize(path: string): number | null {
 
 /** AI エージェント連携の見本。実際の受信口は無い。 */
 const previewMcp = { enabled: false, includeAdult: false, allowDownload: false, command: "C:\\Program Files\\VRCLibMan\\VRCLibMan.exe" };
-const previewUnityBridge = { enabled: false, folder: "", version: "0.9.2" };
+const previewUnityBridge = { enabled: false, autoThumb: false, folder: "", version: "0.9.3" };
 
 /** AI エージェントの見本。実際のファイルには書かない。 */
 const previewAgents: AgentClient[] = [
@@ -2529,6 +2530,9 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
     case "set_unity_bridge":
       previewUnityBridge.enabled = Boolean(args.enabled);
       previewUnityBridge.folder = previewUnityBridge.enabled ? "C:\\Users\\you\\AppData\\Local\\app.vrclibman.desktop\\unity-package\\app.vrclibman.unity" : "";
+      return { ...previewUnityBridge } as T;
+    case "set_unity_bridge_auto_thumb":
+      previewUnityBridge.autoThumb = Boolean(args.enabled);
       return { ...previewUnityBridge } as T;
     case "regenerate_unity_bridge_token":
       return undefined as T;

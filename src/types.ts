@@ -322,6 +322,8 @@ export interface Settings {
   uiGenreWidth: number;
   /** The genre column shows icons only. */
   uiGenreCollapsed: boolean;
+  /** プロジェクト一覧の表示形式（list | card）。既定は list。 */
+  uiProjectsView: "list" | "card";
   /** アセットとワールドの大きい画像欄。列幅と同じく設定に残す。 */
   previewPane: boolean;
   previewPaneWidth: number;
@@ -861,6 +863,8 @@ export interface UnityEditor {
 /** Unity のエディタ拡張（Rust の `unity_bridge::UnityBridgeStatus`）。 */
 export interface UnityBridgeStatus {
   enabled: boolean;
+  /** アップロード時に Unity 拡張からプロジェクトサムネイルを自動取得するか（既定オフ） */
+  autoThumb: boolean;
   /** ALCOM のユーザーパッケージに足すフォルダ。オフ・用意できないときは空文字 */
   folder: string;
   /** 同梱したエディタ拡張の版（アプリと同じ） */
@@ -989,12 +993,28 @@ export interface UnityProject {
   avatars: { id: string; name: string }[];
   /** Assets の更新日時（UNIX 秒） */
   modified: number | null;
+  /** プロジェクト専用のサムネイル（project_thumbs）。無ければ null */
+  thumbnailPath?: string | null;
+  /** サムネイルの更新時刻（UNIX ミリ秒） */
+  thumbnailVersion?: number | null;
+  /** サムネイルの出どころ（manual: 手動設定 / unity: Unity 拡張から取得） */
+  thumbnailSource?: "manual" | "unity" | null;
+  /** 調べ済みの導入済み・一部導入済みの商品数。未調査・古い結果のときは null */
+  installedCount?: number | null;
+  /** このプロジェクトに VRCLibMan の Unity エディタ拡張が入っているか */
+  bridgeInstalled?: boolean;
 }
 
 export interface UnityProjectList {
   projects: UnityProject[];
   alcomFound: boolean;
   alcomPath: string;
+}
+
+export interface BulkInstallBridgeResult {
+  list: UnityProjectList;
+  added: number;
+  failed: { name: string; error: string }[];
 }
 
 /**

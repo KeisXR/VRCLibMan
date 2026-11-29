@@ -3,7 +3,7 @@ use super::*;
 
 /// The `user_version` of a library after every migration below has run. Raise it together with
 /// a new `if version < N` block in `migrate`; tests compare against this.
-pub(crate) const SCHEMA_VERSION: i64 = 16;
+pub(crate) const SCHEMA_VERSION: i64 = 17;
 
 pub(super) const SCHEMA: &str = "
 CREATE TABLE products (
@@ -375,6 +375,25 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), String> {
         tx.execute_batch("PRAGMA user_version = 16;").sql()?;
         tx.commit().sql()?;
     }
+    // v17 adds per-project thumbnail columns (`project_thumbs` in app_data_dir). Local paths,
+    // outside the sync export.
+    if version < 17 {
+        let tx = connection.unchecked_transaction().sql()?;
+        ensure_column(
+            &tx,
+            "unity_projects",
+            "thumbnail_path",
+            "ALTER TABLE unity_projects ADD COLUMN thumbnail_path TEXT",
+        )?;
+        ensure_column(
+            &tx,
+            "unity_projects",
+            "thumbnail_source",
+            "ALTER TABLE unity_projects ADD COLUMN thumbnail_source TEXT",
+        )?;
+        tx.execute_batch("PRAGMA user_version = 17;").sql()?;
+        tx.commit().sql()?;
+    }
     debug_assert_eq!(
         connection
             .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
@@ -461,6 +480,7 @@ pub(super) fn ensure_ready(connection: &Connection) -> Result<u32, String> {
         ("ui_rail_collapsed", "0"),
         ("ui_genre_width", "200"),
         ("ui_genre_collapsed", "0"),
+        ("ui_projects_view", crate::model::DEFAULT_PROJECTS_VIEW),
         ("preview_pane", "0"),
         ("preview_pane_width", "300"),
         ("avatar_hero", crate::model::DEFAULT_AVATAR_HERO),

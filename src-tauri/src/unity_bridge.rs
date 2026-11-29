@@ -19,8 +19,12 @@ use tauri::AppHandle;
 /// アプリデータに置く、エディタ拡張が読む認証コードのファイル名。
 pub(crate) const TOKEN_FILE: &str = "unity-token";
 const ENABLED_KEY: &str = "unity_bridge_enabled";
+const AUTO_THUMB_KEY: &str = "unity_bridge_auto_thumb";
 const TOKEN_KEY: &str = "unity_bridge_token";
 pub(crate) const BODY_LIMIT: usize = 16 * 1024;
+/// プロジェクトのサムネイル送信（Base64 JSON）の上限。1200×900 の PNG を余裕を持って受ける。
+pub(crate) const PROJECT_THUMB_BODY_LIMIT: usize = 8 * 1024 * 1024;
+pub(crate) const PROJECTS_CHANGED_EVENT: &str = "unity-projects-changed";
 /// アプリのローカルデータに写すエディタ拡張のフォルダ（ALCOM のユーザーパッケージに足す）。
 pub(crate) const PACKAGE_FOLDER: &str = "unity-package";
 pub(crate) const PACKAGE_NAME: &str = "app.vrclibman.unity";
@@ -41,6 +45,8 @@ pub(crate) enum Route {
     Search,
     /// 商品の小さいサムネイル（PNG）。ほかの問い合わせを待たせないよう、受信口は別に答える。
     Thumb,
+    /// プロジェクトのサムネイルを Unity から受け取って保存する（自動取得・手動撮影）。
+    ProjectThumb,
 }
 
 /// 問い合わせの答え。サムネイルだけ画像で返す。
@@ -58,6 +64,7 @@ pub(crate) fn route(path: &str) -> Option<Route> {
         "/unity/prepare" => Some(Route::Prepare),
         "/unity/search" => Some(Route::Search),
         "/unity/thumb" => Some(Route::Thumb),
+        "/unity/project-thumb" => Some(Route::ProjectThumb),
         _ => None,
     }
 }
@@ -72,6 +79,14 @@ impl Route {
             Route::Prepare => "prepare",
             Route::Search => "search",
             Route::Thumb => "thumb",
+            Route::ProjectThumb => "project-thumb",
+        }
+    }
+
+    pub(crate) fn body_limit(self) -> usize {
+        match self {
+            Route::ProjectThumb => PROJECT_THUMB_BODY_LIMIT,
+            _ => BODY_LIMIT,
         }
     }
 }
@@ -82,6 +97,8 @@ impl Route {
 #[serde(rename_all = "camelCase")]
 pub struct UnityBridgeStatus {
     pub enabled: bool,
+    /// アップロード時に Unity 拡張からプロジェクトサムネイルを自動取得するか（既定オフ）。
+    pub auto_thumb: bool,
     /// ALCOM のユーザーパッケージに足すフォルダ。オフのとき・用意できないときは空。
     pub folder: String,
     /// 用意したエディタ拡張の版（アプリと同じ）。
@@ -93,6 +110,14 @@ pub struct UnityBridgeStatus {
 
 pub(crate) fn enabled(connection: &Connection) -> Result<bool, String> {
     Ok(db::setting(connection, ENABLED_KEY)?.as_deref() == Some("1"))
+}
+
+pub(crate) fn auto_thumb_enabled(connection: &Connection) -> Result<bool, String> {
+    Ok(db::setting(connection, AUTO_THUMB_KEY)?.as_deref() == Some("1"))
+}
+
+pub(crate) fn save_auto_thumb(connection: &Connection, on: bool) -> Result<(), String> {
+    db::set_setting(connection, AUTO_THUMB_KEY, if on { "1" } else { "0" })
 }
 
 /// 保存した認証コード。無ければ作る。
@@ -266,7 +291,7 @@ pub(crate) fn install_package(
 
 /// オンのとき、同梱した版を決まったフォルダへ用意する（版が違えば置き換える）。起動時と設定の変更時に呼ぶ。
 /// オフにしてもフォルダは消さない（ALCOM が参照しているかもしれないため）。
-pub(crate) fn status(app: &AppHandle, on: bool) -> UnityBridgeStatus {
+pub(crate) fn status(app: &AppHandle, on: bool, auto_thumb: bool) -> UnityBridgeStatus {
     let bundled = bundled_package(app);
     let version = bundled
         .as_deref()
@@ -275,6 +300,7 @@ pub(crate) fn status(app: &AppHandle, on: bool) -> UnityBridgeStatus {
     if !on {
         return UnityBridgeStatus {
             enabled: false,
+            auto_thumb,
             folder: String::new(),
             version,
             error: None,
@@ -293,17 +319,80 @@ pub(crate) fn status(app: &AppHandle, on: bool) -> UnityBridgeStatus {
     match prepared {
         Ok(folder) => UnityBridgeStatus {
             enabled: true,
+            auto_thumb,
             folder,
             version,
             error: None,
         },
         Err(error) => UnityBridgeStatus {
             enabled: true,
+            auto_thumb,
             folder: String::new(),
             version,
             error: Some(error),
         },
     }
+}
+
+/// `Packages/manifest.json` に書く `file:` 参照（Windows の `\\?\` を外し、`/` 区切りにそろえる）。
+pub(crate) fn manifest_file_reference(package_dir: &Path) -> Result<String, String> {
+    let raw = package_dir
+        .to_str()
+        .ok_or_else(|| "エディタ拡張のフォルダを文字にできません".to_string())?;
+    let cleaned = raw
+        .strip_prefix(r"\\?\UNC\")
+        .map(|rest| format!("//{rest}"))
+        .or_else(|| raw.strip_prefix(r"\\?\").map(str::to_string))
+        .unwrap_or_else(|| raw.to_string())
+        .replace('\\', "/");
+    let trimmed = cleaned.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err("エディタ拡張のフォルダが見つかりません".into());
+    }
+    Ok(format!("file:{trimmed}"))
+}
+
+/// 利用者が「このプロジェクトに追加」を押したときだけ、`Packages/manifest.json` の
+/// `dependencies` に `app.vrclibman.unity` の `file:` 参照を書き足す。
+/// ほかの項目と並び順は変えず、一時ファイルへ書いてから置き換える。
+pub(crate) fn add_to_project_manifest(
+    project_dir: &Path,
+    package_dir: &Path,
+) -> Result<(), String> {
+    use std::io::Write;
+    let packages_dir = project_dir.join("Packages");
+    let manifest_path = packages_dir.join("manifest.json");
+    if !manifest_path.is_file() {
+        return Err("このプロジェクトに Packages/manifest.json が見つかりません".into());
+    }
+    let text = std::fs::read_to_string(&manifest_path)
+        .map_err(|_| "Packages/manifest.json を読めませんでした".to_string())?;
+    let stripped = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let mut root: Value = serde_json::from_str(stripped)
+        .map_err(|_| "Packages/manifest.json の形を読めないため、書き換えませんでした".to_string())?;
+    let Some(object) = root.as_object_mut() else {
+        return Err("Packages/manifest.json の形を読めないため、書き換えませんでした".into());
+    };
+    let deps_entry = object
+        .entry("dependencies".to_string())
+        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    let Some(deps) = deps_entry.as_object_mut() else {
+        return Err("Packages/manifest.json の dependencies を読めないため、書き換えませんでした".into());
+    };
+    let reference = manifest_file_reference(package_dir)?;
+    deps.insert(PACKAGE_NAME.to_string(), Value::String(reference));
+    let mut formatted = serde_json::to_string_pretty(&root)
+        .map_err(|_| "Packages/manifest.json を作れませんでした".to_string())?;
+    formatted.push('\n');
+    let mut temporary = tempfile::NamedTempFile::new_in(&packages_dir)
+        .map_err(|_| "Packages/manifest.json に書き込めませんでした".to_string())?;
+    temporary
+        .write_all(formatted.as_bytes())
+        .map_err(|_| "Packages/manifest.json に書き込めませんでした".to_string())?;
+    temporary
+        .persist(&manifest_path)
+        .map_err(|_| "Packages/manifest.json を置き換えられませんでした".to_string())?;
+    Ok(())
 }
 
 // ---- 受信口での判定 ----
@@ -410,6 +499,20 @@ struct PackageFileBody {
     path: String,
     #[serde(default)]
     entries: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectThumbBody {
+    project: String,
+    /// `"manual"`（窓のボタンから撮影）または `"auto"`（アップロード時の自動取得）。
+    #[serde(default)]
+    mode: String,
+    /// 真のときは画像を送らず、自動取得を受け付けるかだけ確認する。
+    #[serde(default)]
+    check_only: bool,
+    #[serde(default)]
+    image_base64: String,
 }
 
 /// 1 回の `prepare` で受けるファイルの数の上限。
@@ -737,8 +840,13 @@ fn handle_json(app: &AppHandle, route: Route, body: &str) -> Result<Value, (u16,
                 .iter()
                 .map(|package| (package.name.clone(), package.version.clone()))
                 .collect();
-            crate::unity_index_jobs::scan_project(app, &project.id, Path::new(&project.path), &vpm)
-                .map_err(internal)?;
+            crate::unity_index_jobs::scan_project(
+                app,
+                &project.id,
+                Path::new(&project.path),
+                &vpm,
+            )
+            .map_err(internal)?;
             project_reply(app, &project)
         }
         Route::Files => {
@@ -891,6 +999,73 @@ fn handle_json(app: &AppHandle, route: Route, body: &str) -> Result<Value, (u16,
             crate::unity_index_jobs::mark_project_stale(app, project.id.clone());
             Ok(json!({ "packages": prepared }))
         }
+        Route::ProjectThumb => {
+            use tauri::{Emitter, Manager};
+            let body: ProjectThumbBody =
+                serde_json::from_str(body).map_err(|_| bad_request("指定を読めません"))?;
+            let manual = body.mode.trim() == "manual";
+            let project = find_project(app, &body.project)?;
+            let state = app.state::<crate::AppState>();
+            if !manual {
+                let (auto_on, current_source) = {
+                    let connection = state
+                        .db
+                        .lock()
+                        .map_err(|_| internal("データベースをロックできません".into()))?;
+                    (
+                        auto_thumb_enabled(&connection).map_err(internal)?,
+                        db::unity_project_thumbnail_source(&connection, &project.id)
+                            .map_err(internal)?,
+                    )
+                };
+                if !auto_on {
+                    return Ok(json!({ "accept": false, "saved": false, "reason": "disabled" }));
+                }
+                if current_source.as_deref() == Some(crate::project_thumb::SOURCE_MANUAL) {
+                    return Ok(json!({ "accept": false, "saved": false, "reason": "manual" }));
+                }
+            }
+            if body.check_only {
+                return Ok(json!({ "accept": true, "saved": false, "reason": "" }));
+            }
+            let raw = crate::project_thumb::decode_base64(
+                &body.image_base64,
+                crate::project_thumb::MAX_BRIDGE_BYTES,
+            )
+            .map_err(|error| bad_request(&error))?;
+            let prepared = crate::project_thumb::prepare_bytes(&raw)
+                .map_err(|error| bad_request(&error))?;
+            let source = if manual {
+                crate::project_thumb::SOURCE_MANUAL
+            } else {
+                crate::project_thumb::SOURCE_UNITY
+            };
+            let outcome = {
+                let mut connection = state
+                    .db
+                    .lock()
+                    .map_err(|_| internal("データベースをロックできません".into()))?;
+                crate::project_thumb::store(
+                    &mut connection,
+                    &state.project_thumbs_dir,
+                    &project.id,
+                    &project.path,
+                    &prepared,
+                    source,
+                    manual,
+                )
+                .map_err(internal)?
+            };
+            match outcome {
+                crate::project_thumb::StoreOutcome::Saved(_) => {
+                    let _ = app.emit(PROJECTS_CHANGED_EVENT, ());
+                    Ok(json!({ "accept": true, "saved": true, "reason": "" }))
+                }
+                crate::project_thumb::StoreOutcome::SkippedManual => {
+                    Ok(json!({ "accept": false, "saved": false, "reason": "manual" }))
+                }
+            }
+        }
     }
 }
 
@@ -906,6 +1081,9 @@ mod tests {
         let ok = |path: &str| gate("POST", path, None, Some(&bearer), true, CODE, false);
         assert_eq!(ok("/unity/project"), Ok(Route::Project));
         assert_eq!(ok("/unity/prepare?x=1"), Ok(Route::Prepare));
+        assert_eq!(ok("/unity/project-thumb"), Ok(Route::ProjectThumb));
+        assert_eq!(Route::ProjectThumb.body_limit(), PROJECT_THUMB_BODY_LIMIT);
+        assert_eq!(Route::Project.body_limit(), BODY_LIMIT);
         assert_eq!(ok("/unity/other").unwrap_err().0, 404);
         // ウェブページとブラウザ拡張（Origin がある）は、コードが合っていても断る。
         assert_eq!(
@@ -1016,6 +1194,12 @@ mod tests {
         assert_ne!(written, renewed);
         save(&mut connection, dir.path(), false).unwrap();
         assert!(!dir.path().join(TOKEN_FILE).exists());
+        // 自動サムネ取得は既定オフ。
+        assert!(!auto_thumb_enabled(&connection).unwrap());
+        save_auto_thumb(&connection, true).unwrap();
+        assert!(auto_thumb_enabled(&connection).unwrap());
+        save_auto_thumb(&connection, false).unwrap();
+        assert!(!auto_thumb_enabled(&connection).unwrap());
     }
 
     #[test]
@@ -1172,5 +1356,38 @@ mod tests {
             })
             .contains("どの版とも違う")
         );
+    }
+
+    #[test]
+    fn adding_to_project_manifest_preserves_other_entries_and_rejects_broken_json() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("Plum");
+        std::fs::create_dir_all(project.join("Packages")).unwrap();
+        let pkg = Path::new(r"\\?\C:\Users\you\AppData\Local\app.vrclibman.desktop\unity-package\app.vrclibman.unity");
+        assert_eq!(
+            manifest_file_reference(pkg).unwrap(),
+            "file:C:/Users/you/AppData/Local/app.vrclibman.desktop/unity-package/app.vrclibman.unity"
+        );
+
+        let manifest = project.join("Packages/manifest.json");
+        std::fs::write(
+            &manifest,
+            "{\n  \"dependencies\": {\n    \"com.unity.ugui\": \"1.0.0\"\n  },\n  \"scopedRegistries\": []\n}\n",
+        )
+        .unwrap();
+        add_to_project_manifest(&project, pkg).unwrap();
+        let parsed: Value =
+            serde_json::from_str(&std::fs::read_to_string(&manifest).unwrap()).unwrap();
+        assert_eq!(parsed["dependencies"]["com.unity.ugui"], "1.0.0");
+        assert_eq!(
+            parsed["dependencies"][PACKAGE_NAME],
+            "file:C:/Users/you/AppData/Local/app.vrclibman.desktop/unity-package/app.vrclibman.unity"
+        );
+        assert!(parsed["scopedRegistries"].is_array());
+
+        // 壊れた JSON は書き換えずに拒否する。
+        std::fs::write(&manifest, "{ broken").unwrap();
+        assert!(add_to_project_manifest(&project, pkg).is_err());
+        assert_eq!(std::fs::read_to_string(&manifest).unwrap(), "{ broken");
     }
 }

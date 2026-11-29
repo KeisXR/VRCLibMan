@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, onUnityIndexChanged } from "../api";
+import { api, chooseProjectThumbnail, onUnityIndexChanged } from "../api";
 import { useShell } from "../App";
-import { useOpenUnityProject, useUnityProjects } from "../components/UnityProjects";
+import { UnityBridgePrompt, useOpenUnityProject, useUnityProjects } from "../components/UnityProjects";
 import { mediaSrc } from "../media";
 import { useRemoteProductProbe } from "../remoteProductProbe";
-import type { ItemView, ProjectContents, ProjectProduct } from "../types";
+import type { AvatarCard, ItemView, ProjectContents, ProjectProduct } from "../types";
 import { errorText } from "../ui";
 import { ItemCard } from "./AvatarDetailPage";
 import {
@@ -12,10 +12,12 @@ import {
   VERDICT_LABEL,
   bodySuggestions,
   canOpenProject,
+  hasUnityBridgePackage,
   needsScan,
   projectProductHref,
   projectSections,
   projectStateNote,
+  resolveProjectThumb,
   scannedLabel,
   versionLines,
   vpmPackageLabel,
@@ -26,14 +28,29 @@ const SUGGESTION_PAGE = 30;
 
 /** プロジェクトの詳細（docs/unity-projects.md の段階 2）。入っている商品を GUID の一致で見せる。読むだけ。 */
 export function ProjectDetailPage({ id }: { id: string }) {
-  const { fail } = useShell();
+  const { fail, notify } = useShell();
   const { list, apply } = useUnityProjects();
   const { open, opening } = useOpenUnityProject();
   const project = list?.projects.find((item) => item.id === id) ?? null;
   const [contents, setContents] = useState<ProjectContents | null>(null);
+  const [avatarsById, setAvatarsById] = useState<Map<string, AvatarCard>>(new Map());
+  const [thumbBusy, setThumbBusy] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const autoScanned = useRef<string | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    api.avatars().then(
+      (cards) => {
+        if (live) setAvatarsById(new Map(cards.map((card) => [card.id, card])));
+      },
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
 
   // いま表示しているプロジェクト。調べている間に別のプロジェクトへ移ったら、遅れて届いた結果を捨てる。
   const shown = useRef(id);
@@ -124,6 +141,34 @@ export function ProjectDetailPage({ id }: { id: string }) {
     }
   };
 
+  const pickThumbnail = async () => {
+    if (!project) return;
+    setThumbBusy(true);
+    try {
+      const sourcePath = await chooseProjectThumbnail();
+      if (!sourcePath) return;
+      apply(await api.setUnityProjectThumbnail(project.id, sourcePath));
+      notify(`${project.name} のサムネイルを設定しました`);
+    } catch (err) {
+      fail(errorText(err));
+    } finally {
+      setThumbBusy(false);
+    }
+  };
+
+  const clearThumbnail = async () => {
+    if (!project) return;
+    setThumbBusy(true);
+    try {
+      apply(await api.clearUnityProjectThumbnail(project.id));
+      notify(`${project.name} のサムネイルを外しました`);
+    } catch (err) {
+      fail(errorText(err));
+    } finally {
+      setThumbBusy(false);
+    }
+  };
+
   if (list && !project) {
     return (
       <section>
@@ -133,21 +178,47 @@ export function ProjectDetailPage({ id }: { id: string }) {
     );
   }
   const note = project ? projectStateNote(project) : null;
+  const thumb = project ? resolveProjectThumb(project, avatarsById) : null;
 
   return (
     <section className="project-detail">
       <p><a href="#/projects">プロジェクト一覧へ</a></p>
       <div className="page-head">
-        <div>
-          <h1>{project?.name ?? "プロジェクト"}</h1>
+        <div className="project-detail-head-main">
           {project && (
-            <p>
-              {[PROJECT_KIND_LABEL[project.kind], project.version && `Unity ${project.version}`, note].filter(Boolean).join("・")}
-              {project.avatars.length > 0 && <>・{project.avatars.map((avatar, index) => (
-                <span key={avatar.id}>{index > 0 && "、"}<a href={`#/avatar/${encodeURIComponent(avatar.id)}`}>{avatar.name}</a></span>
-              ))}</>}
-            </p>
+            <div className="project-detail-thumb" title={thumb?.label}>
+              {thumb?.src ? (
+                <img className="project-thumb-img" src={thumb.src} alt="" />
+              ) : (
+                <span className="project-thumb-placeholder" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+                    {project.kind === "world" ? (
+                      <>
+                        <circle cx="12" cy="12" r="9" />
+                        <path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" />
+                      </>
+                    ) : (
+                      <>
+                        <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
+                        <path d="M12 10.5l3 1.7v3.4l-3 1.7-3-1.7v-3.4l3-1.7z" />
+                      </>
+                    )}
+                  </svg>
+                </span>
+              )}
+            </div>
           )}
+          <div>
+            <h1>{project?.name ?? "プロジェクト"}</h1>
+            {project && (
+              <p>
+                {[PROJECT_KIND_LABEL[project.kind], project.version && `Unity ${project.version}`, note].filter(Boolean).join("・")}
+                {project.avatars.length > 0 && <>・{project.avatars.map((avatar, index) => (
+                  <span key={avatar.id}>{index > 0 && "、"}<a href={`#/avatar/${encodeURIComponent(avatar.id)}`}>{avatar.name}</a></span>
+                ))}</>}
+              </p>
+            )}
+          </div>
         </div>
         {project && (
           <div className="button-row">
@@ -157,6 +228,14 @@ export function ProjectDetailPage({ id }: { id: string }) {
             <button className="button secondary" type="button" disabled={scanning || project.state !== "ok"} onClick={() => void scan()}>
               {scanning ? "調べています…" : "調べ直す"}
             </button>
+            <button className="button secondary" type="button" disabled={thumbBusy} onClick={() => void pickThumbnail()}>
+              サムネイルを設定…
+            </button>
+            {project.thumbnailPath && (
+              <button className="button secondary" type="button" disabled={thumbBusy} onClick={() => void clearThumbnail()}>
+                サムネイルを外す
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -168,6 +247,9 @@ export function ProjectDetailPage({ id }: { id: string }) {
             ? `${scannedLabel(contents.scannedAt)}${contents.stale ? "（そのあとライブラリが変わりました）" : ""}`
             : "読み込んでいます…"}
       </p>
+      {project && project.state === "ok" && !hasUnityBridgePackage(project) && (
+        <UnityBridgePrompt scope="project" projects={[project]} onInstalled={apply} />
+      )}
       {error && <p className="note note-strong">{error}</p>}
       {contents && contents.scannedAt != null && !contents.complete && !contents.stale && !scanning && (
         <p className="note note-strong">プロジェクトが大きいか、読めないファイルがあったため、途中までしか調べられませんでした。ここに無い商品も、入っていないとは限りません。</p>

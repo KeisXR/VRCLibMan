@@ -1,6 +1,15 @@
-import type { InstallVerdict, ProjectContents, ProjectProduct, UnityProject } from "./types";
+import { mediaSrc } from "./media";
+import type { AvatarCard, InstallVerdict, ProjectContents, ProjectProduct, UnityProject } from "./types";
 
 /** 判断だけの補助。業務の判定（開けるか、どの Unity か）は Rust の `unity_projects.rs` が持つ。 */
+
+export type ProjectKindFilter = "all" | "avatar" | "world";
+export type ProjectGroupMode = "recent" | "avatar";
+export type ProjectViewMode = "list" | "card";
+
+export function normalizeProjectsView(value?: string | null): ProjectViewMode {
+  return value === "card" ? "card" : "list";
+}
 
 export const PROJECT_KIND_LABEL: Record<UnityProject["kind"], string> = {
   avatar: "アバター",
@@ -8,15 +17,113 @@ export const PROJECT_KIND_LABEL: Record<UnityProject["kind"], string> = {
   unknown: "種類不明",
 };
 
-/** 名前・パス・結び付けたアバターで絞る。空白区切りはすべてを含むもの。 */
-export function filterProjects(projects: UnityProject[], query: string, showHidden: boolean): UnityProject[] {
+/** 同梱している Unity エディタ拡張のパッケージ名（Rust の `unity_bridge::PACKAGE_NAME` と一致）。 */
+export const UNITY_BRIDGE_PACKAGE = "app.vrclibman.unity";
+
+/** このプロジェクトに VRCLibMan の Unity エディタ拡張が入っているか。 */
+export function hasUnityBridgePackage(project: Pick<UnityProject, "bridgeInstalled" | "packages">): boolean {
+  return project.bridgeInstalled === true || project.packages.some((item) => item.name === UNITY_BRIDGE_PACKAGE);
+}
+
+/** 名前・パス・結び付けたアバターと種類で絞る。空白区切りはすべてを含むもの。 */
+export function filterProjects(
+  projects: UnityProject[],
+  query: string,
+  showHidden: boolean,
+  kind: ProjectKindFilter = "all",
+): UnityProject[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   return projects.filter((project) => {
     if (project.hidden && !showHidden) return false;
+    if (kind !== "all" && project.kind !== kind) return false;
     if (words.length === 0) return true;
     const text = [project.name, project.path, ...project.avatars.map((avatar) => avatar.name)].join("\n").toLowerCase();
     return words.every((word) => text.includes(word));
   });
+}
+
+export interface ProjectGroup {
+  key: string;
+  title: string;
+  items: UnityProject[];
+}
+
+/**
+ * プロジェクト一覧のまとめ方。
+ * - `recent`: 開いているプロジェクトがあれば先頭へ分け、残りを並べる。
+ * - `avatar`: 結び付けたアバター別（ワールドは「ワールド」、未結び付けは「アバター未設定」）。
+ */
+export function groupProjects(projects: UnityProject[], mode: ProjectGroupMode): ProjectGroup[] {
+  if (projects.length === 0) return [];
+  if (mode === "avatar") {
+    const order: string[] = [];
+    const map = new Map<string, ProjectGroup>();
+    for (const project of projects) {
+      const key =
+        project.kind === "world"
+          ? "__world__"
+          : project.avatars.length > 0
+            ? `avatar:${project.avatars[0].id}`
+            : "__unlinked__";
+      const title =
+        project.kind === "world"
+          ? "ワールド"
+          : project.avatars.length > 0
+            ? project.avatars[0].name
+            : "アバター未設定";
+      const existing = map.get(key);
+      if (existing) existing.items.push(project);
+      else {
+        order.push(key);
+        map.set(key, { key, title, items: [project] });
+      }
+    }
+    const rank = (key: string) => (key === "__unlinked__" ? 1 : key === "__world__" ? 2 : 0);
+    return order
+      .map((key) => map.get(key)!)
+      .sort((a, b) => rank(a.key) - rank(b.key) || a.title.localeCompare(b.title, "ja"));
+  }
+  const opened = projects.filter((project) => project.running === "open");
+  const others = projects.filter((project) => project.running !== "open");
+  const groups: ProjectGroup[] = [];
+  if (opened.length > 0) groups.push({ key: "open", title: "いま開いているプロジェクト", items: opened });
+  if (others.length > 0) {
+    groups.push({ key: "others", title: opened.length > 0 ? "そのほかのプロジェクト" : "", items: others });
+  }
+  return groups;
+}
+
+export interface ResolvedProjectThumb {
+  src: string | null;
+  source: "manual" | "unity" | "avatar" | "none";
+  label: string;
+}
+
+/**
+ * プロジェクトのサムネイル解決順:
+ * 1. 専用サムネイル（手動設定 / Unity 拡張から取得）
+ * 2. 結び付けたアバターのサムネイル
+ * 3. 未設定（プレースホルダ）
+ */
+export function resolveProjectThumb(
+  project: Pick<UnityProject, "thumbnailPath" | "thumbnailVersion" | "thumbnailSource" | "avatars">,
+  avatarsById: ReadonlyMap<string, Pick<AvatarCard, "thumbnailPath" | "thumbnailUrl">>,
+): ResolvedProjectThumb {
+  if (project.thumbnailPath) {
+    const base = mediaSrc(project.thumbnailPath, null);
+    if (base) {
+      const src = project.thumbnailVersion != null ? `${base}?v=${project.thumbnailVersion}` : base;
+      const source = project.thumbnailSource === "unity" ? "unity" : "manual";
+      return { src, source, label: source === "unity" ? "Unity 拡張で取得" : "手動設定" };
+    }
+  }
+  for (const linked of project.avatars) {
+    const card = avatarsById.get(linked.id);
+    if (!card) continue;
+    const src = mediaSrc(card.thumbnailPath, card.thumbnailUrl);
+    if (src) return { src, source: "avatar", label: "アバター画像" };
+  }
+  return { src: null, source: "none", label: "サムネイル未設定" };
 }
 
 /** プロジェクトの詳細（中身）の画面。 */

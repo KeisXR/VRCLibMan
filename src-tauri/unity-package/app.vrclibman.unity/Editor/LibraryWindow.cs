@@ -162,6 +162,35 @@ namespace VRCLibMan.Editor
             });
         }
 
+        void CaptureProjectThumb()
+        {
+            byte[] png;
+            try
+            {
+                png = ProjectThumbnail.CaptureScenePng();
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return;
+            }
+            var request = new ProjectThumbRequest
+            {
+                project = ProjectFolder(),
+                mode = "manual",
+                checkOnly = false,
+                imageBase64 = Convert.ToBase64String(png),
+            };
+            Run("project-thumb", request, "サムネイルを送っています…", body =>
+            {
+                var result = JsonUtility.FromJson<ProjectThumbReply>(body);
+                if (result != null && result.saved)
+                {
+                    doneNote = "いまのシーンを VRCLibMan のサムネイルに設定しました。";
+                }
+            });
+        }
+
         void Scan()
         {
             scannedOnce = true;
@@ -422,6 +451,7 @@ namespace VRCLibMan.Editor
                 EditorGUILayout.LabelField(name, EditorStyles.boldLabel);
                 using (new EditorGUI.DisabledScope(pending != null))
                 {
+                    if (GUILayout.Button("サムネを撮影", GUILayout.Width(96))) CaptureProjectThumb();
                     if (GUILayout.Button("読み直す", GUILayout.Width(80))) Reload();
                     if (GUILayout.Button("調べ直す", GUILayout.Width(80))) Scan();
                 }

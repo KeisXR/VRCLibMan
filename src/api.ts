@@ -74,6 +74,7 @@ import type {
   UnityTarget,
   UnityProject,
   UnityProjectList,
+  BulkInstallBridgeResult,
   ProjectContents,
   PackageCheck,
   ProductInstallPlace,
@@ -199,6 +200,23 @@ export function onUnityIndexChanged(onChange: () => void): () => void {
   let unlisten: (() => void) | null = null;
   void import("@tauri-apps/api/event")
     .then(({ listen }) => listen("unity-index-changed", () => onChange()))
+    .then((stop) => {
+      if (stopped) stop();
+      else unlisten = stop;
+    });
+  return () => {
+    stopped = true;
+    unlisten?.();
+  };
+}
+
+/** Unity 拡張からサムネイルを受け取ったなど、プロジェクト一覧が変わった知らせ。 */
+export function onUnityProjectsChanged(onChange: () => void): () => void {
+  if (!isTauri()) return () => {};
+  let stopped = false;
+  let unlisten: (() => void) | null = null;
+  void import("@tauri-apps/api/event")
+    .then(({ listen }) => listen("unity-projects-changed", () => onChange()))
     .then((stop) => {
       if (stopped) stop();
       else unlisten = stop;
@@ -347,6 +365,8 @@ export const api = {
   regenerateMcpToken: () => call<void>("regenerate_mcp_token"),
   unityBridgeStatus: () => call<UnityBridgeStatus>("unity_bridge_status"),
   setUnityBridge: (enabled: boolean) => call<UnityBridgeStatus>("set_unity_bridge", { enabled }),
+  setUnityBridgeAutoThumb: (enabled: boolean) =>
+    call<UnityBridgeStatus>("set_unity_bridge_auto_thumb", { enabled }),
   regenerateUnityBridgeToken: () => call<void>("regenerate_unity_bridge_token"),
   agentClients: () => call<AgentClient[]>("agent_clients"),
   changeAgentConfig: (id: string, add: boolean) => call<AgentChange>("change_agent_config", { id, add }),
@@ -401,6 +421,16 @@ export const api = {
     call<UnityProjectList>("set_unity_project_hidden", { projectId, hidden }),
   linkUnityProjectAvatar: (projectId: string, avatarId: string, linked: boolean) =>
     call<UnityProjectList>("link_unity_project_avatar", { projectId, avatarId, linked }),
+  setUnityProjectThumbnail: (projectId: string, sourcePath: string) =>
+    call<UnityProjectList>("set_unity_project_thumbnail", { projectId, sourcePath }),
+  clearUnityProjectThumbnail: (projectId: string) =>
+    call<UnityProjectList>("clear_unity_project_thumbnail", { projectId }),
+  /** 同梱の Unity エディタ拡張を有効化し、プロジェクトの Packages/manifest.json に直接追加する。 */
+  installUnityBridgeToProject: (projectId: string) =>
+    call<UnityProjectList>("install_unity_bridge_to_project", { projectId }),
+  /** 隠していない未導入のプロジェクトすべてに Unity エディタ拡張を一括追加する。 */
+  installUnityBridgeToAllProjects: () =>
+    call<BulkInstallBridgeResult>("install_unity_bridge_to_all_projects"),
   /** プロジェクトと同じ版の Unity で開く。開いていれば起動しない。 */
   openUnityProject: (projectId: string) => call<{ alreadyOpen: boolean }>("open_unity_project", { projectId }),
   /** プロジェクトを調べる。ライブラリの索引を新しくしてから Assets を歩く。読むだけ。 */
@@ -533,6 +563,21 @@ export async function chooseHeroImage(): Promise<string | null> {
     directory: false,
     multiple: false,
     title: "ヒーロー画像を選ぶ",
+    filters: [{ name: "画像", extensions: ["png", "jpg", "jpeg", "webp"] }],
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
+/** プロジェクトのサムネイル画像を選ぶ。読み込みと検証は Rust 側で行う。 */
+export async function chooseProjectThumbnail(): Promise<string | null> {
+  if (!isTauri()) {
+    throw new Error("画像の選択はデスクトップアプリで使えます");
+  }
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const selected = await open({
+    directory: false,
+    multiple: false,
+    title: "プロジェクトのサムネイルを選ぶ",
     filters: [{ name: "画像", extensions: ["png", "jpg", "jpeg", "webp"] }],
   });
   return typeof selected === "string" ? selected : null;

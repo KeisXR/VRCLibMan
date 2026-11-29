@@ -297,3 +297,70 @@ test("version notes say older or different only from what Rust decided, and coun
     assert.doesNotMatch(adjusted, /改変/);
   });
 });
+
+test("projects detect whether the VRCLibMan Unity bridge package is installed", async () => {
+  await withModules(["/src/unityProjects.ts"], async ({ hasUnityBridgePackage, UNITY_BRIDGE_PACKAGE }) => {
+    assert.equal(UNITY_BRIDGE_PACKAGE, "app.vrclibman.unity");
+    assert.equal(hasUnityBridgePackage({ packages: [] }), false);
+    assert.equal(hasUnityBridgePackage({ bridgeInstalled: true, packages: [] }), true);
+    assert.equal(
+      hasUnityBridgePackage({ packages: [{ name: "app.vrclibman.unity", version: "0.9.3" }] }),
+      true,
+    );
+  });
+  await withModules(["/src/preview/unityProjects.ts"], async ({ previewUnityProjectDispatch }) => {
+    const context = { avatarName: () => undefined, productAvatarIds: () => [], productIsWorld: () => false };
+    const call = (command, args = {}) => previewUnityProjectDispatch(command, args, context)?.value;
+    const before = call("unity_projects").projects.find((item) => item.name === "Lime-Test");
+    assert.equal(before.bridgeInstalled, false);
+    const after = call("install_unity_bridge_to_project", { projectId: before.id }).projects.find(
+      (item) => item.id === before.id,
+    );
+    assert.equal(after.bridgeInstalled, true);
+    const bulk = call("install_unity_bridge_to_all_projects");
+    assert.ok(bulk.added >= 1);
+    assert.deepEqual(bulk.failed, []);
+    assert.equal(
+      bulk.list.projects.filter((item) => !item.hidden && item.state === "ok").every((item) => item.bridgeInstalled),
+      true,
+    );
+  });
+});
+
+test("projects support kind filter, grouping, view mode default and thumbnail fallback", async () => {
+  await withModules(["/src/unityProjects.ts"], async ({ filterProjects, groupProjects, normalizeProjectsView, resolveProjectThumb }) => {
+    const list = [
+      project({ id: "p1", name: "Plum-Open", running: "open", avatars: [{ id: "plum", name: "プラム" }] }),
+      project({ id: "p2", name: "Plum-Sub", running: "closed", avatars: [{ id: "plum", name: "プラム" }] }),
+      project({ id: "p3", name: "ChillWorld", kind: "world", avatars: [] }),
+      project({ id: "p4", name: "Sandbox", kind: "avatar", avatars: [] }),
+    ];
+    assert.deepEqual(filterProjects(list, "", false, "avatar").map((item) => item.id), ["p1", "p2", "p4"]);
+    assert.deepEqual(filterProjects(list, "", false, "world").map((item) => item.id), ["p3"]);
+    assert.equal(normalizeProjectsView(undefined), "list");
+    assert.equal(normalizeProjectsView("card"), "card");
+    assert.equal(normalizeProjectsView("other"), "list");
+
+    const recentGroups = groupProjects(list, "recent");
+    assert.deepEqual(recentGroups.map((g) => [g.title, g.items.map((i) => i.id)]), [
+      ["いま開いているプロジェクト", ["p1"]],
+      ["そのほかのプロジェクト", ["p2", "p3", "p4"]],
+    ]);
+    const avatarGroups = groupProjects(list, "avatar");
+    assert.deepEqual(avatarGroups.map((g) => g.title), ["プラム", "アバター未設定", "ワールド"]);
+
+    const avatarsById = new Map([
+      ["plum", { thumbnailPath: null, thumbnailUrl: "https://booth.pximg.net/c/150x150/plum.png" }],
+    ]);
+    assert.equal(resolveProjectThumb({ avatars: [{ id: "plum", name: "プラム" }] }, avatarsById).source, "avatar");
+    assert.equal(resolveProjectThumb({ avatars: [] }, avatarsById).source, "none");
+  });
+});
+
+test("the projects screen listens to the unity-projects-changed event name Rust emits", () => {
+  const rust = readFileSync(new URL("../src-tauri/src/unity_bridge.rs", import.meta.url), "utf8");
+  const api = readFileSync(new URL("../src/api.ts", import.meta.url), "utf8");
+  const name = rust.match(/PROJECTS_CHANGED_EVENT: &str = "([^"]+)"/)?.[1];
+  assert.equal(name, "unity-projects-changed");
+  assert.ok(api.includes(`listen("${name}"`));
+});

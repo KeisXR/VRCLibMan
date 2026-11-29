@@ -1234,6 +1234,11 @@ mod tests {
             editor_available: true,
             avatars: vec![],
             modified: None,
+            thumbnail_path: None,
+            thumbnail_version: None,
+            thumbnail_source: None,
+            installed_count: None,
+            bridge_installed: false,
         };
         let value =
             unity_project_reply(&connection, &project, &contents, &["8104".into()]).unwrap();

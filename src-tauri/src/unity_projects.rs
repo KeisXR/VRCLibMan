@@ -22,6 +22,7 @@ pub(crate) const LIST_TIMEOUT: Duration = Duration::from_secs(5);
 
 const VERSION_FILE: &str = "ProjectSettings/ProjectVersion.txt";
 const VPM_MANIFEST: &str = "Packages/vpm-manifest.json";
+const UPM_MANIFEST: &str = "Packages/manifest.json";
 
 /// 一覧を読む場所。テストではダミーのファイルを渡す。
 #[derive(Clone, Debug, Default)]
@@ -92,6 +93,16 @@ pub(crate) struct UnityProject {
     pub avatars: Vec<ProjectAvatar>,
     /// `Assets` の更新日時（UNIX 秒）。読めなければ `None`。
     pub modified: Option<i64>,
+    /// プロジェクト専用のサムネイル（`project_thumbs`）。無ければ `None`。
+    pub thumbnail_path: Option<String>,
+    /// サムネイルの更新時刻（UNIX ミリ秒）。差し替えたあとの再読み込みに使う。
+    pub thumbnail_version: Option<u64>,
+    /// サムネイルの出どころ（`"manual"`・`"unity"`）。
+    pub thumbnail_source: Option<String>,
+    /// 調べ済みの導入済み・一部導入済みの商品数。未調査・古い結果のときは `None`。
+    pub installed_count: Option<u32>,
+    /// このプロジェクトに VRCLibMan の Unity エディタ拡張が入っているか。
+    pub bridge_installed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -111,6 +122,8 @@ pub(crate) struct StoredProject {
     pub path: String,
     pub manual: bool,
     pub hidden: bool,
+    pub thumbnail_path: Option<String>,
+    pub thumbnail_source: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -239,6 +252,29 @@ pub(crate) struct ProjectFacts {
     pub kind: &'static str,
     pub packages: Vec<VpmPackage>,
     pub modified: Option<i64>,
+    pub bridge_installed: bool,
+}
+
+/// このプロジェクトに VRCLibMan の Unity エディタ拡張が入っているか。
+/// `vpm-manifest.json`・`Packages/app.vrclibman.unity/package.json`・`Packages/manifest.json` のいずれかにあれば真。
+pub(crate) fn has_bridge_package(path: &Path, packages: &[VpmPackage]) -> bool {
+    let name = crate::unity_bridge::PACKAGE_NAME;
+    if packages.iter().any(|package| package.name == name) {
+        return true;
+    }
+    if path.join("Packages").join(name).join("package.json").is_file() {
+        return true;
+    }
+    std::fs::read_to_string(path.join(UPM_MANIFEST))
+        .ok()
+        .and_then(|json| serde_json::from_str::<serde_json::Value>(strip_bom(&json)).ok())
+        .and_then(|value| {
+            value
+                .get("dependencies")
+                .and_then(|deps| deps.as_object())
+                .map(|deps| deps.contains_key(name))
+        })
+        .unwrap_or(false)
 }
 
 /// フォルダを読む。プロジェクトの形でなければ `None`。
@@ -253,6 +289,7 @@ pub(crate) fn read_project(path: &Path) -> Option<ProjectFacts> {
     let (kind, packages) = std::fs::read_to_string(path.join(VPM_MANIFEST))
         .map(|json| parse_vpm_manifest(&json))
         .unwrap_or(("unknown", Vec::new()));
+    let bridge_installed = has_bridge_package(path, &packages);
     let modified = std::fs::metadata(path.join("Assets"))
         .and_then(|meta| meta.modified())
         .ok()
@@ -263,6 +300,7 @@ pub(crate) fn read_project(path: &Path) -> Option<ProjectFacts> {
         kind,
         packages,
         modified,
+        bridge_installed,
     })
 }
 
@@ -315,8 +353,11 @@ pub(crate) fn candidates(input: &ListInput<'_>) -> Vec<(String, String, &'static
         }
     }
     for row in input.stored {
-        // アバターを消したあとに残った、印も結び付けも無い行は出さない。
-        let needed = row.manual || row.hidden || input.links.contains_key(&row.id);
+        // アバターを消したあとに残った、印もサムネイルも結び付けも無い行は出さない。
+        let needed = row.manual
+            || row.hidden
+            || row.thumbnail_path.is_some()
+            || input.links.contains_key(&row.id);
         if needed && seen.insert(row.id.clone()) {
             let source = if manual.contains(row.id.as_str()) {
                 "manual"
@@ -401,6 +442,11 @@ pub(crate) fn build_list(
         .filter(|row| row.hidden)
         .map(|row| row.id.as_str())
         .collect();
+    let thumbs: HashMap<&str, (&Option<String>, &Option<String>)> = input
+        .stored
+        .iter()
+        .map(|row| (row.id.as_str(), (&row.thumbnail_path, &row.thumbnail_source)))
+        .collect();
     let names: Vec<(String, String)> = candidates
         .iter()
         .zip(reads)
@@ -440,6 +486,13 @@ pub(crate) fn build_list(
                 hidden: hidden.contains(id.as_str()),
                 avatars: input.links.get(id).cloned().unwrap_or_default(),
                 modified: facts.and_then(|facts| facts.modified),
+                thumbnail_path: thumbs.get(id.as_str()).and_then(|(path, _)| (*path).clone()),
+                thumbnail_version: None,
+                thumbnail_source: thumbs
+                    .get(id.as_str())
+                    .and_then(|(_, source)| (*source).clone()),
+                installed_count: None,
+                bridge_installed: facts.is_some_and(|facts| facts.bridge_installed),
                 version,
             }
         })
@@ -699,12 +752,16 @@ mod tests {
                 path: manual.clone(),
                 manual: true,
                 hidden: false,
+                thumbnail_path: None,
+                thumbnail_source: None,
             },
             StoredProject {
                 id: project_id(&gone, os),
                 path: gone.clone(),
                 manual: false,
                 hidden: true,
+                thumbnail_path: None,
+                thumbnail_source: None,
             },
         ];
         let mut links = HashMap::new();
@@ -799,6 +856,11 @@ mod tests {
             editor_available: true,
             avatars: vec![],
             modified: None,
+            thumbnail_path: None,
+            thumbnail_version: None,
+            thumbnail_source: None,
+            installed_count: None,
+            bridge_installed: false,
         };
         let editors = vec![editor("2022.3.6f1"), editor("2022.3.22f1")];
         assert_eq!(
@@ -841,6 +903,11 @@ mod tests {
                 })
                 .collect(),
             modified: None,
+            thumbnail_path: None,
+            thumbnail_version: None,
+            thumbnail_source: None,
+            installed_count: None,
+            bridge_installed: false,
         };
         let list = || {
             vec![
@@ -1018,5 +1085,43 @@ mod tests {
         let _ = read_project(&project);
         let _ = read_projects(&[project.display().to_string()], READ_TIMEOUT, LIST_TIMEOUT);
         assert_eq!(before, snapshot(&project));
+    }
+
+    #[test]
+    fn bridge_package_is_detected_from_vpm_folder_or_upm_manifest() {
+        let root = tempfile::tempdir().unwrap();
+        let plain = make_project(
+            root.path(),
+            "Plain",
+            "2022.3.22f1",
+            Some(r#"{"locked":{"com.vrchat.avatars":{"version":"3.10.6"}}}"#),
+        );
+        assert!(!read_project(&plain).unwrap().bridge_installed);
+
+        let via_vpm = make_project(
+            root.path(),
+            "ViaVpm",
+            "2022.3.22f1",
+            Some(r#"{"locked":{"com.vrchat.avatars":{"version":"3.10.6"},"app.vrclibman.unity":{"version":"0.9.3"}}}"#),
+        );
+        assert!(read_project(&via_vpm).unwrap().bridge_installed);
+
+        let via_folder = make_project(root.path(), "ViaFolder", "2022.3.22f1", None);
+        std::fs::create_dir_all(via_folder.join("Packages/app.vrclibman.unity")).unwrap();
+        std::fs::write(
+            via_folder.join("Packages/app.vrclibman.unity/package.json"),
+            r#"{"name":"app.vrclibman.unity","version":"0.9.3"}"#,
+        )
+        .unwrap();
+        assert!(read_project(&via_folder).unwrap().bridge_installed);
+
+        let via_upm = make_project(root.path(), "ViaUpm", "2022.3.22f1", None);
+        std::fs::create_dir_all(via_upm.join("Packages")).unwrap();
+        std::fs::write(
+            via_upm.join("Packages/manifest.json"),
+            r#"{"dependencies":{"app.vrclibman.unity":"file:C:/example"}}"#,
+        )
+        .unwrap();
+        assert!(read_project(&via_upm).unwrap().bridge_installed);
     }
 }
