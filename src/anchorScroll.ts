@@ -6,6 +6,8 @@
  * 利用者がホイールやキーで動かしたら、置き直しはやめる。
  */
 
+import { selectSettingsTarget } from "./settingsNav";
+
 const reducedMotion = () =>
   typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -98,7 +100,8 @@ export function openPageSection(hash: string, section: string): void {
   scrollToAnchor(section, { smooth: here });
 }
 
-/** 設定画面を開き、その節までスクロールする。設定画面にいるときは、その場でなめらかに動かす。 */
+/** 設定画面を開き、該当のカテゴリへ切り替えて節までスクロールする。 */
 export function openSettingsSection(section: SettingsSectionId): void {
+  selectSettingsTarget(section);
   openPageSection("#/settings", section);
 }

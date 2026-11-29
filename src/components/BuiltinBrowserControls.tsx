@@ -178,15 +178,15 @@ export function BuiltinBrowserAccessSettings() {
   }
 
   return (
-    <div className="section-body builtin-browser-access">
-      <p className="meta">
-        ログインと年齢確認は、開いたブラウザで行ってください。
-        インポート画面の「ライブラリ全取得」はライブラリ、ギフト、無料ダウンロードの商品情報を読み込みます。ファイルはダウンロードしません。
-        公開の商品情報は1件ずつ、3秒以上あけて確認します。年齢制限の商品は確認しません。
-      </p>
-      <label className="field" id="settings-booth-interval" style={{ maxWidth: 300, marginBottom: 8 }}>
-        <span>BOOTHへのアクセス間隔（ライブラリ全取得・購入履歴）</span>
+    <>
+      <SettingRow
+        id="settings-booth-interval"
+        label="BOOTHへのアクセス間隔"
+        help="ライブラリ全取得・購入履歴の読み込み間隔です。短い間隔はアクセス制限やアカウントへの影響の可能性があります。高速設定でも制限を回避するものではありません。"
+        note="ログインと年齢確認は開いたブラウザで行います。公開の商品情報は1件ずつ3秒以上あけて確認します。年齢制限の商品は確認しません。"
+      >
         <select
+          aria-label="BOOTHへのアクセス間隔（ライブラリ全取得・購入履歴）"
           value={intervalMs}
           disabled={!intervalReady}
           onChange={(event) => void changeInterval(Number(event.target.value))}
@@ -195,12 +195,11 @@ export function BuiltinBrowserAccessSettings() {
           <option value={500}>0.5秒（やや速い）</option>
           <option value={250}>0.25秒（高リスク）</option>
         </select>
-      </label>
-      <p className="meta">短い間隔はアクセス制限やアカウントへの影響の可能性があります。高速設定でも制限を回避するものではありません。</p>
+      </SettingRow>
       <details className="settings-details" id="settings-browser-troubleshooting" onToggle={(event) => { if (event.currentTarget.open) void refreshLog(); }}>
         <summary>内蔵ブラウザのトラブルシューティング</summary>
         <div className="row-actions" style={{ marginTop: 12 }}>
-          <button className="button" type="button" onClick={() => void refreshLog()}>
+          <button className="button secondary" type="button" onClick={() => void refreshLog()}>
             診断情報を更新
           </button>
         </div>
@@ -210,7 +209,7 @@ export function BuiltinBrowserAccessSettings() {
         </p>
         <pre className="browser-log">{logText || "まだ記録はありません"}</pre>
       </details>
-    </div>
+    </>
   );
 }
 

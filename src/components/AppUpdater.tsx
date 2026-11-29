@@ -66,7 +66,7 @@ export function AppUpdater({
         {phase !== "ready" && (
           <button
             type="button"
-            className="button"
+            className="button secondary"
             disabled={busy || phase === "unavailable" || workInProgress}
             onClick={() => void check(true)}
           >
@@ -95,7 +95,7 @@ export function AppUpdater({
         )}
         <button
           type="button"
-          className="button"
+          className="button secondary"
           onClick={() =>
             void openExternal("https://github.com/KeisXR/VRCLibMan/releases").catch((err) =>
               setError(errorText(err)),

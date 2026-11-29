@@ -343,10 +343,10 @@ test("setup, import and version flows with synthetic local data", async (t) => {
     await t.test("settings nav lists every section, including the knowledge editor and debug, and keeps anchors", async () => {
       await route("#/settings");
       await wait(() => document.querySelector(".settings-nav") && document.querySelector("#settings-data"));
-      const nav = document.querySelector(".settings-layout > .settings-nav");
+      const nav = document.querySelector(".settings-layout .settings-nav");
       assert.ok(nav, "nav sits in the settings layout");
       const buttons = [...nav.querySelectorAll("button[data-target]")];
-      assert.deepEqual(buttons.map((node) => node.textContent), ["ライブラリ", "Unity", "起動と常駐", "デザイン", "アセットの更新", "BOOTH", "アプリ情報とデータ", "対応表を編集", "デバッグ"]);
+      assert.deepEqual(buttons.map((node) => node.textContent), ["ライブラリ", "BOOTH", "アセットの更新", "Unity", "起動と常駐", "デザイン", "対応表を編集", "アプリ情報とデータ", "デバッグ"]);
       // 帯があふれたときだけ出る端のボタンは、キーボードの順番に入らない。
       for (const more of nav.querySelectorAll(".settings-nav-more")) assert.equal(more.getAttribute("tabindex"), "-1");
       for (const node of buttons) {
@@ -356,6 +356,8 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       }
       for (const id of ["settings-unity", "settings-design", "settings-asset-updates", "settings-app-update"]) assert.ok(document.getElementById(id), `anchor kept: ${id}`);
       assert.equal(nav.querySelectorAll("[aria-current]").length, 1);
+      assert.equal(document.getElementById("settings-library").hidden, false, "initial category is visible");
+      assert.equal(document.getElementById("settings-unity").hidden, true, "inactive categories stay hidden");
       const debug = document.getElementById("settings-debug");
       assert.equal(debug.tagName, "DETAILS");
       assert.ok(!debug.hasAttribute("open"));
@@ -367,6 +369,8 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       assert.ok(button("セットアップを再表示", document.getElementById("settings-help")?.closest(".settings-section")));
       assert.equal(button("セットアップを再表示", debug), undefined);
       await click(buttons.find((node) => node.textContent === "デバッグ"));
+      assert.equal(debug.hidden, false, "selecting debug shows it");
+      assert.equal(document.getElementById("settings-library").hidden, true, "previous category hides");
       assert.ok(debug.hasAttribute("open"), "jumping to debug opens it");
       assert.equal(nav.querySelector("[aria-current]").textContent, "デバッグ");
       debug.removeAttribute("open");

@@ -25,6 +25,15 @@ test("active settings section follows the scroll position", async () => {
     assert.equal(settingsNavWheelDelta(wheel(0, 1, 2), overflowing), 300, "page mode uses the bar width");
     assert.equal(settingsNavWheelDelta(wheel(0, 100), { clientWidth: 800, scrollWidth: 800 }), null, "a bar that fits leaves the page scroll alone");
     assert.equal(settingsNavWheelDelta(wheel(0, 100, 0, true), overflowing), null, "ctrl+wheel stays zoom");
+    const { settingsCategoryForTarget, selectSettingsTarget, consumePendingSettingsCategory } = await server.ssrLoadModule("/src/settingsNav.ts");
+    assert.equal(settingsCategoryForTarget("settings-unity-editor"), "settings-unity");
+    assert.equal(settingsCategoryForTarget("settings-force-dark"), "settings-booth");
+    assert.equal(settingsCategoryForTarget("settings-app-update"), "settings-data");
+    assert.equal(settingsCategoryForTarget("settings-maintenance"), "settings-debug");
+    assert.equal(settingsCategoryForTarget("unknown-id"), null);
+    assert.equal(selectSettingsTarget("settings-force-dark"), "settings-booth");
+    assert.equal(consumePendingSettingsCategory(), "settings-booth");
+    assert.equal(consumePendingSettingsCategory(), null);
   } finally {
     await server.close();
   }
@@ -46,10 +55,10 @@ test("narrow settings nav stays as a sticky one-line bar with an accent underlin
   assert.match(accent, /\.settings-nav button\[aria-current\]::after\s*\{[^}]*left:\s*var\(--accent-inset\);[^}]*border-radius:\s*var\(--accent-cap\);[^}]*background:\s*var\(--line-accent\)/, "bar uses the shared straight underline");
   assert.match(accent, /@container \(max-width: 800px\)\s*\{\s*\.settings-nav button\[aria-current\]::before\s*\{\s*content:\s*none;\s*\}\s*\.settings-nav button\[aria-current\]::after\s*\{\s*content:\s*"";/);
   const page = readFileSync("src/pages/SettingsPage.tsx", "utf8");
-  assert.match(page, /<SettingsNav \/>/);
+  assert.match(page, /<SettingsNav\b/);
   assert.match(page, /id="settings-knowledge"/);
   assert.match(page, /id="settings-debug"/);
   const nav = readFileSync("src/components/SettingsNav.tsx", "utf8");
   assert.match(nav, /prefers-reduced-motion: reduce/);
-  assert.match(nav, /aria-current=\{active === id \? "location" : undefined\}/);
+  assert.match(nav, /aria-current=\{isCurrent \? "location" : undefined\}/);
 });

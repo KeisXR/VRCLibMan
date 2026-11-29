@@ -48,12 +48,13 @@ export function UnityBridgeSettings({ onNotify, onFail }: { onNotify: (message: 
       <SettingRow
         id="settings-unity-bridge"
         label="Unity の中から使う"
+        badge={<span className="badge">ローカルのみ</span>}
         help="Unity のメニュー「Tools > VRCLibMan」に窓を出し、開いているプロジェクトに入っている商品と、まだ入っていない対応アセットを見て、Import 画面で取り込めます。"
         note={status?.enabled ? "このアプリを起動している間だけ使えます。" : undefined}
       >
-        <label className="switch-label"><input aria-label="Unity の中から使う" type="checkbox" disabled={busy || status == null} checked={status?.enabled ?? false} onChange={(e) => void toggle(e.target.checked)} /></label>
+        <label className="switch-label"><input aria-label="Unity の中から使う" role="switch" type="checkbox" disabled={busy || status == null} checked={status?.enabled ?? false} onChange={(e) => void toggle(e.target.checked)} /></label>
       </SettingRow>
-      {status?.enabled && <>
+      {status?.enabled && <div className="settings-sub-panel">
         {status.error && <p className="note-strong">{status.error}</p>}
         {status.folder && (
           <SettingRow
@@ -74,7 +75,7 @@ export function UnityBridgeSettings({ onNotify, onFail }: { onNotify: (message: 
           <p>「取り込む…」で手元のファイルの中のパッケージを選ぶと、足りないシェーダーやツールを確かめてから、Unity の Import 画面を開きます。取り込むかどうかは Import 画面で決めます。このアプリはプロジェクトのフォルダに書き込みません。</p>
           <p>ダウンロードはこのアプリで行います。ブラウザやほかのアプリのページからは使えません。</p>
         </details>
-      </>}
+      </div>}
     </>
   );
 }
