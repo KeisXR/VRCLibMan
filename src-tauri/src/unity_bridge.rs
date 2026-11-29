@@ -737,8 +737,14 @@ fn handle_json(app: &AppHandle, route: Route, body: &str) -> Result<Value, (u16,
                 .iter()
                 .map(|package| (package.name.clone(), package.version.clone()))
                 .collect();
-            crate::unity_index_jobs::scan_project(app, &project.id, Path::new(&project.path), &vpm)
-                .map_err(internal)?;
+            crate::unity_index_jobs::scan_project(
+                app,
+                &project.id,
+                Path::new(&project.path),
+                &vpm,
+                true,
+            )
+            .map_err(internal)?;
             project_reply(app, &project)
         }
         Route::Files => {

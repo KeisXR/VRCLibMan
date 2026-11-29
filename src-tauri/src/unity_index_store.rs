@@ -22,7 +22,8 @@ pub(crate) const FILE_NAME: &str = "unity-index.sqlite";
 /// 2・3: 段階 3 の `project_found_refs` を足し、`guid_owners` を VPM パッケージの版ごとにした。
 /// 4: `project_packages` にマテリアルなどの大きさの一致（`other_matched`・`other_same_size`）を足した。
 /// 5: unitypackage の無い zip の単体のファイルを名前と大きさで照らす（`packages.loose`・`package_files`）。
-pub(crate) const INDEX_VERSION: i64 = 5;
+/// 6: `project_scans` に調べたときの `Assets` と `vpm-manifest.json` の更新日時（`assets_modified`・`vpm_modified`）を足した。
+pub(crate) const INDEX_VERSION: i64 = 6;
 /// 共有のファイルの大きさを確かめる時間の上限。
 const STAT_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -81,7 +82,9 @@ CREATE TABLE IF NOT EXISTS project_scans (
     scanned_at INTEGER NOT NULL,
     complete INTEGER NOT NULL,
     stale INTEGER NOT NULL DEFAULT 0,
-    meta_files INTEGER NOT NULL
+    meta_files INTEGER NOT NULL,
+    assets_modified INTEGER,
+    vpm_modified INTEGER
 );
 CREATE TABLE IF NOT EXISTS guid_owners (
     guid BLOB NOT NULL,
@@ -173,6 +176,89 @@ fn stat(path: &Path) -> Option<(i64, i64)> {
         Some((meta.len() as i64, modified))
     })
     .flatten()
+}
+
+fn modified_secs(path: &Path) -> Option<i64> {
+    std::fs::metadata(path)
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .ok()
+        .map(|elapsed| elapsed.as_secs() as i64)
+}
+
+/// プロジェクトの変更を検知するための更新日時（`Assets` と `Packages/vpm-manifest.json`）。
+/// 切れた共有で待たないよう `STAT_TIMEOUT` で打ち切る。
+pub(crate) fn project_timestamps(project_path: &Path) -> (Option<i64>, Option<i64>) {
+    let root = project_path.to_path_buf();
+    crate::library_files::wait_for(STAT_TIMEOUT, move || {
+        (
+            modified_secs(&root.join("Assets")),
+            modified_secs(&root.join("Packages").join("vpm-manifest.json")),
+        )
+    })
+    .unwrap_or((None, None))
+}
+
+/// 調べた結果の要約。バックグラウンド照合で「調べ直す必要があるか」を判定するのに使う。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ProjectScanState {
+    pub scanned_at: i64,
+    pub complete: bool,
+    pub stale: bool,
+    pub assets_modified: Option<i64>,
+    pub vpm_modified: Option<i64>,
+}
+
+/// 前に調べたプロジェクトの状態をすべて読む。
+pub(crate) fn scan_states(
+    connection: &Connection,
+) -> Result<HashMap<String, ProjectScanState>, String> {
+    let mut statement = sql(connection.prepare(
+        "SELECT project_id, scanned_at, complete, stale, assets_modified, vpm_modified FROM project_scans",
+    ))?;
+    let rows = sql(statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            ProjectScanState {
+                scanned_at: row.get(1)?,
+                complete: row.get::<_, i64>(2)? != 0,
+                stale: row.get::<_, i64>(3)? != 0,
+                assets_modified: row.get(4)?,
+                vpm_modified: row.get(5)?,
+            },
+        ))
+    }))?;
+    let mut states = HashMap::new();
+    for row in rows {
+        let (id, state) = sql(row)?;
+        states.insert(id, state);
+    }
+    Ok(states)
+}
+
+/// プロジェクト 1 件の調査状態を読む。
+pub(crate) fn project_scan_state(
+    connection: &Connection,
+    project_id: &str,
+) -> Result<Option<ProjectScanState>, String> {
+    sql(connection
+        .query_row(
+            "SELECT scanned_at, complete, stale, assets_modified, vpm_modified
+             FROM project_scans WHERE project_id = ?1",
+            params![project_id],
+            |row| {
+                Ok(ProjectScanState {
+                    scanned_at: row.get(0)?,
+                    complete: row.get::<_, i64>(1)? != 0,
+                    stale: row.get::<_, i64>(2)? != 0,
+                    assets_modified: row.get(3)?,
+                    vpm_modified: row.get(4)?,
+                })
+            },
+        )
+        .optional())
 }
 
 fn path_text(path: &Path) -> String {
@@ -554,6 +640,9 @@ pub(crate) fn scan_project(
         map
     };
 
+    // 歩く前に更新日時を取っておく。歩いている最中にプロジェクトが変わったとき、次の確認で拾えるようにするため。
+    let (assets_modified, vpm_modified) = project_timestamps(project_path);
+
     // プロジェクトの Assets を歩く。
     let scan = unity_index::scan_metas(
         &project_path.join("Assets"),
@@ -705,8 +794,16 @@ pub(crate) fn scan_project(
         }
     }
     sql(tx.execute(
-        "INSERT OR REPLACE INTO project_scans (project_id, scanned_at, complete, stale, meta_files) VALUES (?1, ?2, ?3, 0, ?4)",
-        params![project_id, now_secs(), i64::from(scan.complete), scan.files as i64],
+        "INSERT OR REPLACE INTO project_scans (project_id, scanned_at, complete, stale, meta_files, assets_modified, vpm_modified)
+         VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6)",
+        params![
+            project_id,
+            now_secs(),
+            i64::from(scan.complete),
+            scan.files as i64,
+            assets_modified,
+            vpm_modified
+        ],
     ))?;
     sql(tx.commit())
 }
@@ -2185,5 +2282,30 @@ mod tests {
             .optional()
             .unwrap();
         assert!(old.is_none());
+    }
+
+    #[test]
+    fn scan_records_assets_and_vpm_timestamps() {
+        let mut f = fixture();
+        let all = sources(&f.library);
+        refresh(&mut f.connection, &all, |_, _| {}, || false).unwrap();
+        let manifest = f.project.join("Packages").join("vpm-manifest.json");
+        std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        std::fs::write(&manifest, r#"{"locked":{}}"#).unwrap();
+
+        assert!(scan_states(&f.connection).unwrap().is_empty());
+        assert!(project_scan_state(&f.connection, "p1").unwrap().is_none());
+
+        let expected = project_timestamps(&f.project);
+        assert!(expected.0.is_some() && expected.1.is_some());
+        scan_project(&mut f.connection, "p1", &f.project, &[]).unwrap();
+
+        let state = project_scan_state(&f.connection, "p1").unwrap().unwrap();
+        assert!(!state.stale && state.complete);
+        assert_eq!((state.assets_modified, state.vpm_modified), expected);
+        assert_eq!(scan_states(&f.connection).unwrap().get("p1"), Some(&state));
+
+        mark_project_stale(&f.connection, "p1").unwrap();
+        assert!(project_scan_state(&f.connection, "p1").unwrap().unwrap().stale);
     }
 }

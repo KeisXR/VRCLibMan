@@ -90,6 +90,8 @@ interface ShellValue {
   builtinBrowser: boolean;
   refreshAccount: () => void;
   workInProgress: boolean;
+  /** 進行中・直近の仕事の進捗（裏で動く仕事を含む）。 */
+  progressBoard?: ProgressBoard;
   /** Library-wide search text, shared by the sidebar search box and the search page. */
   searchQuery: string;
   setSearchQuery: (query: string) => void;
@@ -330,8 +332,8 @@ export default function App() {
   // BOOTH からの受け取りは上部の帯に出さず、サイドバーの「ダウンロード」に出す。アプリ更新の再起動は待つ。
   const working = anyWorkInProgress(progressBoard) || downloads.active > 0;
   const shell = useMemo<ShellValue>(
-    () => ({ revision, refresh, notify, fail, builtinBrowser, refreshAccount, workInProgress: working, searchQuery, setSearchQuery }),
-    [revision, refresh, notify, fail, builtinBrowser, refreshAccount, working, searchQuery],
+    () => ({ revision, refresh, notify, fail, builtinBrowser, refreshAccount, workInProgress: working, progressBoard, searchQuery, setSearchQuery }),
+    [revision, refresh, notify, fail, builtinBrowser, refreshAccount, working, progressBoard, searchQuery],
   );
   const strip = progressStrip(progressBoard);
   const density =
