@@ -1934,7 +1934,10 @@ mod tests {
             json_of(handle(&connection, Route::Search, r#"{"query":"パーカー"}"#).unwrap()).0,
             403
         );
-        assert_eq!(json_of(handle(&connection, Route::Avatars, "").unwrap()).0, 403);
+        assert_eq!(
+            json_of(handle(&connection, Route::Avatars, "").unwrap()).0,
+            403
+        );
         assert_eq!(
             json_of(handle(&connection, Route::AvatarAssets, r#"{"avatar":"x"}"#).unwrap()).0,
             403
@@ -1959,7 +1962,11 @@ mod tests {
         };
         // 既定はオフ
         assert_eq!(
-            ask(&connection, r#"{"boothId":"4242","filename":"pack.unitypackage"}"#).0,
+            ask(
+                &connection,
+                r#"{"boothId":"4242","filename":"pack.unitypackage"}"#
+            )
+            .0,
             403
         );
         let mut perms = McpPermissions::default();
@@ -1981,22 +1988,38 @@ mod tests {
         );
         // ライブラリ外のファイルは 403
         assert_eq!(
-            ask(&connection, r#"{"boothId":"4242","filename":"other.unitypackage"}"#).0,
+            ask(
+                &connection,
+                r#"{"boothId":"4242","filename":"other.unitypackage"}"#
+            )
+            .0,
             403
         );
         // 未ダウンロードは 404
         assert_eq!(
-            ask(&connection, r#"{"boothId":"4242","filename":"missing.zip"}"#).0,
+            ask(
+                &connection,
+                r#"{"boothId":"4242","filename":"missing.zip"}"#
+            )
+            .0,
             404
         );
         // 除外した商品は 404
         assert_eq!(
-            ask(&connection, r#"{"boothId":"6464","filename":"pack.unitypackage"}"#).0,
+            ask(
+                &connection,
+                r#"{"boothId":"6464","filename":"pack.unitypackage"}"#
+            )
+            .0,
             404
         );
         // R-18 は include_adult がオフなら 404
         assert_eq!(
-            ask(&connection, r#"{"boothId":"5353","filename":"pack.unitypackage"}"#).0,
+            ask(
+                &connection,
+                r#"{"boothId":"5353","filename":"pack.unitypackage"}"#
+            )
+            .0,
             404
         );
     }

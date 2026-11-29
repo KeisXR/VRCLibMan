@@ -1870,6 +1870,48 @@ pub(crate) fn agent_unity_project(
 
 /// MCP の `import_to_unity`。手元のファイルを「Unityで開く」と同じ検査・取り出し・受け渡しで
 /// 起動中の Unity の Import 画面へ渡す。プロジェクトのフォルダには直接書き込まない。
+fn resolve_project_target(
+    project: &crate::unity_projects::UnityProject,
+    instances: &[crate::unity_import::UnityInstance],
+    can_target_window: bool,
+) -> Result<crate::unity_import::UnityTarget, (u16, String)> {
+    if !can_target_window {
+        return Err((
+            400,
+            "この OS では project を指定して渡す先の Unity を選ぶことはできません。渡したいプロジェクトだけを Unity で開いたうえで、project を省いて呼び出してください"
+                .into(),
+        ));
+    }
+    let matched: Vec<_> = instances
+        .iter()
+        .filter(|instance| {
+            !project.version.is_empty()
+                && project.version == instance.version
+                && crate::unity_projects::heading_names(&instance.heading, &project.name)
+        })
+        .collect();
+    match matched.as_slice() {
+        [] => Err((
+            409,
+            format!(
+                "プロジェクト「{}」を開いている Unity が見つかりません。Unity でプロジェクトを開いてからもう一度お試しください",
+                project.name
+            ),
+        )),
+        [only] => Ok(crate::unity_import::UnityTarget {
+            window: only.window.clone(),
+            pid: only.pid,
+        }),
+        _ => Err((
+            409,
+            format!(
+                "プロジェクト「{}」の Unity が複数開いています。不要な窓を閉じてからもう一度お試しください",
+                project.name
+            ),
+        )),
+    }
+}
+
 pub(crate) fn agent_import_to_unity(
     app: &AppHandle,
     plan: crate::mcp_api::UnityImportPlan,
@@ -1891,10 +1933,7 @@ pub(crate) fn agent_import_to_unity(
             if plan.entries.is_empty() {
                 match list.packages.as_slice() {
                     [] => {
-                        return Err((
-                            400,
-                            "この zip の中に .unitypackage が見つかりません".into(),
-                        ));
+                        return Err((400, "この zip の中に .unitypackage が見つかりません".into()));
                     }
                     [only] => vec![only.entry.clone()],
                     many => {
@@ -1935,46 +1974,19 @@ pub(crate) fn agent_import_to_unity(
     let instances = crate::unity_import::running_instances();
     let (target, receiver) = match plan.project.as_deref() {
         Some(query) => {
+            if !cfg!(windows) {
+                return Err((
+                    400,
+                    "この OS では project を指定して渡す先の Unity を選ぶことはできません。渡したいプロジェクトだけを Unity で開いたうえで、project を省いて呼び出してください"
+                        .into(),
+                ));
+            }
             let projects = unity_project_list_blocking(app)
                 .map_err(|err| (500, err))?
                 .projects;
             let project = agent_project(projects, query)?;
-            let matched: Vec<_> = instances
-                .into_iter()
-                .filter(|instance| {
-                    !project.version.is_empty()
-                        && project.version == instance.version
-                        && crate::unity_projects::heading_names(&instance.heading, &project.name)
-                })
-                .collect();
-            match matched.as_slice() {
-                [] if cfg!(windows) => {
-                    return Err((
-                        409,
-                        format!(
-                            "プロジェクト「{}」を開いている Unity が見つかりません。Unity でプロジェクトを開いてからもう一度お試しください",
-                            project.name
-                        ),
-                    ));
-                }
-                [] => (None, Some(project)),
-                [only] => (
-                    Some(crate::unity_import::UnityTarget {
-                        window: only.window.clone(),
-                        pid: only.pid,
-                    }),
-                    Some(project),
-                ),
-                _ => {
-                    return Err((
-                        409,
-                        format!(
-                            "プロジェクト「{}」の Unity が複数開いています。不要な窓を閉じてからもう一度お試しください",
-                            project.name
-                        ),
-                    ));
-                }
-            }
+            let target = resolve_project_target(&project, &instances, cfg!(windows))?;
+            (Some(target), Some(project))
         }
         None => match instances.as_slice() {
             [] => (None, None),
@@ -2006,7 +2018,8 @@ pub(crate) fn agent_import_to_unity(
             let connection = db(&state).map_err(|err| (500, err))?;
             db::unity_editor_path(&connection).map_err(|err| (500, err))?
         };
-        let editor = crate::unity_import::editor_from_setting(&selected).map_err(|err| (409, err))?;
+        let editor =
+            crate::unity_import::editor_from_setting(&selected).map_err(|err| (409, err))?;
         let running = crate::unity_import::running_editor_paths();
         crate::unity_import::require_running_editor(&editor, running.as_deref())
             .map_err(|err| (409, err))?;
@@ -2018,9 +2031,15 @@ pub(crate) fn agent_import_to_unity(
     // 渡す先のプロジェクトが分かるときは、足りないシェーダー・ツールや同梱版の知らせも添える（止めない）。
     let check = if list.kind != "loose" {
         receiver.as_ref().and_then(|project| {
-            package_check(app, project, &list.path, &resolved_entries, Some(&plan.booth_id))
-                .ok()
-                .flatten()
+            package_check(
+                app,
+                project,
+                &list.path,
+                &resolved_entries,
+                Some(&plan.booth_id),
+            )
+            .ok()
+            .flatten()
         })
     } else {
         None
@@ -3936,5 +3955,62 @@ mod settings_thread_tests {
         }
         let helper = &source[source.find("fn apply_presence_on_ui(").unwrap()..];
         assert!(helper[..helper.find("\n}\n").unwrap()].contains("run_on_main_thread"));
+    }
+
+    #[test]
+    fn resolve_project_target_rejects_non_windows_and_matches_exact_window() {
+        let project = crate::unity_projects::UnityProject {
+            id: "0".repeat(16),
+            name: "Plum".into(),
+            path: "D:\\Projects\\Plum".into(),
+            state: "ok",
+            version: "2022.3.22f1".into(),
+            kind: "avatar",
+            packages: vec![],
+            source: "alcom",
+            hidden: false,
+            running: "open",
+            editor_available: true,
+            avatars: vec![],
+            modified: None,
+        };
+        let instance = |window: &str, pid: u32, heading: &str, version: &str| {
+            crate::unity_import::UnityInstance {
+                window: window.into(),
+                pid,
+                project: "Plum".into(),
+                scene: "Main".into(),
+                version: version.into(),
+                editor_path: "C:\\Unity.exe".into(),
+                heading: heading.into(),
+            }
+        };
+        // macOS / Linux など窓の特定ができない環境では project 指定を拒否する。
+        let non_win = super::resolve_project_target(&project, &[], false);
+        assert_eq!(non_win.unwrap_err().0, 400);
+
+        // Windows でも一致する窓が無ければ 409。
+        assert_eq!(
+            super::resolve_project_target(&project, &[], true)
+                .unwrap_err()
+                .0,
+            409
+        );
+        // ちょうど 1 件一致すればその窓を返す。
+        let one = [instance("100", 42, "Plum - Main - PC", "2022.3.22f1")];
+        let target = super::resolve_project_target(&project, &one, true).unwrap();
+        assert_eq!(target.window, "100");
+        assert_eq!(target.pid, 42);
+        // 同じプロジェクトが 2 窓開いているときは 409。
+        let two = [
+            instance("100", 42, "Plum - Main - PC", "2022.3.22f1"),
+            instance("200", 43, "Plum - Sub - PC", "2022.3.22f1"),
+        ];
+        assert_eq!(
+            super::resolve_project_target(&project, &two, true)
+                .unwrap_err()
+                .0,
+            409
+        );
     }
 }

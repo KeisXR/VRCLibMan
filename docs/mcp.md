@@ -81,7 +81,7 @@ Unity を操作している AI エージェント（Claude Code、Cursor、そ�
 
 - 権限「Unity へのインポート」（`mcp_allow_unity_import`、既定オフ）がオンのときだけ `tools/list` に出る。オフなら受信口は 403。
 - ライブラリまたはリモートライブラリの中にある商品ファイルだけを対象にし、任意のパスは受けない。取り出しと受け渡しは画面の「Unityで開く」と同じ `commands::prepare_packages`・`unity_import::launch_into_instance` / `launch_with_editor` を使い、Unity の Import 画面を開くだけでプロジェクトのフォルダに直接は書き込まない。
-- Unity が複数開いているときは `project` の指定を必須とし（409 で開いている一覧を返す）、zip に複数の `.unitypackage` があるときは `entries` の指定を必須とする。受け取りは別スレッドで同時に 1 件だけ受け、2 件目は 409 ですぐ断る。渡せたら対象プロジェクトの索引結果を古いとする。
+- Unity が複数開いているときは `project` の指定を必須とし（409 で開いている一覧を返す。macOS・Linux は窓の特定ができないため `project` 指定は 400 で断る）、zip に複数の `.unitypackage` があるときは `entries` の指定を必須とする。受け取りは別スレッドで同時に 1 件だけ受け、2 件目は 409 ですぐ断る。渡せたら対象プロジェクトの索引結果を古いとする。
 
 ## エージェントへの設定と SKILL
 

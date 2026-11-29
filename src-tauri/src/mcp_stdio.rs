@@ -287,7 +287,7 @@ fn tools(caps: Capabilities) -> Vec<Value> {
                         "maxItems": 20,
                         "description": "zip の中から渡す .unitypackage の entry（product_files の unityPackages[].entry）。zip に 1 つだけ、または単体の .unitypackage・単体ファイルでは省略できます"
                     },
-                    "project": { "type": "string", "description": "渡す先の Unity プロジェクトのフォルダか名前。Unity が複数開いているときは必須" }
+                    "project": { "type": "string", "description": "渡す先の Unity プロジェクトのフォルダか名前（Windows 専用。Unity が複数開いているときは必須。macOS / Linux では省略してください）" }
                 },
                 "required": ["boothId", "filename"],
                 "additionalProperties": false
