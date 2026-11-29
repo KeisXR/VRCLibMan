@@ -41,10 +41,16 @@
   --warn: #8a6a12;
   --danger: #9d3b32;
 
-  /* 線・ホバー・影 */
+  /* 線・ホバー・影・トグル */
   --line: #e9eaf0;
   --border: #e9eaf0;
+  --control-border: #d4d7e0;    /* 副ボタン・設定入力欄の控えめな枠線 */
   --hover: #f4f5f8;
+  --row-hover: rgba(32, 34, 43, 0.028);
+  --toggle-border: #6d7280;     /* WinUI 3 調トグルの OFF 枠 */
+  --toggle-hover: rgba(32, 34, 43, 0.05);
+  --toggle-knob-off: #585c68;
+  --winui-ease: cubic-bezier(0.1, 0.9, 0.2, 1);
   --shadow: 0 4px 16px rgba(0, 0, 0, 0.06);
 
   /* 角丸 */
@@ -100,7 +106,12 @@
     --danger: #f0a8a2;
     --line: #2e2e34;
     --border: #2e2e34;
+    --control-border: #3a3a44;
     --hover: #2a2a30;
+    --row-hover: rgba(255, 255, 255, 0.03);
+    --toggle-border: #8b8b96;
+    --toggle-hover: rgba(255, 255, 255, 0.06);
+    --toggle-knob-off: #cfcfd8;
     --shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
   }
 }

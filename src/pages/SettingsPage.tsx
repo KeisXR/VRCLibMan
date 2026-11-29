@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, appVersion, chooseFolder, openExternal } from "../api";
 import { useShell } from "../App";
 import type { CatalogInfo, IntegrationStatus, Knowledge, RemoteSyncStatus } from "../types";
@@ -13,8 +13,8 @@ import { AppUpdater } from "../components/AppUpdater";
 import { ClassificationFeedback } from "../components/ClassificationFeedback";
 import { AssetUpdates } from "../components/AssetUpdates";
 import { UnitySettings } from "../components/UnitySettings";
-import { AgentSettings } from "../components/AgentSettings";
 import { UnityBridgeSettings } from "../components/UnityBridgeSettings";
+import { AgentSettings } from "../components/AgentSettings";
 import { SettingsNav } from "../components/SettingsNav";
 import { SyncExportSettings } from "../components/SyncExportSettings";
 import { RemoteSyncReport } from "../components/RemoteSyncReport";
@@ -22,8 +22,21 @@ import { AVATAR_HERO_CHOICES, AVATAR_HERO_BASE, normalizeAvatarHero } from "../a
 import { readWithTimeout } from "../ipcRecovery";
 import { HOW_TO_USE_URL } from "../helpLinks";
 import { confirmAction } from "../confirm";
+import { settingsCategoryForTarget } from "../settingsNav";
+import { useSettingsNavOrLocal } from "../settingsNavContext";
+import {
+  APP_SEARCH_ENTRIES,
+  appEntryNote,
+  appEntryTargets,
+  filterAppEntries,
+} from "../appSearchIndex";
+import { jumpToAppLocation } from "../appSearchJump";
 
 const REPOSITORY_URL = "https://github.com/KeisXR/VRCLibMan";
+
+const SETTINGS_SEARCH_ENTRIES = APP_SEARCH_ENTRIES.filter(
+  (entry) => entry.href === "#/settings" || entry.href === "#/settings/agent-permissions",
+);
 
 export function SettingsPage() {
   const { revision, refresh, notify, fail, workInProgress } = useShell();
@@ -38,6 +51,9 @@ export function SettingsPage() {
       }, (err: unknown) => fail(`設定は保存しましたが、フォルダを調べられませんでした。${errorText(err)}`));
     }
   });
+  // 今のカテゴリと検索は、App の 2 本目の列（SettingsRail）と共有する（settingsNavContext.tsx）。
+  const nav = useSettingsNavOrLocal();
+  const { active: activeCategory, query: searchQuery, setQuery: setSearchQuery } = nav;
   const [knowledge, setKnowledge] = useState<Knowledge | null>(null);
   const [status, setStatus] = useState("");
   const [integration, setIntegration] = useState<IntegrationStatus | null>(null);
@@ -167,197 +183,492 @@ export function SettingsPage() {
     }
   }
 
+  const searching = searchQuery.trim().length > 0;
+  const searchContext = useMemo(
+    () => ({
+      builtinBrowser: Boolean(settings?.builtinBrowser),
+      extension: integration ? integration.mode !== "browser" : null,
+    }),
+    [settings?.builtinBrowser, integration],
+  );
+  const searchHits = useMemo(
+    () => (searching ? filterAppEntries(SETTINGS_SEARCH_ENTRIES, searchQuery) : []),
+    [searching, searchQuery],
+  );
+
+  const isHidden = (id: string) => searching || activeCategory !== id;
+  const heroChoice = settings ? normalizeAvatarHero(settings.avatarHero) : "large";
+  const heroHelp = AVATAR_HERO_CHOICES.find((choice) => choice.value === heroChoice)?.help;
+  const saveStateNode = settings ? (
+    <p
+      className={savePhase === "error" ? "settings-save-state warn-text" : "settings-save-state meta"}
+      role="status"
+      aria-live="polite"
+    >
+      {savePhase === "saving" ? "保存中…" : savePhase === "error" ? "未保存の設定があります" : "自動保存済み"}
+    </p>
+  ) : null;
 
   return (
     <section className="settings-page">
       <div className="page-head">
-        <div><h1>設定</h1><p>一般設定は自動保存されます。対応表の編集は保存ボタンで確定してください。</p></div>
-        {settings && <p className={savePhase === "error" ? "settings-save-state warn-text" : "settings-save-state meta"} role="status" aria-live="polite">{savePhase === "saving" ? "保存中…" : savePhase === "error" ? "未保存の設定があります" : "一般設定は保存済み"}</p>}
+        <div>
+          <h1>設定</h1>
+          <p>一般設定は自動保存されます。対応表の編集は保存ボタンで確定してください。</p>
+        </div>
+        {saveStateNode}
       </div>
 
       {loadingSettings && !settings && <p className="meta" role="status">設定を読み込んでいます…</p>}
-      {Object.keys(loadErrors).length > 0 && <div className="panel" role="alert">
-        <p>一部の情報を読み込めませんでした。読み込み済みの設定は引き続き使えます。</p>
-        <ul>{Object.entries(loadErrors).map(([label, message]) => <li key={label}>{label}：{message}</li>)}</ul>
-        <button className="button" type="button" disabled={loadingSettings} onClick={() => setLoadAttempt((value) => value + 1)}>もう一度読み込む</button>
-      </div>}
+      {Object.keys(loadErrors).length > 0 && (
+        <div className="panel" role="alert">
+          <p>一部の情報を読み込めませんでした。読み込み済みの設定は引き続き使えます。</p>
+          <ul>{Object.entries(loadErrors).map(([label, message]) => <li key={label}>{label}：{message}</li>)}</ul>
+          <button className="button secondary" type="button" disabled={loadingSettings} onClick={() => setLoadAttempt((value) => value + 1)}>もう一度読み込む</button>
+        </div>
+      )}
 
       {settings && (
         <div className="settings-layout">
-          <SettingsNav />
+          {nav.bar && (
+            <SettingsNav
+              active={activeCategory}
+              onSelect={nav.select}
+              query={searchQuery}
+              onQueryChange={setSearchQuery}
+            />
+          )}
           <div className="settings-sections">
-          <section className="settings-section" id="settings-library">
-            <header><h2>ライブラリとダウンロード</h2><p>ファイルの保存先と自動整理を設定します。</p></header>
-            <SettingRow id="settings-library-folder" label="ライブラリのフォルダ" help="ファイルの保存先を選ぶと、自動でスキャンします。">
-              <div className="inline-control"><input value={settings.libraryFolder} placeholder="ダウンロードしたファイルの移動先" onChange={(e) => changeSettings({ libraryFolder: e.target.value, ...(!e.target.value.trim() ? { routeDownloads: false } : {}) }, 300)} onBlur={flushSettings} /><button className="button" type="button" onClick={() => void chooseLibrary()}>選ぶ</button></div>
-            </SettingRow>
-            <SettingRow id="settings-remote-library" label="リモートライブラリ" help="ネットワークドライブやマウント済みのフォルダを指定します。">
-              <div className="inline-control"><input value={settings.remoteLibraryFolder} placeholder="リモートのフォルダ" onChange={(e) => changeSettings({ remoteLibraryFolder: e.target.value, remoteAutoSync: false }, 300)} onBlur={flushSettings} /><button className="button" type="button" onClick={() => void chooseFolder().then((path) => { if (path) changeSettings({ remoteLibraryFolder: path, remoteAutoSync: false }); }, (err: unknown) => fail(errorText(err)))}>選ぶ</button></div>
-            </SettingRow>
-            <SettingRow id="settings-remote-auto-sync" label="リモートへ自動同期" help="アプリ起動中、登録済みの手元のファイルを約1分ごとにリモートへコピーします。">
-              <label className="switch-label"><input aria-label="リモートへ自動同期" type="checkbox" checked={settings.remoteAutoSync} disabled={!settings.remoteLibraryFolder.trim()} onChange={(e) => changeSettings({ remoteAutoSync: e.target.checked })} /></label>
-            </SettingRow>
-            {settings.remoteAutoSync && <RemoteSyncReport status={remoteSync} onRetry={() => void api.retryRemoteSync().catch((err: unknown) => fail(errorText(err)))} />}
-            <details className="settings-details" id="settings-remote-about"><summary>リモートライブラリについて</summary><p>自動同期は既定でオフです。オンにすると、登録済みのファイルをリモートの商品IDフォルダへコピーします。保存先を変更すると自動同期はオフになります。除外した商品と未登録のファイルは対象外です。同名ファイルは上書きせず、ローカルとリモートのファイルを削除しません。同じ名前で大きさの違うファイルがリモートにあるときは、競合として一覧に出し、コピーしません。同じ名前で同じ大きさなら同じファイルとみなします。</p><p>コピーしたファイルとリモートで見つけたファイルは記録します。その後リモートで名前が変わったり消えたりしても、自動ではコピーし直しません。同期サービスが同じフォルダを作り続けないようにするためです。</p><p>接続できないときは後で再試行します。オフにしても、処理中の1件は完了する場合があります。リモートから取得する場合は「ローカルへコピー」を使ってください。</p></details>
-            <SettingRow id="settings-route-downloads" label="ダウンロードを自動整理" help="自分でダウンロードしたファイルだけを商品別にライブラリへ移動します。">
-              <label className="switch-label"><input aria-label="ダウンロードを自動整理" type="checkbox" checked={settings.routeDownloads} onChange={(e) => void changeRouting(e.target.checked)} /></label>
-            </SettingRow>
-            <details className="settings-details" id="settings-route-about"><summary>自動整理について詳しく</summary><p>有効にするには、移動先のライブラリフォルダが必要です。拡張機能や内蔵ブラウザでダウンロードしたファイルを、ダウンロードフォルダの VRCLibMan 以下から商品別に移動します。</p><p>ほかの場所にあるファイルは移動しません。内蔵ブラウザからのダウンロードも、選んだ1件ずつ行います。</p></details>
-          </section>
-
-          <section className="settings-section" id="settings-unity">
-            <header><h2>Unity</h2><p>unitypackage を開くときに使う Unity、Unity の中の VRCLibMan の窓、Unity を操作中の AI エージェントとの連携を設定します。</p></header>
-            <UnitySettings onNotify={notify} onFail={fail} />
-            <UnityBridgeSettings onNotify={notify} onFail={fail} />
-            <AgentSettings onNotify={notify} onFail={fail} />
-          </section>
-
-          <section className="settings-section" id="settings-startup">
-            <header><h2>起動と常駐</h2><p>ウィンドウを閉じた後の動作を設定します。</p></header>
-            {!settings.backgroundSupported && <div className="section-body"><p>この環境ではバックグラウンド動作とログイン時の起動は利用できません。ウィンドウを閉じるとアプリも終了します。</p></div>}
-            <SettingRow id="settings-background" label="バックグラウンドで動作" help="ウィンドウを閉じても、商品情報の受信・自動整理・リモートへの自動同期を続けます。">
-              <label className="switch-label"><input aria-label="バックグラウンドで動作" type="checkbox" checked={settings.backgroundSupported && settings.backgroundMode} disabled={!settings.backgroundSupported} onChange={(e) => { const enabled = e.target.checked; changeSettings({ backgroundMode: enabled, launchAtLogin: enabled ? settings.launchAtLogin : false }); }} /></label>
-            </SettingRow>
-            <SettingRow id="settings-launch-at-login" label="ログイン時に起動" help="バックグラウンド動作が有効な場合だけ使用できます。">
-              <label className="switch-label"><input aria-label="ログイン時に起動" type="checkbox" checked={settings.backgroundSupported && settings.launchAtLogin} disabled={!settings.backgroundSupported || !settings.backgroundMode} onChange={(e) => changeSettings({ launchAtLogin: e.target.checked })} /></label>
-            </SettingRow>
-            {settings.backgroundSupported && <details className="settings-details"><summary>起動と常駐について詳しく</summary><p>オフにすると、ウィンドウを閉じたときにアプリも終了します。オンにすると、トレイ（Windows・Linux）またはメニューバー（macOS）から再表示・終了できます。</p><p>「ログイン時に起動」を有効にすると、ウィンドウを表示せずに起動します。バックグラウンド動作をオフにすると、ログイン時の起動もオフになります。</p><p>Linux はトレイのメニューから「開く」「終了」を選びます。GNOME では AppIndicator 対応の拡張が必要になる場合があります。トレイを利用できないときはウィンドウを表示し、閉じると終了します。</p></details>}
-          </section>
-
-
-          <section className="settings-section" id="settings-design">
-            <header><h2>デザイン</h2><p>アバター詳細の上に出す見出し画像の高さを選びます。</p></header>
-            <SettingRow id="settings-avatar-hero" label="アバター詳細の見出し画像" help="大・小は画像の中央を切り抜いて出します。「画像なし」は名前だけの見出しです。">
-              <fieldset className="scope-choices" aria-label="アバター詳細の見出し画像">
-                {AVATAR_HERO_CHOICES.map((choice) => (
-                  <label key={choice.value} className="choice-row">
-                    <input
-                      type="radio"
-                      name="avatar-hero"
-                      value={choice.value}
-                      checked={normalizeAvatarHero(settings.avatarHero) === choice.value}
-                      onChange={() => changeSettings({ avatarHero: choice.value })}
-                    />
-                    <span>
-                      <strong>{choice.label}</strong>
-                      <span className="meta">{choice.help}</span>
-                    </span>
-                  </label>
-                ))}
-              </fieldset>
-            </SettingRow>
-            <details className="settings-details" id="settings-avatar-hero-about">
-              <summary>見出し画像について</summary>
-              <p>画像はアバター詳細の右上の「⋯」から選べます。おすすめの大きさは {AVATAR_HERO_BASE.width}×{AVATAR_HERO_BASE.height}（横 2：縦 1）です。横長の画像は中央を切り抜いて広げます。正方形や縦長の画像は、名前の左に四角く出します。横長で幅がおよそ 2000px より小さいときは、粗く見えることを知らせます。</p>
-            </details>
-          </section>
-
-          <AssetUpdates />
-
-          <section className="settings-section" id="settings-booth">
-            <header><h2>BOOTH の読み込み方</h2><p>BOOTH の商品情報をアプリへ読み込む方法です。「変更」で、できることを比べて選び直せます。</p></header>
-            <div className="section-body"><BoothImportSettings onFail={fail} onChange={() => refresh()} pairingId="settings-extension-pairing" /></div>
-            {settings.builtinBrowser && <BuiltinBrowserAccessSettings />}
-            {settings.builtinBrowser && (
-              <SettingRow id="settings-booth-link-target" label="商品ページを開くブラウザ" help="アバター詳細・分類の編集・プレビューの「BOOTH」に使います。内蔵ブラウザを開けないときは既定のブラウザで開きます。">
-                <select value={settings.boothLinkTarget === "builtin" ? "builtin" : "external"} onChange={(e) => changeSettings({ boothLinkTarget: e.target.value === "builtin" ? "builtin" : "external" })}>
-                  <option value="external">既定のブラウザ</option>
-                  <option value="builtin">内蔵ブラウザ</option>
-                </select>
-              </SettingRow>
+            {searching && (
+              <section className="settings-section settings-search-results" aria-label="設定の検索結果">
+                <header>
+                  <h2>「{searchQuery.trim()}」の検索結果</h2>
+                  <p>{searchHits.length ? `${searchHits.length} 件の設定が見つかりました` : "一致する設定項目が見つかりませんでした。"}</p>
+                </header>
+                {searchHits.length > 0 && (
+                  <div className="settings-search-list">
+                    {searchHits.map((entry) => {
+                      const note = appEntryNote(entry, searchContext);
+                      const targets = appEntryTargets(entry, searchContext);
+                      const location = entry.path.slice(1).join(" › ") || "設定";
+                      return (
+                        <button
+                          key={entry.key}
+                          type="button"
+                          className="settings-search-hit"
+                          onClick={() => {
+                            setSearchQuery("");
+                            if (entry.href === "#/settings") {
+                              const category = settingsCategoryForTarget(targets.target ?? targets.fallback);
+                              if (category) nav.select(category);
+                            }
+                            jumpToAppLocation(entry.href, targets.target, targets.fallback);
+                          }}
+                        >
+                          <span className="settings-search-hit-copy">
+                            <strong>{entry.title}</strong>
+                            {note && <span className="meta">{note}</span>}
+                          </span>
+                          <span className="badge">{location}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
             )}
-            {settings.builtinBrowser && (
-              <SettingRow id="settings-force-dark" label="強制ダークモード" help="ライトテーマのページの背景を暗くし、文字は明るくします。画像・動画・キャンバスは元の色のままです。右パネルと別ウィンドウの両方に、再起動なしで反映されます。">
+
+            <section
+              className="settings-section"
+              id="settings-library"
+              data-settings-category="settings-library"
+              hidden={isHidden("settings-library")}
+            >
+              <header>
+                <h2>ライブラリとダウンロード</h2>
+                <p>ファイルの保存先と自動整理を設定します。</p>
+              </header>
+              <h3 className="settings-subhead">保存先</h3>
+              <SettingRow id="settings-library-folder" label="ライブラリのフォルダ" help="ファイルの保存先を選ぶと、自動でスキャンします。">
+                <div className="inline-control">
+                  <input
+                    value={settings.libraryFolder}
+                    placeholder="ダウンロードしたファイルの移動先"
+                    onChange={(e) => changeSettings({ libraryFolder: e.target.value, ...(!e.target.value.trim() ? { routeDownloads: false } : {}) }, 300)}
+                    onBlur={flushSettings}
+                  />
+                  <button className="button secondary" type="button" onClick={() => void chooseLibrary()}>選ぶ</button>
+                </div>
+              </SettingRow>
+              <SettingRow id="settings-route-downloads" label="ダウンロードを自動整理" help="自分でダウンロードしたファイルだけを商品別にライブラリへ移動します。">
                 <label className="switch-label">
-                  <input aria-label="強制ダークモード"
+                  <input aria-label="ダウンロードを自動整理" role="switch" type="checkbox" checked={settings.routeDownloads} onChange={(e) => void changeRouting(e.target.checked)} />
+                </label>
+              </SettingRow>
+              <details className="settings-details" id="settings-route-about">
+                <summary>自動整理について詳しく</summary>
+                <p>有効にするには、移動先のライブラリフォルダが必要です。拡張機能や内蔵ブラウザでダウンロードしたファイルを、ダウンロードフォルダの VRCLibMan 以下から商品別に移動します。</p>
+                <p>ほかの場所にあるファイルは移動しません。内蔵ブラウザからのダウンロードも、選んだ1件ずつ行います。</p>
+              </details>
+
+              <h3 className="settings-subhead">リモートライブラリ</h3>
+              <SettingRow id="settings-remote-library" label="リモートライブラリ" help="ネットワークドライブやマウント済みのフォルダを指定します。">
+                <div className="inline-control">
+                  <input
+                    value={settings.remoteLibraryFolder}
+                    placeholder="リモートのフォルダ"
+                    onChange={(e) => changeSettings({ remoteLibraryFolder: e.target.value, remoteAutoSync: false }, 300)}
+                    onBlur={flushSettings}
+                  />
+                  <button className="button secondary" type="button" onClick={() => void chooseFolder().then((path) => { if (path) changeSettings({ remoteLibraryFolder: path, remoteAutoSync: false }); }, (err: unknown) => fail(errorText(err)))}>選ぶ</button>
+                </div>
+              </SettingRow>
+              <SettingRow
+                id="settings-remote-auto-sync"
+                label="リモートへ自動同期"
+                badge={<span className="badge">片方向コピー</span>}
+                help="アプリ起動中、登録済みの手元のファイルを約1分ごとにリモートへコピーします。"
+              >
+                <label className="switch-label">
+                  <input aria-label="リモートへ自動同期" role="switch" type="checkbox" checked={settings.remoteAutoSync} disabled={!settings.remoteLibraryFolder.trim()} onChange={(e) => changeSettings({ remoteAutoSync: e.target.checked })} />
+                </label>
+              </SettingRow>
+              {settings.remoteAutoSync && <RemoteSyncReport status={remoteSync} onRetry={() => void api.retryRemoteSync().catch((err: unknown) => fail(errorText(err)))} />}
+              <details className="settings-details" id="settings-remote-about">
+                <summary>リモートライブラリについて</summary>
+                <p>自動同期は既定でオフです。オンにすると、登録済みのファイルをリモートの商品IDフォルダへコピーします。保存先を変更すると自動同期はオフになります。除外した商品と未登録のファイルは対象外です。同名ファイルは上書きせず、ローカルとリモートのファイルを削除しません。同じ名前で大きさの違うファイルがリモートにあるときは、競合として一覧に出し、コピーしません。同じ名前で同じ大きさなら同じファイルとみなします。</p>
+                <p>コピーしたファイルとリモートで見つけたファイルは記録します。その後リモートで名前が変わったり消えたりしても、自動ではコピーし直しません。同期サービスが同じフォルダを作り続けないようにするためです。</p>
+                <p>接続できないときは後で再試行します。オフにしても、処理中の1件は完了する場合があります。リモートから取得する場合は「ローカルへコピー」を使ってください。</p>
+              </details>
+            </section>
+
+            <section
+              className="settings-section"
+              id="settings-booth"
+              data-settings-category="settings-booth"
+              hidden={isHidden("settings-booth")}
+            >
+              <header>
+                <h2>BOOTH の読み込み方</h2>
+                <p>BOOTH の商品情報をアプリへ読み込む方法です。「変更」で、できることを比べて選び直せます。</p>
+              </header>
+              <div className="section-body">
+                <BoothImportSettings onFail={fail} onChange={() => refresh()} pairingId="settings-extension-pairing" />
+              </div>
+              {settings.builtinBrowser && <h3 className="settings-subhead">内蔵ブラウザ</h3>}
+              {settings.builtinBrowser && (
+                <SettingRow id="settings-booth-link-target" label="商品ページを開くブラウザ" help="アバター詳細・分類の編集・プレビューの「BOOTH」に使います。内蔵ブラウザを開けないときは既定のブラウザで開きます。">
+                  <fieldset className="segment-control" aria-label="商品ページを開くブラウザ">
+                    <label>
+                      <input
+                        type="radio"
+                        name="booth-link-target"
+                        value="external"
+                        checked={settings.boothLinkTarget !== "builtin"}
+                        onChange={() => changeSettings({ boothLinkTarget: "external" })}
+                      />
+                      <span>既定のブラウザ</span>
+                    </label>
+                    <label>
+                      <input
+                        type="radio"
+                        name="booth-link-target"
+                        value="builtin"
+                        checked={settings.boothLinkTarget === "builtin"}
+                        onChange={() => changeSettings({ boothLinkTarget: "builtin" })}
+                      />
+                      <span>内蔵ブラウザ</span>
+                    </label>
+                  </fieldset>
+                </SettingRow>
+              )}
+              {settings.builtinBrowser && (
+                <SettingRow id="settings-force-dark" label="強制ダークモード" help="ライトテーマのページの背景を暗くし、文字は明るくします。画像・動画・キャンバスは元の色のままです。右パネルと別ウィンドウの両方に、再起動なしで反映されます。">
+                  <label className="switch-label">
+                    <input
+                      aria-label="強制ダークモード"
+                      role="switch"
+                      type="checkbox"
+                      checked={settings.browserForceDark}
+                      onChange={(e) => changeSettings({ browserForceDark: e.target.checked })}
+                    />
+                  </label>
+                </SettingRow>
+              )}
+              {settings.builtinBrowser && (
+                <details className="settings-details" id="settings-force-dark-about">
+                  <summary>強制ダークモードについて</summary>
+                  <p>開いているページにはすぐに反映されます。設定を変えたあと別のページへ移ると、読み込みが終わるまで元の色が一瞬見えることがあります。そのときはそのページを再読み込みすると、すぐに暗い表示になります。再起動は要りません。</p>
+                  <p>ログインや入力は操作できます。ログイン状態は変わりません。画像・動画・キャンバスは元の色のままです。色の付いた文字やボタンは明るさも色相も反転します。画像に白い背景が含まれているとその部分は明るく残ります。CSS で指定した背景画像は色が反転することがあります。</p>
+                  <p>Windows・macOS・Linux で同じ方法を使います。Windows の WebView2 での見た目は実機未確認です。macOS と Linux も未検証です。</p>
+                </details>
+              )}
+              {settings.builtinBrowser && (
+                <SettingRow id="settings-auto-register" label="取得したアセットの自動登録" help="購入完了・ダウンロード完了を検知して登録し、初回に分類先を確認します。ファイルの移動は自動整理の設定に従います。">
+                  <label className="switch-label">
+                    <input aria-label="取得したアセットの自動登録" role="switch" type="checkbox" checked={settings.browserAutoRegister} onChange={(e) => changeSettings({ browserAutoRegister: e.target.checked })} />
+                  </label>
+                </SettingRow>
+              )}
+              {settings.builtinBrowser && <BuiltinBrowserAccessSettings />}
+              {(settings.builtinBrowser || sessionStored) && (
+                <>
+                  <h3 className="settings-subhead">閲覧データ</h3>
+                  <div className="section-actions" id="settings-clear-browser-data">
+                    <button
+                      className="button danger"
+                      type="button"
+                      onClick={() => void (async () => {
+                        if (!await confirmAction("ブラウザを閉じ、内蔵ブラウザで開いたすべてのサイトのログイン状態と閲覧データ、開いたサイトの記録を消します。ブックマークは残ります。")) return;
+                        try {
+                          await api.clearBoothSession();
+                          setSessionStored(false);
+                          notify("閲覧データを削除しました");
+                        } catch (err) {
+                          fail(errorText(err));
+                        }
+                      })()}
+                    >
+                      内蔵ブラウザの閲覧データを削除
+                    </button>
+                    {!settings.builtinBrowser && <p className="note-strong">内蔵ブラウザを使っていたときのログイン状態と閲覧データが、この端末に残っています。</p>}
+                  </div>
+                </>
+              )}
+            </section>
+
+            <AssetUpdates hidden={isHidden("settings-asset-updates")} />
+
+            <section
+              className="settings-section"
+              id="settings-unity"
+              data-settings-category="settings-unity"
+              hidden={isHidden("settings-unity")}
+            >
+              <header>
+                <h2>Unity</h2>
+                <p>unitypackage を開くときに使う Unity、Unity の中の VRCLibMan の窓、Unity を操作中の AI エージェントとの連携を設定します。</p>
+              </header>
+              <h3 className="settings-subhead">エディタ</h3>
+              <UnitySettings onNotify={notify} onFail={fail} />
+              <h3 className="settings-subhead">Unity の中から使う</h3>
+              <UnityBridgeSettings onNotify={notify} onFail={fail} />
+              <h3 className="settings-subhead">AI エージェント連携</h3>
+              <AgentSettings onNotify={notify} onFail={fail} />
+            </section>
+
+            <section
+              className="settings-section"
+              id="settings-startup"
+              data-settings-category="settings-startup"
+              hidden={isHidden("settings-startup")}
+            >
+              <header>
+                <h2>起動と常駐</h2>
+                <p>ウィンドウを閉じた後の動作を設定します。</p>
+              </header>
+              {!settings.backgroundSupported && (
+                <div className="section-body">
+                  <p>この環境ではバックグラウンド動作とログイン時の起動は利用できません。ウィンドウを閉じるとアプリも終了します。</p>
+                </div>
+              )}
+              <SettingRow id="settings-background" label="バックグラウンドで動作" help="ウィンドウを閉じても、商品情報の受信・自動整理・リモートへの自動同期を続けます。">
+                <label className="switch-label">
+                  <input
+                    aria-label="バックグラウンドで動作"
+                    role="switch"
                     type="checkbox"
-                    checked={settings.browserForceDark}
-                    onChange={(e) => changeSettings({ browserForceDark: e.target.checked })}
+                    checked={settings.backgroundSupported && settings.backgroundMode}
+                    disabled={!settings.backgroundSupported}
+                    onChange={(e) => {
+                      const enabled = e.target.checked;
+                      changeSettings({ backgroundMode: enabled, launchAtLogin: enabled ? settings.launchAtLogin : false });
+                    }}
                   />
                 </label>
               </SettingRow>
-            )}
-            {settings.builtinBrowser && (
-              <SettingRow id="settings-auto-register" label="取得したアセットの自動登録" help="購入完了・ダウンロード完了を検知して登録し、初回に分類先を確認します。ファイルの移動は自動整理の設定に従います。">
-                <label className="switch-label"><input aria-label="取得したアセットの自動登録" type="checkbox" checked={settings.browserAutoRegister} onChange={(e) => changeSettings({ browserAutoRegister: e.target.checked })} /></label>
+              <SettingRow id="settings-launch-at-login" label="ログイン時に起動" help="バックグラウンド動作が有効な場合だけ使用できます。">
+                <label className="switch-label">
+                  <input
+                    aria-label="ログイン時に起動"
+                    role="switch"
+                    type="checkbox"
+                    checked={settings.backgroundSupported && settings.launchAtLogin}
+                    disabled={!settings.backgroundSupported || !settings.backgroundMode}
+                    onChange={(e) => changeSettings({ launchAtLogin: e.target.checked })}
+                  />
+                </label>
               </SettingRow>
-            )}
-            {settings.builtinBrowser && (
-              <details className="settings-details" id="settings-force-dark-about">
-                <summary>強制ダークモードについて</summary>
-                <p>開いているページにはすぐに反映されます。設定を変えたあと別のページへ移ると、読み込みが終わるまで元の色が一瞬見えることがあります。そのときはそのページを再読み込みすると、すぐに暗い表示になります。再起動は要りません。</p>
-                <p>ログインや入力は操作できます。ログイン状態は変わりません。画像・動画・キャンバスは元の色のままです。色の付いた文字やボタンは明るさも色相も反転します。画像に白い背景が含まれているとその部分は明るく残ります。CSS で指定した背景画像は色が反転することがあります。</p>
-                <p>Windows・macOS・Linux で同じ方法を使います。Windows の WebView2 での見た目は実機未確認です。macOS と Linux も未検証です。</p>
+              {settings.backgroundSupported && (
+                <details className="settings-details">
+                  <summary>起動と常駐について詳しく</summary>
+                  <p>オフにすると、ウィンドウを閉じたときにアプリも終了します。オンにすると、トレイ（Windows・Linux）またはメニューバー（macOS）から再表示・終了できます。</p>
+                  <p>「ログイン時に起動」を有効にすると、ウィンドウを表示せずに起動します。バックグラウンド動作をオフにすると、ログイン時の起動もオフになります。</p>
+                  <p>Linux はトレイのメニューから「開く」「終了」を選びます。GNOME では AppIndicator 対応の拡張が必要になる場合があります。トレイを利用できないときはウィンドウを表示し、閉じると終了します。</p>
+                </details>
+              )}
+            </section>
+
+            <section
+              className="settings-section"
+              id="settings-design"
+              data-settings-category="settings-design"
+              hidden={isHidden("settings-design")}
+            >
+              <header>
+                <h2>デザイン</h2>
+                <p>アバター詳細の上に出す見出し画像の高さを選びます。</p>
+              </header>
+              <SettingRow
+                id="settings-avatar-hero"
+                label="アバター詳細の見出し画像"
+                help={heroHelp ?? "大・小は画像の中央を切り抜いて出します。「画像なし」は名前だけの見出しです。"}
+              >
+                <fieldset className="segment-control" aria-label="アバター詳細の見出し画像">
+                  {AVATAR_HERO_CHOICES.map((choice) => (
+                    <label key={choice.value} title={choice.help}>
+                      <input
+                        type="radio"
+                        name="avatar-hero"
+                        value={choice.value}
+                        checked={heroChoice === choice.value}
+                        onChange={() => changeSettings({ avatarHero: choice.value })}
+                      />
+                      <span>{choice.label}</span>
+                    </label>
+                  ))}
+                </fieldset>
+              </SettingRow>
+              <details className="settings-details" id="settings-avatar-hero-about">
+                <summary>見出し画像について</summary>
+                <p>画像はアバター詳細の右上の「⋯」から選べます。おすすめの大きさは {AVATAR_HERO_BASE.width}×{AVATAR_HERO_BASE.height}（横 2：縦 1）です。横長の画像は中央を切り抜いて広げます。正方形や縦長の画像は、名前の左に四角く出します。横長で幅がおよそ 2000px より小さいときは、粗く見えることを知らせます。</p>
               </details>
-            )}
-            {(settings.builtinBrowser || sessionStored) && <div className="section-actions" id="settings-clear-browser-data"><button className="button danger" type="button" onClick={() => void (async () => { if (!await confirmAction("ブラウザを閉じ、内蔵ブラウザで開いたすべてのサイトのログイン状態と閲覧データ、開いたサイトの記録を消します。ブックマークは残ります。")) return; try { await api.clearBoothSession(); setSessionStored(false); notify("閲覧データを削除しました"); } catch (err) { fail(errorText(err)); } })()}>内蔵ブラウザの閲覧データを削除</button>{!settings.builtinBrowser && <p className="note-strong">内蔵ブラウザを使っていたときのログイン状態と閲覧データが、この端末に残っています。</p>}</div>}
-          </section>
+            </section>
 
-          <section className="settings-section" id="settings-data">
-            <header><h2>アプリ情報とデータ</h2><p>使い方、バージョンと更新、ライセンス、データの書き出し、同梱の対応表です。</p></header>
-            <SettingRow id="settings-help" label="使い方" help="画面付きの使い方ガイドを開くか、初回セットアップをもう一度進めます。セットアップをやり直しても、ライブラリと設定は消えません。">
-              <div className="inline-control"><button className="button secondary" type="button" onClick={() => void openExternal(HOW_TO_USE_URL).catch((err: unknown) => fail(errorText(err)))}>使い方ガイドを開く</button><button className="button" type="button" onClick={() => void reopenSetup()}>セットアップを再表示</button></div>
-            </SettingRow>
-            <SettingRow id="settings-version" label="バージョン" help="拡張機能はアプリと同じバージョン番号です。アプリのフォルダから読み込んだ拡張機能は、アプリの更新に合わせて新しくなります。">
-              <div className="version-info"><p>アプリ v{version || "確認中"}</p>
-                {integration && integration.mode !== "browser" && <>
-                  <details className="settings-details"><summary>拡張機能のバージョン</summary><p>アプリに入っている拡張 v{integration.expectedExtensionVersion}</p><p>最後に通信した拡張 {integration.extensionVersion ? `v${integration.extensionVersion}` : "未確認"}</p></details>
-                  {integration.extensionVersion && integration.extensionVersion !== integration.expectedExtensionVersion && <p className="warn-text">{extensionVersionMessage(integration.expectedExtensionVersion, integration.extensionVersion)}</p>}
-                </>}
-              </div>
-            </SettingRow>
-            <SettingRow id="settings-license" label="ライセンス" help="VRCLibMan は Mozilla Public License 2.0（MPL-2.0）で公開しています。ソースコードは GitHub で入手できます。">
-              <div className="inline-control"><button className="button" type="button" onClick={() => void openExternal(REPOSITORY_URL)}>ソースコード</button><button className="button" type="button" onClick={() => void openExternal(`${REPOSITORY_URL}/blob/main/LICENSE`)}>ライセンス全文</button><button className="button" type="button" onClick={() => void openExternal(`${REPOSITORY_URL}/blob/main/THIRD_PARTY_NOTICES.md`)}>第三者のライセンス</button></div>
-            </SettingRow>
-            <SettingRow id="settings-check-update-on-startup" label="起動時にアップデートを確認" help="配布版の起動時に、GitHub へ1回だけ更新を確認します。オフのときは手動の「更新を確認」だけです。">
-              <label className="switch-label">
-                <input aria-label="起動時にアップデートを確認"
-                  type="checkbox"
-                  checked={settings.checkUpdateOnStartup}
-                  onChange={(e) => changeSettings({ checkUpdateOnStartup: e.target.checked })}
-                />
-              </label>
-            </SettingRow>
-            <SettingRow label="アプリの更新" help="公開済みの配布版を確認して、アプリ内で更新します。ライブラリと設定は引き継ぎます。">
-              <AppUpdater beforeInstall={flush} workInProgress={workInProgress} />
-            </SettingRow>
-            <SyncExportSettings settings={settings} onChange={changeSettings} onBlur={flushSettings} beforeExport={flush} onNotify={notify} onFail={fail} />
-            {catalog && <SettingRow id="settings-catalog" label="同梱の対応表" help={`${catalog.credit}（${catalog.author}）・${catalog.count} 件`}>
-              <div className="inline-control"><button className="button primary" type="button" onClick={() => void refreshCatalog()}>対応表を更新</button><button className="button" type="button" onClick={() => void openExternal(catalog.sourceUrl)}>出典</button><button className="button" type="button" onClick={() => void openExternal(catalog.termsUrl)}>利用規約</button></div>
-            </SettingRow>}
-            {catalog && <details className="settings-details"><summary>対応表について詳しく</summary><p>取得日：{catalog.fetchedOn || "未記録"}{catalog.upstreamUpdated ? `・元データの更新日：${catalog.upstreamUpdated}` : ""}</p><p>「対応表を更新」を押すと GitHub から取得します。規約ではコピー、保存、二次利用、商用利用が許されています。正確性の保証はなく、アバターの著作権は各作者にあります。</p></details>}
-            <details className="settings-details privacy-notice" id="settings-privacy">
-              <summary>プライバシー</summary>
-              <p>本アプリには、利用者の情報を開発者へ送信する機能はありません。</p>
-              <p>アカウント情報・購入情報・設定は端末内で扱います。分類は端末内の規則だけで行い、商品情報を外部へ送りません。</p>
-              <p>内蔵ブラウザでの閲覧やログインには、開いたサイトとの通信を行います。ログイン状態とブックマークは端末内に保存し、選択したファイルのダウンロード時には BOOTH の Cookie を利用します。</p>
-              <p>各サイトのログイン状態と閲覧データは「内蔵ブラウザの閲覧データを削除」で削除できます。ライブラリ情報・設定・ブックマークは残ります。</p>
-              <p>更新を確認・ダウンロードするときは GitHub と通信します。ライブラリや購入情報は送信しません。</p>
-              <p>書き出したファイルには商品名、ショップ名、説明文、サムネイル、見出し画像、ファイル名が含まれます。保存先の管理はご自身で行ってください。</p>
+            <section
+              className="settings-section knowledge-section settings-section-wide"
+              id="settings-knowledge"
+              data-settings-category="settings-knowledge"
+              hidden={isHidden("settings-knowledge")}
+            >
+              <header>
+                <h2>対応表を編集</h2>
+                <p>アバターの別名と共通素体を編集します。変更は「保存」ボタンで確定します。</p>
+              </header>
+              {knowledge ? <KnowledgeEditor knowledge={knowledge} onChanged={refresh} notify={notify} fail={fail} /> : <p className="section-body meta">対応表を読み込んでから編集できます。</p>}
+            </section>
+
+            <section
+              className="settings-section"
+              id="settings-data"
+              data-settings-category="settings-data"
+              hidden={isHidden("settings-data")}
+            >
+              <header>
+                <h2>アプリ情報とデータ</h2>
+                <p>使い方、バージョンと更新、ライセンス、データの書き出し、同梱の対応表です。</p>
+              </header>
+
+              <h3 className="settings-subhead">アップデート</h3>
+              <SettingRow id="settings-check-update-on-startup" label="起動時にアップデートを確認" help="配布版の起動時に、GitHub へ1回だけ更新を確認します。オフのときは手動の「更新を確認」だけです。">
+                <label className="switch-label">
+                  <input
+                    aria-label="起動時にアップデートを確認"
+                    role="switch"
+                    type="checkbox"
+                    checked={settings.checkUpdateOnStartup}
+                    onChange={(e) => changeSettings({ checkUpdateOnStartup: e.target.checked })}
+                  />
+                </label>
+              </SettingRow>
+              <SettingRow label="アプリの更新" help="公開済みの配布版を確認して、アプリ内で更新します。ライブラリと設定は引き継ぎます。">
+                <AppUpdater beforeInstall={flush} workInProgress={workInProgress} />
+              </SettingRow>
+
+              <h3 className="settings-subhead">データの書き出し</h3>
+              <SyncExportSettings settings={settings} onChange={changeSettings} onBlur={flushSettings} beforeExport={flush} onNotify={notify} onFail={fail} />
+
+              <h3 className="settings-subhead">使い方・情報</h3>
+              <SettingRow id="settings-help" label="使い方" help="画面付きの使い方ガイドを開くか、初回セットアップをもう一度進めます。セットアップをやり直しても、ライブラリと設定は消えません。">
+                <div className="inline-control">
+                  <button className="button secondary" type="button" onClick={() => void openExternal(HOW_TO_USE_URL).catch((err: unknown) => fail(errorText(err)))}>使い方ガイドを開く</button>
+                  <button className="button secondary" type="button" onClick={() => void reopenSetup()}>セットアップを再表示</button>
+                </div>
+              </SettingRow>
+              <SettingRow id="settings-version" label="バージョン" help="拡張機能はアプリと同じバージョン番号です。アプリのフォルダから読み込んだ拡張機能は、アプリの更新に合わせて新しくなります。">
+                <div className="version-info">
+                  <p>アプリ v{version || "確認中"}</p>
+                  {integration && integration.mode !== "browser" && (
+                    <>
+                      <details className="settings-details">
+                        <summary>拡張機能のバージョン</summary>
+                        <p>アプリに入っている拡張 v{integration.expectedExtensionVersion}</p>
+                        <p>最後に通信した拡張 {integration.extensionVersion ? `v${integration.extensionVersion}` : "未確認"}</p>
+                      </details>
+                      {integration.extensionVersion && integration.extensionVersion !== integration.expectedExtensionVersion && (
+                        <p className="warn-text">{extensionVersionMessage(integration.expectedExtensionVersion, integration.extensionVersion)}</p>
+                      )}
+                    </>
+                  )}
+                </div>
+              </SettingRow>
+              <SettingRow id="settings-license" label="ライセンス" help="VRCLibMan は Mozilla Public License 2.0（MPL-2.0）で公開しています。ソースコードは GitHub で入手できます。">
+                <div className="inline-control">
+                  <button className="button secondary" type="button" onClick={() => void openExternal(REPOSITORY_URL)}>ソースコード</button>
+                  <button className="button secondary" type="button" onClick={() => void openExternal(`${REPOSITORY_URL}/blob/main/LICENSE`)}>ライセンス全文</button>
+                  <button className="button secondary" type="button" onClick={() => void openExternal(`${REPOSITORY_URL}/blob/main/THIRD_PARTY_NOTICES.md`)}>第三者のライセンス</button>
+                </div>
+              </SettingRow>
+              {catalog && (
+                <SettingRow id="settings-catalog" label="同梱の対応表" help={`${catalog.credit}（${catalog.author}）・${catalog.count} 件`}>
+                  <div className="inline-control">
+                    <button className="button primary" type="button" onClick={() => void refreshCatalog()}>対応表を更新</button>
+                    <button className="button secondary" type="button" onClick={() => void openExternal(catalog.sourceUrl)}>出典</button>
+                    <button className="button secondary" type="button" onClick={() => void openExternal(catalog.termsUrl)}>利用規約</button>
+                  </div>
+                </SettingRow>
+              )}
+              {catalog && (
+                <details className="settings-details">
+                  <summary>対応表について詳しく</summary>
+                  <p>取得日：{catalog.fetchedOn || "未記録"}{catalog.upstreamUpdated ? `・元データの更新日：${catalog.upstreamUpdated}` : ""}</p>
+                  <p>「対応表を更新」を押すと GitHub から取得します。規約ではコピー、保存、二次利用、商用利用が許されています。正確性の保証はなく、アバターの著作権は各作者にあります。</p>
+                </details>
+              )}
+              <details className="settings-details privacy-notice" id="settings-privacy">
+                <summary>プライバシー</summary>
+                <p>本アプリには、利用者の情報を開発者へ送信する機能はありません。</p>
+                <p>アカウント情報・購入情報・設定は端末内で扱います。分類は端末内の規則だけで行い、商品情報を外部へ送りません。</p>
+                <p>内蔵ブラウザでの閲覧やログインには、開いたサイトとの通信を行います。ログイン状態とブックマークは端末内に保存し、選択したファイルのダウンロード時には BOOTH の Cookie を利用します。</p>
+                <p>各サイトのログイン状態と閲覧データは「内蔵ブラウザの閲覧データを削除」で削除できます。ライブラリ情報・設定・ブックマークは残ります。</p>
+                <p>更新を確認・ダウンロードするときは GitHub と通信します。ライブラリや購入情報は送信しません。</p>
+                <p>書き出したファイルには商品名、ショップ名、説明文、サムネイル、見出し画像、ファイル名が含まれます。保存先の管理はご自身で行ってください。</p>
+              </details>
+            </section>
+
+            <details
+              className="settings-section debug-section"
+              id="settings-debug"
+              data-settings-category="settings-debug"
+              hidden={isHidden("settings-debug")}
+            >
+              <summary>
+                <span className="debug-summary-title">デバッグ</span>
+                <span className="debug-summary-help">分類ルールの改善に渡すデータです。普段は閉じておきます。</span>
+              </summary>
+              <ClassificationFeedback />
+              <SettingRow id="settings-maintenance" label="メンテナンス" help="不足している初期データの追加や、商品の対応アバターの見直しを行います。通常は更新・編集時に自動で見直します。">
+                <div className="inline-control">
+                  <button className="button secondary" type="button" onClick={() => void restore()}>初期データを追加</button>
+                  <button className="button secondary" type="button" onClick={() => void reresolve()}>対応表を再適用</button>
+                </div>
+              </SettingRow>
             </details>
-          </section>
-
-          <section className="settings-section knowledge-section" id="settings-knowledge">
-            <header><h2>対応表を編集</h2><p>アバターの別名と共通素体を編集します。</p></header>
-            {knowledge ? <KnowledgeEditor knowledge={knowledge} onChanged={refresh} notify={notify} fail={fail} /> : <p className="section-body meta">対応表を読み込んでから編集できます。</p>}
-          </section>
-
-          <details className="settings-section debug-section" id="settings-debug">
-            <summary>
-              <span className="debug-summary-title">デバッグ</span>
-              <span className="debug-summary-help">分類ルールの改善に渡すデータです。普段は閉じておきます。</span>
-            </summary>
-            <ClassificationFeedback />
-            <SettingRow id="settings-maintenance" label="メンテナンス" help="不足している初期データの追加や、商品の対応アバターの見直しを行います。通常は更新・編集時に自動で見直します。">
-              <div className="inline-control"><button className="button" type="button" onClick={() => void restore()}>初期データを追加</button><button className="button" type="button" onClick={() => void reresolve()}>対応表を再適用</button></div>
-            </SettingRow>
-          </details>
           </div>
         </div>
       )}
       {saveError && <p className="settings-status warn-text" role="alert">設定を保存できませんでした。{saveError}</p>}
       {status && <p className="settings-status">{status}</p>}
-
     </section>
   );
 }

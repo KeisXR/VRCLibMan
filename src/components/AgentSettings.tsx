@@ -49,12 +49,13 @@ export function AgentSettings({ onNotify, onFail }: { onNotify: (message: string
       <SettingRow
         id="settings-ai-agent"
         label="AI エージェント連携"
+        badge={<span className="badge">ローカルのみ</span>}
         help="Unity を操作中の AI エージェント（Claude Code、Cursor など）と連携します。読み取り・ダウンロード・Unity へのインポート・R-18 の扱いは、権限画面で個別に許可・制限できます。"
         note={status?.enabled ? "このアプリを起動している間だけ使えます。" : undefined}
       >
-        <label className="switch-label"><input aria-label="AI エージェント連携" type="checkbox" disabled={busy || status == null} checked={status?.enabled ?? false} onChange={(e) => void toggleEnabled(e.target.checked)} /></label>
+        <label className="switch-label"><input aria-label="AI エージェント連携" role="switch" type="checkbox" disabled={busy || status == null} checked={status?.enabled ?? false} onChange={(e) => void toggleEnabled(e.target.checked)} /></label>
       </SettingRow>
-      {status?.enabled && <>
+      {status?.enabled && <div className="settings-sub-panel">
         <SettingRow
           id="settings-ai-agent-permissions"
           label="AI エージェントの権限"
@@ -74,7 +75,7 @@ export function AgentSettings({ onNotify, onFail }: { onNotify: (message: string
           <p>許可した範囲で、商品名・ショップ・種類とジャンル・対応アバター・説明の冒頭、手元にあるファイルの場所と zip に入っている unitypackage の名前、Unity プロジェクトの導入状況を渡します。ファイルの場所は、ライブラリとリモートライブラリのフォルダの中にあるものだけです。</p>
           <p>除外した商品、購入金額、BOOTH のログイン状態は渡しません。ブラウザやほかのアプリのページからは使えません。</p>
         </details>
-      </>}
+      </div>}
     </>
   );
 }

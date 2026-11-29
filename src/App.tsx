@@ -16,6 +16,8 @@ import { SearchPage } from "./pages/SearchPage";
 import { PurchasesPage } from "./pages/PurchasesPage";
 import { SetupWizard, classificationRunning, setupLanding } from "./pages/SetupWizard";
 import { AvatarGenreColumn, GenreColumn } from "./components/GenreColumn";
+import { SettingsRail } from "./components/SettingsNav";
+import { SettingsNavProvider } from "./settingsNavContext";
 import { AvatarGenreProvider } from "./avatarGenreContext";
 import { ResizeSeparator } from "./components/ResizeSeparator";
 import { GenreBrowseProvider } from "./genreBrowseContext";
@@ -349,8 +351,10 @@ export default function App() {
   const browseKind = route.page === "assets" ? "asset" : route.page === "worlds" ? "world" : null;
   const browseBase = browseKind === "asset" ? "#/assets" : "#/worlds";
   const avatarGenreId = route.page === "avatar" && route.id ? route.id : null;
+  // 設定画面のカテゴリも、ジャンル列と同じ 2 本目の列に置く（SettingsRail）。
+  const settingsColumn = route.page === "settings";
   const rightPanel = useRightPanelState(fail, { builtinBrowser });
-  const layout = useAppLayout(browseKind !== null || avatarGenreId !== null, rightPanel);
+  const layout = useAppLayout(browseKind !== null || avatarGenreId !== null || settingsColumn, rightPanel);
   const collapsed = layout.railCollapsed;
   const { setGenreCollapsed, genreCollapsedSaved } = layout;
   const toggleGenre = useCallback(() => setGenreCollapsed(!genreCollapsedSaved), [setGenreCollapsed, genreCollapsedSaved]);
@@ -415,7 +419,7 @@ export default function App() {
     <div className="resize-separator rail-fixed-separator" aria-hidden="true" />
   ) : (
     <ResizeSeparator
-      label="ジャンル列の幅"
+      label={settingsColumn ? "設定の項目の幅" : "ジャンル列の幅"}
       value={layout.genreWidth}
       min={UI_GENRE_WIDTH.min}
       max={UI_GENRE_WIDTH.max}
@@ -607,6 +611,14 @@ export default function App() {
             {genreSeparator}
             {mainPane}
           </AvatarGenreProvider>
+        ) : settingsColumn ? (
+          <SettingsNavProvider bar={layout.genreBar}>
+            {layout.genreVisible && (
+              <SettingsRail collapsed={layout.genreCollapsed} onToggle={toggleGenre} />
+            )}
+            {genreSeparator}
+            {mainPane}
+          </SettingsNavProvider>
         ) : (
           mainPane
         )}

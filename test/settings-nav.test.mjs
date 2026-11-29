@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { parseHTML } from "linkedom";
 import { createServer } from "vite";
 
 test("active settings section follows the scroll position", async () => {
@@ -25,6 +26,25 @@ test("active settings section follows the scroll position", async () => {
     assert.equal(settingsNavWheelDelta(wheel(0, 1, 2), overflowing), 300, "page mode uses the bar width");
     assert.equal(settingsNavWheelDelta(wheel(0, 100), { clientWidth: 800, scrollWidth: 800 }), null, "a bar that fits leaves the page scroll alone");
     assert.equal(settingsNavWheelDelta(wheel(0, 100, 0, true), overflowing), null, "ctrl+wheel stays zoom");
+    const { settingsCategoryForTarget, selectSettingsTarget, consumePendingSettingsCategory } = await server.ssrLoadModule("/src/settingsNav.ts");
+    assert.equal(settingsCategoryForTarget("settings-unity-editor"), "settings-unity");
+    assert.equal(settingsCategoryForTarget("settings-force-dark"), "settings-booth");
+    assert.equal(settingsCategoryForTarget("settings-app-update"), "settings-data");
+    assert.equal(settingsCategoryForTarget("settings-maintenance"), "settings-debug");
+    assert.equal(settingsCategoryForTarget("unknown-id"), null);
+    assert.equal(selectSettingsTarget("settings-force-dark"), "settings-booth");
+    assert.equal(consumePendingSettingsCategory(), "settings-booth");
+    assert.equal(consumePendingSettingsCategory(), null);
+    // AI エージェントの権限（#/settings/agent-permissions）でも列は出るので、列を使ったら設定画面へ戻す。
+    const { settingsSubpageExit } = await server.ssrLoadModule("/src/settingsNav.ts");
+    assert.equal(settingsSubpageExit("#/settings/agent-permissions"), "#/settings");
+    assert.equal(settingsSubpageExit("#/settings"), null);
+    assert.equal(settingsSubpageExit("#/settings/"), null);
+    assert.equal(settingsSubpageExit("#/projects/abc"), null);
+    const context = readFileSync("src/settingsNavContext.tsx", "utf8");
+    const provider = context.slice(context.indexOf("export function SettingsNavProvider("), context.indexOf("export function useSettingsNav("));
+    assert.ok(provider.includes("leaveSettingsSubpage();"), "selecting a category from a settings subpage returns to the settings page");
+    assert.ok(provider.includes("setQuery: search"), "searching from a settings subpage returns to the settings page");
   } finally {
     await server.close();
   }
@@ -46,10 +66,50 @@ test("narrow settings nav stays as a sticky one-line bar with an accent underlin
   assert.match(accent, /\.settings-nav button\[aria-current\]::after\s*\{[^}]*left:\s*var\(--accent-inset\);[^}]*border-radius:\s*var\(--accent-cap\);[^}]*background:\s*var\(--line-accent\)/, "bar uses the shared straight underline");
   assert.match(accent, /@container \(max-width: 800px\)\s*\{\s*\.settings-nav button\[aria-current\]::before\s*\{\s*content:\s*none;\s*\}\s*\.settings-nav button\[aria-current\]::after\s*\{\s*content:\s*"";/);
   const page = readFileSync("src/pages/SettingsPage.tsx", "utf8");
-  assert.match(page, /<SettingsNav \/>/);
+  assert.match(page, /<SettingsNav\b/);
   assert.match(page, /id="settings-knowledge"/);
   assert.match(page, /id="settings-debug"/);
   const nav = readFileSync("src/components/SettingsNav.tsx", "utf8");
   assert.match(nav, /prefers-reduced-motion: reduce/);
-  assert.match(nav, /aria-current=\{active === id \? "location" : undefined\}/);
+  assert.match(nav, /aria-current=\{isCurrent \? "location" : undefined\}/);
+  // カテゴリの列はジャンル列と同じ部品。本文の地はほかの画面と同じで、グラデーションや重ねの面を使わない。
+  assert.match(nav, /className=\{collapsed \? "genre-rail settings-rail collapsed" : "genre-rail settings-rail"\}/);
+  assert.match(nav, /className="search"/, "the settings search is the sidebar's search field");
+  assert.doesNotMatch(css, /--mica-/);
+  const app = readFileSync("src/App.tsx", "utf8");
+  assert.match(app, /<SettingsRail collapsed=\{layout\.genreCollapsed\} onToggle=\{toggleGenre\} \/>/, "the column shares the genre column's open state");
+});
+
+test("anchor scroll waits until a hidden settings category is revealed, and live switches clear pending selection", async () => {
+  const { window } = parseHTML(`<!doctype html><html><body>
+    <section id="settings-data" hidden><div id="settings-app-update"></div></section>
+  </body></html>`);
+  window.location = new URL("http://127.0.0.1:1420/#/settings");
+  for (const name of ["window", "document", "location", "HTMLElement", "Event", "CustomEvent", "EventTarget"]) {
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: window[name] });
+  }
+  const scrolled = [];
+  window.HTMLElement.prototype.scrollIntoView = function (options) {
+    scrolled.push([this.id, this.closest("[hidden]") !== null, options?.behavior]);
+  };
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  try {
+    const { scrollToAnchor } = await server.ssrLoadModule("/src/anchorScroll.ts");
+    const { SETTINGS_SELECT_EVENT, selectSettingsTarget, consumePendingSettingsCategory } = await server.ssrLoadModule("/src/settingsNav.ts");
+    const section = document.getElementById("settings-data");
+    const stop = scrollToAnchor("settings-app-update", { smooth: true, timeoutMs: 1000 });
+    assert.equal(scrolled.length, 0, "does not scroll while parent category is hidden");
+    section.removeAttribute("hidden");
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    stop();
+    assert.deepEqual(scrolled, [["settings-app-update", false, "smooth"]], "scrolls once the category becomes visible");
+
+    const onSelect = () => { consumePendingSettingsCategory(); };
+    window.addEventListener(SETTINGS_SELECT_EVENT, onSelect);
+    selectSettingsTarget("settings-force-dark");
+    window.removeEventListener(SETTINGS_SELECT_EVENT, onSelect);
+    assert.equal(consumePendingSettingsCategory(), null, "consuming inside the live listener prevents stale category on remount");
+  } finally {
+    await server.close();
+  }
 });

@@ -137,6 +137,7 @@ export function AgentPermissionsPage() {
               <label className="switch-label">
                 <input
                   aria-label="ライブラリの閲覧"
+                  role="switch"
                   type="checkbox"
                   disabled={busy}
                   checked={permissions.allowLibrary}
@@ -152,6 +153,7 @@ export function AgentPermissionsPage() {
               <label className="switch-label">
                 <input
                   aria-label="手元ファイル・パスの閲覧"
+                  role="switch"
                   type="checkbox"
                   disabled={busy}
                   checked={permissions.allowFiles}
@@ -167,6 +169,7 @@ export function AgentPermissionsPage() {
               <label className="switch-label">
                 <input
                   aria-label="Unity プロジェクト情報の閲覧"
+                  role="switch"
                   type="checkbox"
                   disabled={busy}
                   checked={permissions.allowUnityProject}
@@ -220,6 +223,7 @@ export function AgentPermissionsPage() {
               <label className="switch-label">
                 <input
                   aria-label="Unity へのインポート"
+                  role="switch"
                   type="checkbox"
                   disabled={busy}
                   checked={permissions.allowUnityImport}
@@ -242,6 +246,7 @@ export function AgentPermissionsPage() {
               <label className="switch-label">
                 <input
                   aria-label="R-18 の商品を含める"
+                  role="switch"
                   type="checkbox"
                   disabled={busy}
                   checked={permissions.includeAdult}

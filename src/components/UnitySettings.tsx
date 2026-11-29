@@ -77,11 +77,15 @@ export function UnitySettings({ onNotify, onFail }: { onNotify: (message: string
         </select>
         {selected && <p className={status?.selectedMissing ? "meta warn-text unity-path" : "meta unity-path"}>{status?.selectedMissing ? "保存した Unity が見つかりません。選び直してください。" : selected}</p>}
       </SettingRow>
-      <SettingRow id="settings-unity-detect" label="Unity を探す" help="Unity Hub の記録と、既定のインストール先を調べます。見つからないときは「参照…」で Unity 本体を選びます。">
+      <SettingRow
+        id="settings-unity-detect"
+        label="Unity を探す"
+        badge={<span className="badge" role="status">{summary}</span>}
+        help="Unity Hub の記録と、既定のインストール先を調べます。見つからないときは「参照…」で Unity 本体を選びます。"
+      >
         <div className="inline-control">
-          <span className="meta" role="status">{summary}</span>
-          <button className="button" type="button" disabled={busy} onClick={() => void detect(true)}>再検出</button>
-          <button className="button" type="button" disabled={busy} onClick={() => void browse()}>参照…</button>
+          <button className="button secondary" type="button" disabled={busy} onClick={() => void detect(true)}>再検出</button>
+          <button className="button secondary" type="button" disabled={busy} onClick={() => void browse()}>参照…</button>
         </div>
       </SettingRow>
       <details className="settings-details">

@@ -23,7 +23,13 @@
   --danger: #9d3b32;
   --line: #e9eaf0;
   --border: #e9eaf0;
+  --control-border: #d4d7e0;
   --hover: #f4f5f8;
+  --row-hover: rgba(32, 34, 43, 0.028);
+  --toggle-border: #6d7280;
+  --toggle-hover: rgba(32, 34, 43, 0.05);
+  --toggle-knob-off: #585c68;
+  --winui-ease: cubic-bezier(0.1, 0.9, 0.2, 1);
   --shadow: 0 4px 16px rgba(0, 0, 0, 0.06);
   --radius-sm: 10px;
   --radius-control: 12px;
@@ -72,7 +78,12 @@
     --danger: #f0a8a2;
     --line: #2e2e34;
     --border: #2e2e34;
+    --control-border: #3a3a44;
     --hover: #2a2a30;
+    --row-hover: rgba(255, 255, 255, 0.03);
+    --toggle-border: #8b8b96;
+    --toggle-hover: rgba(255, 255, 255, 0.06);
+    --toggle-knob-off: #cfcfd8;
     --shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
   }
 }
@@ -1167,7 +1178,7 @@ button.account-pill:hover { background: var(--hover); }
 .button.danger { color: var(--danger); }
 .button.danger:hover { background: var(--hover); }
 /* 押せることを見せたい副操作。地なしの .button が説明文に紛れる場所で使う（主ボタンほど強くしない）。 */
-.button.secondary { background: var(--surface-secondary); box-shadow: inset 0 0 0 1px var(--line); }
+.button.secondary { background: var(--surface-secondary); box-shadow: inset 0 0 0 1px var(--control-border); }
 .button.secondary:hover { background: var(--hover); }
 .button:disabled { opacity: 0.45; cursor: default; }
 .icon-button {
@@ -2030,17 +2041,265 @@ details.generic summary { cursor: pointer; color: var(--text-secondary); }
 .agent-perm-choices { display: flex; flex-direction: column; gap: var(--space-2); width: 100%; margin: 0; padding: 0; border: 0; }
 .agent-perm-choices .choice-row { margin-bottom: 0; }
 .setting-copy { padding-top: 6px; }
+.setting-label-line { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
 /* 節へ移るとき（anchorScroll.ts）、上部の sticky の帯（通知・進捗）の下に見出しが隠れないようにする。 */
 .settings-section { scroll-margin-top: calc(var(--topbar-height, 8px) + 12px); }
-.settings-layout { display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 20px; align-items: start; }
+
+/* 設定画面。カテゴリはアセットのジャンル列と同じ 2 本目の列（.genre-rail.settings-rail、App.tsx）に置き、
+   本文はほかの画面と同じ地のまま、選んだ 1 カテゴリだけを出す。列が入らない狭い窓だけ、本文の上に帯（.settings-nav-pane）を出す。 */
+.settings-rail-search { padding: 0 var(--space-2) var(--space-2); flex-shrink: 0; }
+.settings-rail-search .search,
+.settings-nav-search-wrap .search { width: 100%; min-width: 0; }
+.settings-nav-search-wrap { margin: 0 0 var(--space-2); }
 /* 設定のカテゴリ一覧。広い幅は左の縦の列、狭い幅（下の @container 800px）は上に固定した1行の帯。
    今いるカテゴリは aria-current（SettingsNav.tsx）。詳しくは docs/design/README.md の「設定画面」。 */
 .settings-nav { position: sticky; top: 0; z-index: 3; display: flex; flex-direction: column; gap: 2px; }
-.settings-nav button { position: relative; flex: 0 0 auto; text-align: left; padding: 8px 12px; border: 0; border-radius: 10px; background: transparent; color: var(--text-secondary); font: inherit; font-size: 13px; white-space: nowrap; cursor: pointer; }
+.settings-nav button {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: 0 0 auto;
+  text-align: left;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.settings-nav button .nav-icon { flex: none; width: 16px; height: 16px; }
 .settings-nav button:hover { background: var(--hover); color: var(--text); }
 .settings-nav button[aria-current] { background: var(--surface); color: var(--text); font-weight: 650; box-shadow: var(--shadow); } /* 朱の縦棒・下線は「線のアクセント」の集約ブロック */
 /* 1行の帯であふれたときだけ出す、続きの向きを示す端のボタン（SettingsNav.tsx）。 */
 .settings-nav .settings-nav-more { display: none; }
+
+.settings-page .settings-sections { gap: 0; }
+.settings-page .settings-section {
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  max-width: 740px;
+  width: 100%;
+}
+.settings-page .settings-section.settings-section-wide { max-width: none; }
+.settings-page .settings-section[hidden] { display: none; }
+.settings-page .settings-section + .settings-section { margin-top: 28px; }
+.settings-page .settings-section > header {
+  padding: 0 0 18px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 4px;
+}
+.settings-page .settings-section > header h2 { font-size: 20px; font-weight: 650; letter-spacing: -0.02em; }
+.settings-page .settings-section > header p { margin: 4px 0 0; color: var(--text-note); font-size: 13px; }
+.settings-subhead {
+  margin: 24px 0 4px;
+  font-size: 12.5px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  color: var(--text-secondary);
+}
+.settings-page .settings-section > header + .settings-subhead { margin-top: 16px; }
+.settings-page .setting-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-5);
+  align-items: center;
+  padding: 15px 10px;
+  margin: 0 -10px;
+  border-radius: var(--radius-sm);
+  transition: background-color var(--motion-fast) ease;
+}
+.settings-page .setting-row:hover { background: var(--row-hover); }
+.settings-page .setting-row.setting-row-stack {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+  align-items: stretch;
+}
+.settings-page .setting-copy { padding-top: 0; }
+.settings-page .setting-copy strong { font-size: 14px; font-weight: 600; }
+.settings-page .setting-copy p { margin: 3px 0 0; color: var(--text-note); font-size: 13px; line-height: 1.55; }
+.settings-page .setting-copy p.note-strong { margin-top: 5px; font-size: 13px; }
+.settings-page .setting-control > input,
+.settings-page .setting-control > select,
+.settings-page .inline-control > input,
+.settings-page .inline-control > select {
+  width: auto;
+  min-width: 190px;
+  max-width: 100%;
+  border: 1px solid var(--control-border);
+}
+.settings-page .inline-control > input { min-width: 220px; }
+.settings-page .setting-row-stack .inline-control { justify-content: flex-start; flex-wrap: wrap; }
+.settings-page .setting-row-stack .inline-control > input,
+.settings-page .setting-row-stack .inline-control > select { flex: 1 1 200px; min-width: 0; }
+/* 親項目と直後の補足 details を同じ視覚グループとしてまとめる（近接の法則） */
+.settings-page .setting-row:has(+ .settings-details) { border-bottom: 0; padding-bottom: 4px; }
+.settings-page .settings-details {
+  padding: 4px 10px 15px;
+  margin: 0 -10px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-note);
+  font-size: 13px;
+}
+.settings-page .settings-details summary { color: var(--text-note); }
+.settings-page .settings-details summary:hover { color: var(--text); }
+.settings-page .settings-details[open] > p {
+  margin: 8px 0 0;
+  padding-left: 12px;
+  border-left: 2px solid var(--line);
+}
+.settings-page .section-body { padding: 14px 0 4px; }
+.settings-page .section-actions { padding: 14px 0 0; }
+.settings-page .agent-client { padding: 14px 0; }
+.settings-page .knowledge-section .knowledge { padding: 16px 0 0; }
+.settings-page .debug-section > summary { padding: 0 0 18px; }
+.settings-page .debug-section > summary .debug-summary-title { font-size: 20px; font-weight: 650; letter-spacing: -0.02em; }
+.settings-page .debug-section > summary .debug-summary-help { color: var(--text-note); }
+.settings-sub-panel {
+  margin: 2px 0 6px 4px;
+  padding-left: 16px;
+  border-left: 2px solid var(--line);
+}
+/* WinUI 3 調モノクロ・トグルスイッチ（ホバー膨張・押下横ストレッチ・FastOutSlowIn スライド） */
+.settings-page .switch-label { cursor: pointer; }
+.settings-page .switch-label input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  width: 40px;
+  height: 20px;
+  margin: 0;
+  flex: none;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--toggle-border);
+  background: transparent;
+  cursor: pointer;
+  transition: background-color 180ms var(--winui-ease), border-color 180ms var(--winui-ease);
+}
+.settings-page .switch-label input[type="checkbox"]:hover:not(:disabled) { background: var(--toggle-hover); }
+.settings-page .switch-label input[type="checkbox"]:checked {
+  background: var(--button);
+  border-color: transparent;
+}
+.settings-page .switch-label input[type="checkbox"]:checked:hover:not(:disabled) { background: var(--button-hover); }
+.settings-page .switch-label input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 12px;
+  height: 12px;
+  border-radius: var(--radius-pill);
+  background: var(--toggle-knob-off);
+  transition:
+    left 220ms var(--winui-ease),
+    width 160ms var(--winui-ease),
+    height 160ms var(--winui-ease),
+    top 160ms var(--winui-ease),
+    background-color 160ms ease;
+}
+.settings-page .switch-label input[type="checkbox"]:hover:not(:disabled)::after {
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+}
+.settings-page .switch-label input[type="checkbox"]:active:not(:disabled)::after {
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 14px;
+}
+.settings-page .switch-label input[type="checkbox"]:checked::after {
+  left: 23px;
+  background: var(--button-text);
+}
+.settings-page .switch-label input[type="checkbox"]:checked:hover:not(:disabled)::after {
+  top: 2px;
+  left: 22px;
+  width: 14px;
+  height: 14px;
+}
+.settings-page .switch-label input[type="checkbox"]:checked:active:not(:disabled)::after {
+  top: 2px;
+  left: 18px;
+  width: 18px;
+  height: 14px;
+}
+.settings-page .switch-label input[type="checkbox"]:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+/* 2〜3択の無彩色セグメントコントロール */
+.segment-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface-secondary);
+}
+.segment-control label {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  margin: 0;
+  cursor: pointer;
+}
+.segment-control input[type="radio"] {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+}
+.segment-control span {
+  display: inline-block;
+  padding: 5px 12px;
+  border-radius: calc(var(--radius-control) - 3px);
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease, box-shadow var(--motion-fast) ease;
+}
+.segment-control label:hover span { color: var(--text); }
+.segment-control input[type="radio"]:checked + span {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 650;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+}
+/* 設定内検索結果 */
+.settings-search-list { display: flex; flex-direction: column; }
+.settings-search-hit {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  width: 100%;
+  padding: 13px 10px;
+  margin: 0 -10px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.settings-search-hit:hover { background: var(--row-hover); }
+.settings-search-hit-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.settings-search-hit-copy strong { font-size: 14px; font-weight: 600; }
+.settings-search-hit .badge { flex: none; }
+
 .setting-copy strong { display: block; font-size: 14px; font-weight: 650; }
 .setting-copy p { margin: 3px 0 0; color: var(--text-secondary); font-size: 12px; line-height: 1.5; }
 .setting-copy p.note-strong { margin-top: 4px; color: var(--text-note); font-size: 14px; line-height: 1.6; }
@@ -2552,7 +2811,8 @@ details.generic summary { cursor: pointer; color: var(--text-secondary); }
   box-shadow: 0 0 0 1px var(--line-accent);
 }
 /* キーボードのフォーカスは影だけに頼らず、同じ太さにする。 */
-input:focus-visible, select:focus-visible, textarea:focus-visible {
+input:focus-visible, select:focus-visible, textarea:focus-visible,
+.segment-control input[type="radio"]:focus-visible + span {
   outline: 2px solid var(--line-accent);
   outline-offset: 2px;
 }
@@ -2627,7 +2887,14 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
 
 .settings-page { container-type: inline-size; }
 @container (max-width: 800px) {
-  .settings-layout { grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
+  .settings-nav-pane {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    margin-bottom: var(--space-3);
+    padding-top: var(--space-2);
+    background: var(--bg);
+  }
   /* 折り返さずに横へスクロールする1行の帯。スクロールしても上に残す。 */
   .settings-nav {
     flex-direction: row;
@@ -2641,9 +2908,9 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
     box-shadow: 0 1px 0 var(--line);
   }
   .settings-nav button { padding: 6px 12px; }
-  .settings-nav button[aria-current] { box-shadow: none; } /* 帯では影を消し、朱の直線の下線にする（集約ブロック） */
+  .settings-nav button[aria-current] { box-shadow: none; background: transparent; } /* 帯では影を消し、朱の直線の下線にする（集約ブロック） */
   /* 帯の下に見出しが隠れないよう、帯の高さ（SettingsNav.tsx が測る）だけ余白を取る。 */
-  .settings-layout [id^="settings-"] { scroll-margin-top: calc(var(--settings-nav-h, 48px) + var(--topbar-height, 8px) + var(--space-3)); }
+  .settings-layout:has(> .settings-nav-pane) [id^="settings-"] { scroll-margin-top: calc(var(--settings-nav-h, 48px) + var(--topbar-height, 8px) + var(--space-3)); }
   /* 隠れた項目がある側の端に「‹」「›」とぼかしを重ねる。押すと帯の 7 割ぶん送る。 */
   .settings-nav .settings-nav-more:not([hidden]) {
     position: sticky;
@@ -2666,9 +2933,14 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
   .knowledge-section .knowledge { grid-template-columns: minmax(0, 1fr); }
 }
 @container (max-width: 600px) {
-  .setting-row { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
+  .setting-row,
+  .settings-page .setting-row { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); align-items: start; }
   .setting-control, .switch-label { justify-content: flex-start; }
   .inline-control { justify-content: flex-start; flex-wrap: wrap; }
+  .settings-page .setting-control > input,
+  .settings-page .setting-control > select,
+  .settings-page .inline-control > input,
+  .settings-page .inline-control > select { width: 100%; min-width: 0; }
   .scope-choices { justify-content: flex-start; }
   .form-grid { grid-template-columns: minmax(0, 1fr); }
   .span-2 { grid-column: 1; }
@@ -2696,8 +2968,12 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
 .asset-update-panel {
   display: grid;
   gap: 12px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
   animation: switch-rise var(--motion) ease;
 }
+.asset-update-filters { justify-content: flex-start; flex-wrap: wrap; }
+.asset-update-filters > input { flex: 1 1 220px; }
 .asset-update-list {
   list-style: none;
   padding: 0;
@@ -2796,8 +3072,10 @@ html.has-setup-guide .content { padding-bottom: calc(var(--setup-guide-height, 0
 .genre-link.active::before,
 .settings-nav button[aria-current]::before,
 .settings-nav button[aria-current]::after { animation: switch-fade var(--motion) ease; }
-/* 切り替えた下の一覧（タブの中身・ジャンルの一覧）は 2px の短い rise。JS が切替ごとに付け直す */
+/* 切り替えた下の一覧（タブの中身・ジャンルの一覧・設定のカテゴリ）は 2px の短い rise。 */
 .switch-rise { animation: switch-rise var(--motion) ease; }
+.settings-page .settings-section:not([hidden]),
+.settings-sub-panel { animation: switch-rise var(--motion) var(--ease-out); }
 /* ジャンルの切替中は前の一覧を残す。読み込みが 200ms を超えたときだけ薄くする（速いときは何も変えない） */
 .genre-list { transition: opacity var(--motion) ease; }
 .genre-list[aria-busy="true"] { opacity: 0.55; transition: opacity var(--motion) ease 200ms; }

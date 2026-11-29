@@ -48,7 +48,7 @@ export function SyncExportSettings({
         help="商品情報、サムネイル、見出し画像、分類、対応アバター、所持アバター、ファイルとの対応、購入履歴（注文、金額、ラベル）、端末に依存しない設定を ZIP に書き出します。商品名、説明文、画像、ファイル名を含みます。パス、APIキー、ログイン情報は含みません。"
         note="この版には、書き出した ZIP をアプリに取り込む機能はまだありません。別の PC へ移すときは、アプリを終了してアプリデータのフォルダをコピーしてください（使い方ガイドの「データの保存とバックアップ」）。"
       >
-        <button className="button" type="button" disabled={busy} onClick={() => void exportData()}>ZIP に書き出す</button>
+        <button className="button secondary" type="button" disabled={busy} onClick={() => void exportData()}>ZIP に書き出す</button>
       </SettingRow>
     </>
   );

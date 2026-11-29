@@ -1,4 +1,4 @@
-import { scrollParent } from "./settingsNav";
+import { scrollParent, selectSettingsTarget } from "./settingsNav";
 
 /**
  * 検索の結果（画面と設定）から、その画面の該当箇所へ移る。設定画面などは読み込んでから描くので、
@@ -106,6 +106,7 @@ function reveal(node: HTMLElement, alive: () => boolean) {
 
 export function jumpToAppLocation(href: string, target?: string, fallback?: string) {
   const ticket = ++generation;
+  if (href === "#/settings") selectSettingsTarget(target ?? fallback);
   window.location.hash = href;
   if (!target && !fallback) return;
   // 利用者が自分でスクロール・操作したら、こちらからは動かさない。
@@ -123,7 +124,7 @@ export function jumpToAppLocation(href: string, target?: string, fallback?: stri
   const step = () => {
     if (!alive()) return;
     const found = target ? document.getElementById(target) : null;
-    if (found) {
+    if (found && !found.closest("[hidden]")) {
       reveal(found, alive);
       return;
     }
@@ -132,7 +133,7 @@ export function jumpToAppLocation(href: string, target?: string, fallback?: stri
       return;
     }
     const parent = fallback ? document.getElementById(fallback) : null;
-    if (parent) reveal(parent, alive);
+    if (parent && !parent.closest("[hidden]")) reveal(parent, alive);
   };
   nextFrame(step);
 }
