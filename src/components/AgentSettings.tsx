@@ -5,6 +5,7 @@ import { errorText } from "../ui";
 import type { NotifyOptions } from "../notice";
 import { SettingRow } from "./SettingRow";
 import { AgentClients } from "./AgentClients";
+import { confirmAction } from "../confirm";
 
 /** 設定の「Unity」節の中の「AI エージェント連携」。Unity を操作中の AI エージェントがライブラリを検索できる。 */
 export function AgentSettings({ onNotify, onFail }: { onNotify: (message: string, action?: undefined, options?: NotifyOptions) => void; onFail: (message: string) => void }) {
@@ -31,7 +32,7 @@ export function AgentSettings({ onNotify, onFail }: { onNotify: (message: string
   }
 
   async function regenerate() {
-    if (!window.confirm("接続用のコードを作り直します。つながっている AI エージェントは、次の問い合わせから新しいコードを使います。")) return;
+    if (!await confirmAction("接続用のコードを作り直します。つながっている AI エージェントは、次の問い合わせから新しいコードを使います。")) return;
     setBusy(true);
     try {
       await api.regenerateMcpToken();

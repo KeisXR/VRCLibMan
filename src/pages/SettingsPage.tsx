@@ -21,6 +21,7 @@ import { RemoteSyncReport } from "../components/RemoteSyncReport";
 import { AVATAR_HERO_CHOICES, AVATAR_HERO_BASE, normalizeAvatarHero } from "../avatarHero";
 import { readWithTimeout } from "../ipcRecovery";
 import { HOW_TO_USE_URL } from "../helpLinks";
+import { confirmAction } from "../confirm";
 
 const REPOSITORY_URL = "https://github.com/KeisXR/VRCLibMan";
 
@@ -289,7 +290,7 @@ export function SettingsPage() {
                 <p>Windows・macOS・Linux で同じ方法を使います。Windows の WebView2 での見た目は実機未確認です。macOS と Linux も未検証です。</p>
               </details>
             )}
-            {(settings.builtinBrowser || sessionStored) && <div className="section-actions" id="settings-clear-browser-data"><button className="button danger" type="button" onClick={() => void (async () => { if (!window.confirm("ブラウザを閉じ、内蔵ブラウザで開いたすべてのサイトのログイン状態と閲覧データ、開いたサイトの記録を消します。ブックマークは残ります。")) return; try { await api.clearBoothSession(); setSessionStored(false); notify("閲覧データを削除しました"); } catch (err) { fail(errorText(err)); } })()}>内蔵ブラウザの閲覧データを削除</button>{!settings.builtinBrowser && <p className="note-strong">内蔵ブラウザを使っていたときのログイン状態と閲覧データが、この端末に残っています。</p>}</div>}
+            {(settings.builtinBrowser || sessionStored) && <div className="section-actions" id="settings-clear-browser-data"><button className="button danger" type="button" onClick={() => void (async () => { if (!await confirmAction("ブラウザを閉じ、内蔵ブラウザで開いたすべてのサイトのログイン状態と閲覧データ、開いたサイトの記録を消します。ブックマークは残ります。")) return; try { await api.clearBoothSession(); setSessionStored(false); notify("閲覧データを削除しました"); } catch (err) { fail(errorText(err)); } })()}>内蔵ブラウザの閲覧データを削除</button>{!settings.builtinBrowser && <p className="note-strong">内蔵ブラウザを使っていたときのログイン状態と閲覧データが、この端末に残っています。</p>}</div>}
           </section>
 
           <section className="settings-section" id="settings-data">
