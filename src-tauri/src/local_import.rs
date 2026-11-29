@@ -114,7 +114,10 @@ pub fn start_receiver(app: AppHandle) -> Result<(), String> {
                 // 別のスレッドで答える。同時に 1 件だけで、2 件目はすぐ断る。
                 if request.url().starts_with("/unity/") {
                     // サムネイルはほかの問い合わせ（打つたびの検索）を待たせないよう、別の枠で 1 件ずつ答える。
-                    let busy = if request.url().split('?').next() == Some("/unity/thumb") {
+                    let busy = if matches!(
+                        request.url().split('?').next(),
+                        Some("/unity/thumb" | "/unity/project-thumb")
+                    ) {
                         &UNITY_THUMB_BUSY
                     } else {
                         &UNITY_BUSY
@@ -583,6 +586,7 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
                         ui_rail_collapsed: settings.ui_rail_collapsed,
                         ui_genre_width: settings.ui_genre_width,
                         ui_genre_collapsed: settings.ui_genre_collapsed,
+                        ui_projects_view: settings.ui_projects_view,
                         preview_pane: settings.preview_pane,
                         preview_pane_width: settings.preview_pane_width,
                         avatar_hero: crate::model::DEFAULT_AVATAR_HERO.into(),
@@ -995,16 +999,16 @@ fn respond_unity(
     if let Ok(mut guard) = state.import_guard.lock() {
         guard.record_success(UNITY_GUARD_KEY);
     }
-    if content_length.is_some_and(|length| length > unity_bridge::BODY_LIMIT) {
+    let limit = route.body_limit();
+    if content_length.is_some_and(|length| length > limit) {
         discard_body(request);
         return mcp_error(413, "指定が大きすぎます");
     }
-    let text =
-        match read_limited(request.as_reader(), unity_bridge::BODY_LIMIT).map(String::from_utf8) {
-            Ok(Ok(text)) => text,
-            Ok(Err(_)) => return mcp_error(400, "指定を読めません"),
-            Err(()) => return mcp_error(413, "指定が大きすぎます"),
-        };
+    let text = match read_limited(request.as_reader(), limit).map(String::from_utf8) {
+        Ok(Ok(text)) => text,
+        Ok(Err(_)) => return mcp_error(400, "指定を読めません"),
+        Err(()) => return mcp_error(413, "指定が大きすぎます"),
+    };
     // 記録は問い合わせの種類だけ。プロジェクト・商品名・パスは残さない。
     eprintln!("Unity の連携: {}", route.name());
     match unity_bridge::handle(app, route, &text) {

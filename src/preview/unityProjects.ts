@@ -15,6 +15,7 @@ interface PreviewProject {
   editorAvailable: boolean;
   avatarIds: string[];
   modified: number | null;
+  bridgeInstalled?: boolean;
 }
 
 const NOW = Math.floor(Date.now() / 1000);
@@ -130,6 +131,10 @@ function contents(projectId: string, context: PreviewProjectContext): ProjectCon
 
 function view(project: PreviewProject, context: PreviewProjectContext): UnityProject {
   const { avatarIds, ...rest } = project;
+  const rows = scannedAt[project.id] !== undefined ? (SAMPLE_CONTENTS[project.id] ?? []) : null;
+  const installedCount = rows
+    ? rows.filter(([, verdict]) => verdict === "installed" || verdict === "partial").length
+    : null;
   return {
     ...rest,
     packages: [...rest.packages],
@@ -137,6 +142,11 @@ function view(project: PreviewProject, context: PreviewProjectContext): UnityPro
       .map((id) => ({ id, name: context.avatarName(id) }))
       .filter((avatar): avatar is { id: string; name: string } => avatar.name !== undefined)
       .sort((a, b) => a.name.localeCompare(b.name, "ja")),
+    thumbnailPath: null,
+    thumbnailVersion: null,
+    thumbnailSource: null,
+    installedCount,
+    bridgeInstalled: project.bridgeInstalled ?? project.id === "a1b2c3d4e5f60001",
   };
 }
 
@@ -204,6 +214,26 @@ export function previewUnityProjectDispatch(
         project.avatarIds = project.avatarIds.filter((id) => id !== avatarId);
       }
       return { value: list(context) };
+    }
+    case "set_unity_project_thumbnail":
+    case "clear_unity_project_thumbnail":
+      find(args.projectId);
+      return { value: list(context) };
+    case "install_unity_bridge_to_project": {
+      const project = find(args.projectId);
+      if (project.state !== "ok") throw new Error("このプロジェクトのフォルダが見つからないため、追加できません");
+      project.bridgeInstalled = true;
+      return { value: list(context) };
+    }
+    case "install_unity_bridge_to_all_projects": {
+      let addedCount = 0;
+      for (const project of projects) {
+        if (!project.hidden && project.state === "ok" && !(project.bridgeInstalled ?? project.id === "a1b2c3d4e5f60001")) {
+          project.bridgeInstalled = true;
+          addedCount += 1;
+        }
+      }
+      return { value: { list: list(context), added: addedCount, failed: [] } };
     }
     case "unity_project_contents":
       find(args.projectId);

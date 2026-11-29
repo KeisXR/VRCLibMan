@@ -128,6 +128,10 @@ CREATE INDEX unity_project_avatars_by_avatar ON unity_project_avatars(avatar_id)
 | `remove_unity_project` | `projectId` | 手で足したもの・覚えているものを行ごと消す。ALCOM の一覧にあるものは拒否し、隠すよう案内する |
 | `set_unity_project_hidden` | `projectId`, `hidden` | 一覧 |
 | `link_unity_project_avatar` | `projectId`, `avatarId`, `linked` | 一覧 |
+| `set_unity_project_thumbnail` | `projectId`, `sourcePath` | 専用サムネイルを保存して一覧を返す（PNG/JPEG/WebP、幅 1200px 上限、`project_thumbs`） |
+| `clear_unity_project_thumbnail` | `projectId` | 専用サムネイルを外して一覧を返す |
+| `install_unity_bridge_to_project` | `projectId` | Unity の中から使うを有効化・展開し、選んだプロジェクトの `Packages/manifest.json` に `app.vrclibman.unity` の `file:` 参照を書き足して一覧を返す |
+| `install_unity_bridge_to_all_projects` | なし | 隠していない未導入のプロジェクトすべてへ一括で追加し、最新の一覧と追加件数・失敗一覧を返す |
 | `open_unity_project` | `projectId` | `{ alreadyOpen }`（失敗は日本語のエラー） |
 
 変更と起動はメイン画面からだけ受ける。
@@ -135,7 +139,13 @@ CREATE INDEX unity_project_avatars_by_avatar ON unity_project_avatars(avatar_id)
 ### 画面
 
 - **左サイドバー**: 「ワールド」の下に「プロジェクト」（`#/projects`）。アイコンは `navIcons.tsx` の `projects`（フォルダの中に立方体）。件数は出さない。
-- **`src/pages/ProjectsPage.tsx`**: 1 行 1 プロジェクト。名前、種類・「開いています」・「手で追加」「ALCOM の一覧に無し」・「隠しています」の印、Unity の版と最後の更新、状態の注記（`unityProjects.ts` の `projectStateNote`）、結び付けたアバター（押すとアバター詳細、× で外す）とアバターを足す選択欄。操作は「開く」「フォルダを表示」と、ALCOM のものは「一覧から隠す」、それ以外は「一覧から消す」。上に「読み直す」「フォルダを選んで追加」、名前・パス・アバターでの絞り込み、隠したものがあるときだけ「隠したものも表示（n）」。下に読んでいる設定ファイルの場所。
+- **`src/pages/ProjectsPage.tsx`**:
+  - 表示形式は **リスト表示が既定** で、ツールバーから **カード表示** と切り替えられる（`settings.ui_projects_view` に保存）。
+  - 種類タブ（`すべて` / `アバター` / `ワールド`）、まとめ方切替（`更新順` では起動中のプロジェクトを先頭セクションへ分離、`アバター別` では結び付けたアバターごとにまとめる）、検索欄、隠したものがあるときだけ「隠したものも表示（n）」。
+  - サムネイルは **4:3**（VRChat アップロード画像の 1200×900 基準）。表示順は「専用サムネイル（手動設定 / Unity 拡張から取得）＞結び付けたアバターの画像＞種類アイコンのプレースホルダ」。
+  - 各行／カードに常時出す操作は「開く」（控えめな副ボタン）と `⋯` メニューだけ。「中身を見る」「アバターを結び付ける…」「サムネイルを設定…」「サムネイルを外す」「フォルダを表示」「一覧から隠す / 戻す / 消す」は `⋯` メニューにまとめ、カード／行本体のクリックでも詳細画面へ開ける。調べ済みのプロジェクトには「導入済み n 件」を添える（未調査・古い結果のときは出さない）。
+  - **Unity 拡張からのサムネイル取得**: 設定「Unity の中から使う」の中に「アップロード時にサムネイルを自動取得」（`unity_bridge_auto_thumb`、既定オフ）を置く。オンのとき、VRChat SDK のアップロード成功時に `/unity/project-thumb` へ 4:3 の PNG を送る（手動で設定したサムネイルは上書きしない）。Unity の窓の「サムネを撮影」ボタンでは、今のシーンをメモリ上で 1200×900 の PNG に撮って手動設定として送れる（プロジェクトのフォルダには書き込まない）。
+  - **Unity 拡張の導入案内**: `vpm-manifest.json`・`Packages/app.vrclibman.unity/package.json`・`Packages/manifest.json` のいずれにも `app.vrclibman.unity` が無いプロジェクトの詳細画面に「このプロジェクトに追加」を出す。一覧ではどのプロジェクトにも入っていないときだけ上部に 1 枚出し（プロジェクト選択＋追加、閉じられる）、各プロジェクトの `⋯` メニューにも未導入時だけ「Unity エディタ拡張を追加」を置く。押すと設定画面を経由せず、自動で連携を有効化・展開して対象プロジェクトの `Packages/manifest.json` へローカルパッケージ参照を直接書き足す。
   - ALCOM の設定ファイルが無いとき: 「ALCOM か VCC のプロジェクトが見つかりません」と、読んだ場所。
   - 版の合う Unity が無い行も「開く」は押せるままにし、押したときに上のエラーを出す（理由を伝えるため）。行の注記にも「Unity <版> が見つかりません」と出す。
 - **アバター詳細**: ヒーローの下（ヒーローを出さない設定では見出しの下）に「Unity プロジェクト」の行（`components/UnityProjects.tsx` の `AvatarUnityProjects`）。結び付けたプロジェクトごとに名前と「開く」と ×、続けて結び付けるプロジェクトの選択欄。選択欄の候補に、ワールドのプロジェクト（`kind: "world"`）と隠したものは出さない（`linkableProjects`）。結び付けたものも結び付けられるものも無いときは行を出さない。

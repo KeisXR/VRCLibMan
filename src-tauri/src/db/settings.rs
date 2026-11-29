@@ -42,6 +42,10 @@ pub(crate) fn settings(connection: &Connection) -> Result<Settings, String> {
                 .unwrap_or(200),
         ),
         ui_genre_collapsed: setting(connection, "ui_genre_collapsed")?.as_deref() == Some("1"),
+        ui_projects_view: crate::model::normalize_projects_view(
+            &setting(connection, "ui_projects_view")?
+                .unwrap_or_else(|| crate::model::DEFAULT_PROJECTS_VIEW.into()),
+        ),
         preview_pane: setting(connection, "preview_pane")?.as_deref() == Some("1"),
         preview_pane_width: crate::model::clamp_preview_pane_width(
             setting(connection, "preview_pane_width")?
@@ -234,6 +238,11 @@ pub(super) fn save_settings_values(
         connection,
         "ui_genre_collapsed",
         if input.ui_genre_collapsed { "1" } else { "0" },
+    )?;
+    set_setting(
+        connection,
+        "ui_projects_view",
+        &crate::model::normalize_projects_view(&input.ui_projects_view),
     )?;
     set_setting(
         connection,

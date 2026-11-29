@@ -336,6 +336,8 @@ pub struct Settings {
     pub ui_genre_width: u32,
     /// Genre column shows icons only.
     pub ui_genre_collapsed: bool,
+    /// Projects list view: list | card.
+    pub ui_projects_view: String,
     pub preview_pane: bool,
     pub preview_pane_width: u32,
     /// Avatar detail hero: large | small | off.
@@ -383,6 +385,8 @@ pub struct SettingsInput {
     pub ui_genre_width: u32,
     #[serde(default)]
     pub ui_genre_collapsed: bool,
+    #[serde(default = "default_projects_view")]
+    pub ui_projects_view: String,
     #[serde(default = "default_preview_pane")]
     pub preview_pane: bool,
     #[serde(default = "default_preview_pane_width")]
@@ -420,6 +424,7 @@ pub struct SettingsPatch {
     pub ui_rail_collapsed: Option<bool>,
     pub ui_genre_width: Option<u32>,
     pub ui_genre_collapsed: Option<bool>,
+    pub ui_projects_view: Option<String>,
     #[serde(default)]
     pub preview_pane: Option<bool>,
     pub preview_pane_width: Option<u32>,
@@ -468,6 +473,11 @@ impl SettingsPatch {
             ui_genre_collapsed: self
                 .ui_genre_collapsed
                 .unwrap_or(current.ui_genre_collapsed),
+            ui_projects_view: normalize_projects_view(
+                self.ui_projects_view
+                    .as_deref()
+                    .unwrap_or(&current.ui_projects_view),
+            ),
             preview_pane: self.preview_pane.unwrap_or(current.preview_pane),
             preview_pane_width: clamp_preview_pane_width(
                 self.preview_pane_width
@@ -518,6 +528,20 @@ pub(crate) fn clamp_ui_rail_width(value: u32) -> u32 {
 
 pub(crate) fn clamp_ui_genre_width(value: u32) -> u32 {
     value.clamp(160, 320)
+}
+
+pub const DEFAULT_PROJECTS_VIEW: &str = "list";
+
+/// `list` | `card`. Unknown values become `list`.
+pub(crate) fn normalize_projects_view(value: &str) -> String {
+    match value.trim().to_lowercase().as_str() {
+        "card" => "card".into(),
+        _ => DEFAULT_PROJECTS_VIEW.into(),
+    }
+}
+
+fn default_projects_view() -> String {
+    DEFAULT_PROJECTS_VIEW.into()
 }
 
 pub const DEFAULT_AVATAR_HERO: &str = "small";

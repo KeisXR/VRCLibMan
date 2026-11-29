@@ -51,6 +51,18 @@ namespace VRCLibMan.Editor
             }
         }
 
+        /// 認証コードのファイルが存在するか（設定で「Unity の中から使う」がオンかどうかの軽い確認）。
+        public static bool HasToken()
+        {
+            var path = Path.Combine(DataRoot(), Identifier(), TokenFile);
+            try
+            {
+                return File.Exists(path);
+            }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
         static string ReadToken()
         {
             var path = Path.Combine(DataRoot(), Identifier(), TokenFile);
@@ -139,6 +151,23 @@ namespace VRCLibMan.Editor
     internal class ProjectRequest
     {
         public string project;
+    }
+
+    [Serializable]
+    internal class ProjectThumbRequest
+    {
+        public string project;
+        public string mode;
+        public bool checkOnly;
+        public string imageBase64;
+    }
+
+    [Serializable]
+    internal class ProjectThumbReply
+    {
+        public bool accept;
+        public bool saved;
+        public string reason;
     }
 
     [Serializable]

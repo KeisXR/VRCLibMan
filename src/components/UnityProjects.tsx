@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api } from "../api";
+import { api, onUnityIndexChanged, onUnityProjectsChanged } from "../api";
 import { useShell } from "../App";
+import { confirmAction } from "../confirm";
 import type { UnityProject, UnityProjectList } from "../types";
 import { errorText } from "../ui";
 import { canOpenProject, linkableProjects, markProjectId, projectDetailHref, projectStateNote } from "../unityProjects";
@@ -29,6 +30,14 @@ export function useUnityProjects() {
     );
   }, []);
   useEffect(reload, [reload]);
+  useEffect(() => {
+    const stopProjects = onUnityProjectsChanged(reload);
+    const stopIndex = onUnityIndexChanged(reload);
+    return () => {
+      stopProjects();
+      stopIndex();
+    };
+  }, [reload]);
   const apply = useCallback((value: UnityProjectList) => {
     generation.current += 1;
     setList(value);
@@ -167,6 +176,134 @@ export function AvatarUnityProjects({
           </select>
         </label>
       )}
+    </div>
+  );
+}
+
+/**
+ * VRCLibMan の Unity エディタ拡張がプロジェクトに入っていないときの直接導入案内。
+ * 選んだ 1 件へ追加するほか、一覧では未導入プロジェクトすべてへの一括追加も選べる。
+ */
+export function UnityBridgePrompt({
+  scope,
+  projects,
+  installedCount = 0,
+  onInstalled,
+  onDismiss,
+}: {
+  scope: "list" | "project";
+  /** 未導入かつフォルダが存在するプロジェクトの一覧。 */
+  projects: UnityProject[];
+  /** 一覧全体ですでに導入済みのプロジェクト数（文言の出し分けに使う）。 */
+  installedCount?: number;
+  onInstalled: (next: UnityProjectList) => void;
+  onDismiss?: () => void;
+}) {
+  const { notify, fail } = useShell();
+  const [selectedId, setSelectedId] = useState(projects[0]?.id ?? "");
+  const [busy, setBusy] = useState<"one" | "all" | null>(null);
+
+  useEffect(() => {
+    if (!projects.some((project) => project.id === selectedId)) {
+      setSelectedId(projects[0]?.id ?? "");
+    }
+  }, [projects, selectedId]);
+
+  const target = projects.find((project) => project.id === selectedId) ?? projects[0];
+  if (!target) return null;
+
+  const installOne = async () => {
+    setBusy("one");
+    try {
+      const next = await api.installUnityBridgeToProject(target.id);
+      onInstalled(next);
+      notify(`${target.name} に Unity エディタ拡張を追加しました。Unity を開くと「Tools > VRCLibMan」が使えます`);
+    } catch (err) {
+      fail(errorText(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const installAll = async () => {
+    if (
+      !(await confirmAction(
+        `未導入の ${projects.length} 件のプロジェクトの Packages/manifest.json に VRCLibMan の Unity エディタ拡張を追加します。続けますか？`,
+      ))
+    ) {
+      return;
+    }
+    setBusy("all");
+    try {
+      const result = await api.installUnityBridgeToAllProjects();
+      onInstalled(result.list);
+      if (result.failed.length > 0) {
+        const names = result.failed.map((item) => item.name).join("・");
+        fail(
+          result.added > 0
+            ? `${result.added} 件に追加しましたが、${result.failed.length} 件（${names}）には追加できませんでした`
+            : `${result.failed.length} 件（${names}）に追加できませんでした: ${result.failed[0].error}`,
+        );
+      } else if (result.added > 0) {
+        notify(`${result.added} 件のプロジェクトに Unity エディタ拡張を追加しました`);
+      }
+    } catch (err) {
+      fail(errorText(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const text =
+    scope === "project"
+      ? "このプロジェクトには VRCLibMan の Unity エディタ拡張が入っていません。追加すると、Unity の中からアセットの確認・取り込みや、サムネイルの撮影・自動取得ができます。"
+      : installedCount > 0
+        ? `まだ Unity エディタ拡張が入っていないプロジェクトが ${projects.length} 件あります。1 件ずつ選んで追加するか、まとめてすべてに追加できます。`
+        : "VRCLibMan の Unity エディタ拡張を追加すると、Unity の中からアセットの取り込みや、シーンのサムネイル撮影・アップロード時の自動取得ができます。";
+
+  return (
+    <div className="project-bridge-banner" role="region" aria-label="Unity エディタ拡張の導入案内">
+      <p className="note-strong">{text}</p>
+      <div className="project-bridge-banner-actions">
+        {scope === "list" && projects.length > 1 ? (
+          <>
+            <div className="project-bridge-pick-group">
+              <select
+                className="project-bridge-select"
+                aria-label="Unity エディタ拡張を追加するプロジェクト"
+                value={target.id}
+                disabled={busy !== null}
+                onChange={(event) => setSelectedId(event.target.value)}
+              >
+                {projects.map((project) => (
+                  <option key={project.id} value={project.id}>
+                    {project.name}
+                  </option>
+                ))}
+              </select>
+              <button className="button secondary" type="button" disabled={busy !== null} onClick={() => void installOne()}>
+                {busy === "one" ? "追加しています…" : "選んで追加"}
+              </button>
+            </div>
+            <button className="button primary" type="button" disabled={busy !== null} onClick={() => void installAll()}>
+              {busy === "all" ? "追加しています…" : `すべてに追加（${projects.length} 件）`}
+            </button>
+          </>
+        ) : (
+          <button className="button primary" type="button" disabled={busy !== null} onClick={() => void installOne()}>
+            {busy === "one"
+              ? "追加しています…"
+              : scope === "list"
+                ? `「${target.name}」に追加`
+                : "このプロジェクトに追加"}
+          </button>
+        )}
+        {onDismiss && (
+          <button className="button" type="button" disabled={busy !== null} onClick={onDismiss}>
+            閉じる
+          </button>
+        )}
+      </div>
     </div>
   );
 }

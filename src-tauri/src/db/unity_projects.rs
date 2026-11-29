@@ -8,7 +8,9 @@ CREATE TABLE IF NOT EXISTS unity_projects (
     id TEXT PRIMARY KEY,
     path TEXT NOT NULL,
     manual INTEGER NOT NULL DEFAULT 0,
-    hidden INTEGER NOT NULL DEFAULT 0
+    hidden INTEGER NOT NULL DEFAULT 0,
+    thumbnail_path TEXT,
+    thumbnail_source TEXT
 );
 CREATE TABLE IF NOT EXISTS unity_project_avatars (
     project_id TEXT NOT NULL REFERENCES unity_projects(id) ON DELETE CASCADE,
@@ -20,7 +22,10 @@ CREATE INDEX IF NOT EXISTS unity_project_avatars_by_avatar ON unity_project_avat
 
 pub(crate) fn stored_unity_projects(connection: &Connection) -> Result<Vec<StoredProject>, String> {
     let mut statement = connection
-        .prepare("SELECT id, path, manual, hidden FROM unity_projects ORDER BY rowid")
+        .prepare(
+            "SELECT id, path, manual, hidden, thumbnail_path, thumbnail_source
+             FROM unity_projects ORDER BY rowid",
+        )
         .sql()?;
     statement
         .query_map([], |row| {
@@ -29,6 +34,8 @@ pub(crate) fn stored_unity_projects(connection: &Connection) -> Result<Vec<Store
                 path: row.get(1)?,
                 manual: row.get::<_, i64>(2)? != 0,
                 hidden: row.get::<_, i64>(3)? != 0,
+                thumbnail_path: row.get(4)?,
+                thumbnail_source: row.get(5)?,
             })
         })
         .sql()?
@@ -79,16 +86,82 @@ fn ensure_row(connection: &Connection, id: &str, path: &str) -> Result<(), Strin
     Ok(())
 }
 
-/// 手で足したのでも隠したのでもなく、結び付けも無い行は残さない。
+/// 手で足したのでも隠したのでもなく、サムネイルも結び付けも無い行は残さない。
 fn prune_row(connection: &Connection, id: &str) -> Result<(), String> {
     connection
         .execute(
             "DELETE FROM unity_projects WHERE id = ?1 AND manual = 0 AND hidden = 0
+             AND thumbnail_path IS NULL
              AND NOT EXISTS (SELECT 1 FROM unity_project_avatars WHERE project_id = ?1)",
             params![id],
         )
         .sql()?;
     Ok(())
+}
+
+pub(crate) fn unity_project_thumbnail_source(
+    connection: &Connection,
+    id: &str,
+) -> Result<Option<String>, String> {
+    Ok(connection
+        .query_row(
+            "SELECT thumbnail_source FROM unity_projects WHERE id = ?1 AND thumbnail_path IS NOT NULL",
+            params![id],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()
+        .sql()?
+        .flatten())
+}
+
+pub(crate) fn unity_project_thumb_paths(connection: &Connection) -> Result<Vec<String>, String> {
+    let mut statement = connection
+        .prepare("SELECT thumbnail_path FROM unity_projects WHERE thumbnail_path IS NOT NULL")
+        .sql()?;
+    statement
+        .query_map([], |row| row.get(0))
+        .sql()?
+        .collect::<Result<Vec<_>, _>>()
+        .sql()
+}
+
+pub(crate) fn set_unity_project_thumbnail_in_tx(
+    connection: &Connection,
+    id: &str,
+    path: &str,
+    thumbnail_path: Option<&str>,
+    thumbnail_source: Option<&str>,
+) -> Result<(), String> {
+    if thumbnail_path.is_some() {
+        ensure_row(connection, id, path)?;
+        connection
+            .execute(
+                "UPDATE unity_projects SET thumbnail_path = ?2, thumbnail_source = ?3 WHERE id = ?1",
+                params![id, thumbnail_path, thumbnail_source],
+            )
+            .sql()?;
+    } else {
+        connection
+            .execute(
+                "UPDATE unity_projects SET thumbnail_path = NULL, thumbnail_source = NULL WHERE id = ?1",
+                params![id],
+            )
+            .sql()?;
+        prune_row(connection, id)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn set_unity_project_thumbnail(
+    connection: &mut Connection,
+    id: &str,
+    path: &str,
+    thumbnail_path: Option<&str>,
+    thumbnail_source: Option<&str>,
+) -> Result<(), String> {
+    let tx = connection.transaction().sql()?;
+    set_unity_project_thumbnail_in_tx(&tx, id, path, thumbnail_path, thumbnail_source)?;
+    tx.commit().sql()
 }
 
 /// 手で足したプロジェクトの行。隠していたものは見せる。1 つの文で書く。

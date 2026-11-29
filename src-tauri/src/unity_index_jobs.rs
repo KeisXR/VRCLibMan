@@ -802,6 +802,11 @@ mod tests {
                         Vec::new()
                     },
                     modified: Some(100),
+                    thumbnail_path: None,
+                    thumbnail_version: None,
+                    thumbnail_source: None,
+                    installed_count: None,
+                    bridge_installed: false,
                 }
             };
         let projects = vec![
