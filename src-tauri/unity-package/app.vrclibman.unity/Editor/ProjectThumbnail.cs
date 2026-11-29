@@ -19,18 +19,79 @@ namespace VRCLibMan.Editor
         public const int Height = 900;
 
         static readonly HashSet<int> HookedBuilders = new HashSet<int>();
+        static readonly object UploadLock = new object();
+        static object queuedBuilder;
+        static bool uploadQueued;
+        static Task<string> pendingCheck;
+        static Task pendingSend;
+        static object activeBuilder;
+        static string activeProject;
         static bool panelEventHooked;
         static double nextHookScan;
-        static bool autoSending;
 
         static ProjectThumbnail()
         {
             EditorApplication.delayCall += TryHookVrcSdk;
-            EditorApplication.update += PollHook;
+            EditorApplication.update += OnEditorUpdate;
         }
 
-        static void PollHook()
+        /// すべての Unity API 呼び出しと状態遷移をメインスレッドにまとめる。
+        static void OnEditorUpdate()
         {
+            if (pendingCheck != null && pendingCheck.IsCompleted)
+            {
+                var task = pendingCheck;
+                var builder = activeBuilder;
+                var project = activeProject;
+                pendingCheck = null;
+                var accept = false;
+                if (!task.IsFaulted && !task.IsCanceled && !string.IsNullOrEmpty(task.Result))
+                {
+                    try
+                    {
+                        var reply = JsonUtility.FromJson<ProjectThumbReply>(task.Result);
+                        accept = reply != null && reply.accept;
+                    }
+                    catch
+                    {
+                        accept = false;
+                    }
+                }
+                if (accept)
+                {
+                    StartAutoSendOnMainThread(builder, project);
+                }
+                else
+                {
+                    activeBuilder = null;
+                    activeProject = null;
+                }
+            }
+
+            if (pendingSend != null && pendingSend.IsCompleted)
+            {
+                pendingSend = null;
+                activeBuilder = null;
+                activeProject = null;
+            }
+
+            if (pendingCheck == null && pendingSend == null)
+            {
+                object builder = null;
+                var hasUpload = false;
+                lock (UploadLock)
+                {
+                    if (uploadQueued)
+                    {
+                        builder = queuedBuilder;
+                        queuedBuilder = null;
+                        uploadQueued = false;
+                        hasUpload = true;
+                    }
+                }
+                if (hasUpload) StartAutoCheckOnMainThread(builder);
+            }
+
             var now = EditorApplication.timeSinceStartup;
             if (now < nextHookScan) return;
             nextHookScan = now + 5.0;
@@ -224,15 +285,22 @@ namespace VRCLibMan.Editor
 
         static void OnUploadSuccessGeneric<T>(object sender, T _)
         {
-            TriggerAutoSend(sender);
+            // どのスレッドから通知されても安全なようにキューへ積むだけにし、
+            // 以降の処理は EditorApplication.update（メインスレッド）で進める。
+            lock (UploadLock)
+            {
+                queuedBuilder = sender;
+                uploadQueued = true;
+            }
         }
 
-        static void TriggerAutoSend(object builder)
+        static void StartAutoCheckOnMainThread(object builder)
         {
-            if (autoSending || !Bridge.HasToken()) return;
+            if (!Bridge.HasToken()) return;
             var project = ProjectFolder();
             if (string.IsNullOrEmpty(project)) return;
-            autoSending = true;
+            activeBuilder = builder;
+            activeProject = project;
 
             // まずアプリ側の設定（自動取得がオンか、手動サムネが無いか）だけ軽く確かめる。
             var checkJson = JsonUtility.ToJson(new ProjectThumbRequest
@@ -242,31 +310,20 @@ namespace VRCLibMan.Editor
                 checkOnly = true,
                 imageBase64 = "",
             });
-            Task.Run(() =>
+            pendingCheck = Task.Run(() =>
             {
                 try
                 {
-                    var body = Bridge.Post("project-thumb", checkJson);
-                    var reply = JsonUtility.FromJson<ProjectThumbReply>(body);
-                    return reply != null && reply.accept;
+                    return Bridge.Post("project-thumb", checkJson);
                 }
                 catch
                 {
-                    return false;
+                    return "";
                 }
-            }).ContinueWith(task =>
-            {
-                var accept = !task.IsFaulted && task.Result;
-                if (!accept)
-                {
-                    autoSending = false;
-                    return;
-                }
-                EditorApplication.delayCall += () => SendAutoImageOnMainThread(builder, project);
             });
         }
 
-        static void SendAutoImageOnMainThread(object builder, string project)
+        static void StartAutoSendOnMainThread(object builder, string project)
         {
             byte[] png = null;
             try
@@ -283,7 +340,8 @@ namespace VRCLibMan.Editor
             }
             if (png == null || png.Length == 0)
             {
-                autoSending = false;
+                activeBuilder = null;
+                activeProject = null;
                 return;
             }
             var json = JsonUtility.ToJson(new ProjectThumbRequest
@@ -293,7 +351,7 @@ namespace VRCLibMan.Editor
                 checkOnly = false,
                 imageBase64 = Convert.ToBase64String(png),
             });
-            Task.Run(() =>
+            pendingSend = Task.Run(() =>
             {
                 try
                 {
@@ -302,10 +360,6 @@ namespace VRCLibMan.Editor
                 catch
                 {
                     // 自動送信の失敗はアップロードの邪魔をしないよう静かに終える。
-                }
-                finally
-                {
-                    autoSending = false;
                 }
             });
         }
