@@ -2013,7 +2013,7 @@ details.generic summary { cursor: pointer; color: var(--text-secondary); }
 
 /* Settings */
 .settings-page, .import-page { max-width: 980px; }
-.settings-sections { display: flex; flex-direction: column; gap: 20px; }
+.settings-sections { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
 .settings-section {
   overflow: hidden;
   border: 1px solid transparent;
@@ -2504,9 +2504,13 @@ details.generic summary { cursor: pointer; color: var(--text-secondary); }
 /* 既定の Unity のパス。選択欄の下に右寄せで置き、長いパスは折り返す */
 .setting-control > p.unity-path { margin: var(--space-2) 0 0; text-align: right; overflow-wrap: anywhere; font-size: 12px; }
 .agent-config { margin: var(--space-2) 0 0; padding: var(--space-2); max-width: 100%; overflow-x: auto; white-space: pre; text-align: left; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; background: var(--surface-secondary); border-radius: var(--radius-sm); }
-.agent-client { padding: var(--space-2) 0 var(--space-3); border-bottom: 1px solid var(--line); }
-.agent-client .inline-control { flex-wrap: wrap; }
-.agent-state { display: flex; align-items: center; gap: var(--space-2); margin: 0 0 var(--space-2); font-weight: 600; }
+.agent-client { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; padding: var(--space-4) var(--space-5); border-bottom: 1px solid var(--line); }
+.agent-client .inline-control { justify-content: flex-start; flex-wrap: wrap; }
+.agent-client .settings-details { min-width: 0; padding: 0; }
+.agent-client .settings-details .inline-control { margin-top: var(--space-2); }
+.agent-client .unity-path { overflow-wrap: anywhere; font-size: 12px; }
+.agent-state { display: flex; align-items: center; gap: var(--space-2); margin: 0; font-weight: 600; }
+.agent-state .meta { font-weight: 400; }
 .agent-dot { width: 10px; height: 10px; flex: none; border-radius: var(--radius-pill); background: var(--faint); }
 .agent-state.ok .agent-dot { background: var(--good); }
 .agent-state.warn .agent-dot { background: var(--warn); }
@@ -2619,7 +2623,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
 
 .settings-page { container-type: inline-size; }
 @container (max-width: 800px) {
-  .settings-layout { grid-template-columns: 1fr; gap: var(--space-3); }
+  .settings-layout { grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
   /* 折り返さずに横へスクロールする1行の帯。スクロールしても上に残す。 */
   .settings-nav {
     flex-direction: row;

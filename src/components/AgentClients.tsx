@@ -77,6 +77,8 @@ export function AgentClients({ onNotify, onFail }: { onNotify: (message: string,
 
   const agent = agents?.find((item) => item.id === selected);
   const pending = agents ? agentsToConfigure(agents) : [];
+  const configPrimary = agent?.config === "none" || agent?.config === "otherPath";
+  const skillPrimary = !configPrimary && (agent?.skill === "none" || agent?.skill === "outdated");
 
   function configureAll() {
     void run(async () => {
@@ -98,9 +100,11 @@ export function AgentClients({ onNotify, onFail }: { onNotify: (message: string,
   return (
     <>
       <SettingRow id="settings-ai-agent-clients" label="AI エージェントへの登録" help="選んだエージェントの設定ファイルに VRCLibMan を足します。ほかの設定はそのまま残し、書き換える前の内容は「.vrclibman-backup」として隣に残します。">
-        <button className="button" type="button" disabled={busy || !pending.length} onClick={configureAll}>
-          {pending.length ? `見つかった ${pending.length} 件に設定` : "見つかったエージェントは設定済み"}
-        </button>
+        <div className="inline-control">
+          <button className={pending.length ? "button primary" : "button secondary"} type="button" disabled={busy || !pending.length} onClick={configureAll}>
+            {pending.length ? `見つかった ${pending.length} 件に設定` : "見つかったエージェントは設定済み"}
+          </button>
+        </div>
       </SettingRow>
       <SettingRow id="settings-ai-agent-client" label="エージェント" help="入っていないもの・この PC で確かめていないものには印を付けています。">
         <select aria-label="エージェント" value={selected} disabled={!agents} onChange={(e) => setSelected(e.target.value)}>
@@ -109,19 +113,20 @@ export function AgentClients({ onNotify, onFail }: { onNotify: (message: string,
       </SettingRow>
       {agent && <div className="agent-client" aria-live="polite">
         <p className={`agent-state ${agent.config === "current" ? "ok" : agent.config === "otherPath" || agent.config === "unreadable" ? "warn" : ""}`}>
-          <span className="agent-dot" aria-hidden="true" />{CONFIG_TEXT[agent.config]}{agent.skill !== "unsupported" && <span className="meta">・{SKILL_TEXT[agent.skill]}</span>}
+          <span className="agent-dot" aria-hidden="true" />
+          <span>{CONFIG_TEXT[agent.config]}{agent.skill !== "unsupported" && <span className="meta">・{SKILL_TEXT[agent.skill]}</span>}</span>
         </p>
         {agent.automatic && <div className="inline-control">
-          <button className="button" type="button" disabled={busy} onClick={() => void run(async () => changeMessage(await api.changeAgentConfig(agent.id, true), "に設定しました。エージェントを起動し直すと使えます", "は、すでに設定済みです"))}>{agent.config === "otherPath" ? "この VRCLibMan に直す" : "設定する"}</button>
+          <button className={configPrimary ? "button primary" : "button secondary"} type="button" disabled={busy} onClick={() => void run(async () => changeMessage(await api.changeAgentConfig(agent.id, true), "に設定しました。エージェントを起動し直すと使えます", "は、すでに設定済みです"))}>{agent.config === "otherPath" ? "この VRCLibMan に直す" : "設定する"}</button>
           {(agent.config === "current" || agent.config === "otherPath") && <button className="button secondary" type="button" disabled={busy} onClick={() => void run(async () => changeMessage(await api.changeAgentConfig(agent.id, false), "から外しました", "には設定されていません"))}>外す</button>}
-          {agent.skill !== "unsupported" && agent.skill !== "foreign" && <button className="button" type="button" disabled={busy} onClick={() => void run(async () => changeMessage(await api.changeAgentSkill(agent.id, true), "に SKILL を入れました", "に SKILL を入れました"))}>{agent.skill === "outdated" ? "SKILL を更新" : agent.skill === "current" ? "SKILL を入れ直す" : "SKILL を入れる"}</button>}
+          {agent.skill !== "unsupported" && agent.skill !== "foreign" && <button className={skillPrimary ? "button primary" : "button secondary"} type="button" disabled={busy} onClick={() => void run(async () => changeMessage(await api.changeAgentSkill(agent.id, true), "に SKILL を入れました", "に SKILL を入れました"))}>{agent.skill === "outdated" ? "SKILL を更新" : agent.skill === "current" ? "SKILL を入れ直す" : "SKILL を入れる"}</button>}
           {(agent.skill === "current" || agent.skill === "outdated") && <button className="button secondary" type="button" disabled={busy} onClick={() => void run(async () => changeMessage(await api.changeAgentSkill(agent.id, false), "の SKILL を外しました", "には SKILL が入っていません"))}>SKILL を外す</button>}
         </div>}
         <details className="settings-details">
           <summary>手動で設定する</summary>
           {agent.note && <p>{agent.note}</p>}
           {agent.configPath && <p className="meta unity-path">設定ファイル：{agent.configPath}</p>}
-          <div className="inline-control"><button className="button" type="button" onClick={() => void navigator.clipboard.writeText(agent.manual).then(() => onNotify("設定をコピーしました"), (err) => onFail(errorText(err)))}>コピー</button></div>
+          <div className="inline-control"><button className="button secondary" type="button" onClick={() => void navigator.clipboard.writeText(agent.manual).then(() => onNotify("設定をコピーしました"), (err) => onFail(errorText(err)))}>コピー</button></div>
           <pre className="meta agent-config" aria-label="手動で設定する内容">{agent.manual}</pre>
         </details>
       </div>}
