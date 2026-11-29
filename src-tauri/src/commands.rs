@@ -1157,6 +1157,7 @@ pub async fn add_unity_project(
             let mut connection = db(&state)?;
             db::add_manual_unity_project(&mut connection, &id, &path)?;
         }
+        crate::unity_index_jobs::wake_projects(app);
         unity_project_list_blocking(app)
     })
     .await
@@ -1202,6 +1203,9 @@ pub async fn set_unity_project_hidden(
             let mut connection = db(&state)?;
             db::set_unity_project_hidden(&mut connection, &project.id, &project.path, hidden)?;
         }
+        if !hidden {
+            crate::unity_index_jobs::wake_projects(app);
+        }
         unity_project_list_blocking(app)
     })
     .await
@@ -1229,6 +1233,9 @@ pub async fn link_unity_project_avatar(
                 &avatarId,
                 linked,
             )?;
+        }
+        if linked {
+            crate::unity_index_jobs::wake_projects(app);
         }
         unity_project_list_blocking(app)
     })
@@ -1357,14 +1364,17 @@ pub(crate) fn project_contents_view(
 }
 
 /// プロジェクトを調べる（docs/unity-projects.md の段階 2）。索引を新しくしてから `Assets` を歩く。読むだけ。
+/// `force` が偽（省略時は真）なら、直前に裏の照合が終わって最新になっていたときは再走査せず結果を返す。
 #[tauri::command]
 #[allow(non_snake_case)]
 pub async fn scan_unity_project(
     view: tauri::Webview,
     app: AppHandle,
     projectId: String,
+    force: Option<bool>,
 ) -> Result<ProjectContentsView, String> {
     require_main(&view)?;
+    let force = force.unwrap_or(true);
     unity_project_task(app, move |app| {
         let project = find_unity_project(app, &projectId)?;
         if project.state != "ok" {
@@ -1380,6 +1390,7 @@ pub async fn scan_unity_project(
             &project.id,
             std::path::Path::new(&project.path),
             &vpm,
+            force,
         )?;
         project_contents_view(app, contents)
     })

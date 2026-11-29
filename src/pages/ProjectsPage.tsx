@@ -3,13 +3,22 @@ import { api, chooseFolder, revealInFolder } from "../api";
 import { useShell } from "../App";
 import { useOpenUnityProject, useUnityProjects } from "../components/UnityProjects";
 import type { AvatarCard, UnityProject } from "../types";
-import { errorText } from "../ui";
-import { PROJECT_KIND_LABEL, canOpenProject, filterProjects, modifiedLabel, projectDetailHref, projectStateNote } from "../unityProjects";
+import { ProgressTrack, errorText } from "../ui";
+import {
+  PROJECT_KIND_LABEL,
+  backgroundSyncProgress,
+  canOpenProject,
+  filterProjects,
+  modifiedLabel,
+  projectDetailHref,
+  projectStateNote,
+} from "../unityProjects";
 
 /** Unity プロジェクトの一覧（docs/unity-projects.md の段階 1）。フォルダは読むだけ。 */
 export function ProjectsPage() {
-  const { fail } = useShell();
+  const { fail, progressBoard } = useShell();
   const { list, loading, error, reload, apply } = useUnityProjects();
+  const bgSync = backgroundSyncProgress(progressBoard);
   const { open, opening } = useOpenUnityProject();
   const [query, setQuery] = useState("");
   const [showHidden, setShowHidden] = useState(false);
@@ -61,6 +70,12 @@ export function ProjectsPage() {
       </div>
 
       {error && <p className="note note-strong">{error}</p>}
+      {bgSync && (
+        <div className="project-bg-sync" role="status">
+          <span className="meta">{bgSync.message}</span>
+          <ProgressTrack current={bgSync.current} total={bgSync.total} label={bgSync.message} state={bgSync.state} />
+        </div>
+      )}
       {list && !list.alcomFound && (
         <div className="empty">
           <p>ALCOM か VCC のプロジェクトが見つかりません。ALCOM を使っていないときは、「フォルダを選んで追加」でプロジェクトを足せます。</p>
