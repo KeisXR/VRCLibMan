@@ -86,6 +86,30 @@ pub fn start_receiver(app: AppHandle) -> Result<(), String> {
                     }
                     continue;
                 }
+                // AI エージェントの Unity へのインポートは zip の取り出しと Unity の応答を待つので、
+                // 別のスレッドで答える。同時に 1 件だけで、2 件目はすぐ断る。
+                if request.url().split('?').next() == Some("/mcp/import_to_unity") {
+                    if MCP_IMPORTING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                        discard_body(&mut request);
+                        let _ = request.respond(mcp_error(
+                            409,
+                            "別のパッケージを Unity に渡しています。終わってからもう一度お試しください",
+                        ));
+                        continue;
+                    }
+                    let app = app.clone();
+                    let spawned = std::thread::Builder::new()
+                        .name("vrclibman-agent-import".into())
+                        .spawn(move || {
+                            let response = respond(&app, &mut request);
+                            let _ = request.respond(response);
+                            MCP_IMPORTING.store(false, std::sync::atomic::Ordering::SeqCst);
+                        });
+                    if spawned.is_err() {
+                        MCP_IMPORTING.store(false, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    continue;
+                }
                 // Unity のエディタ拡張は、プロジェクトを調べる・パッケージを取り出すあいだ待つので、
                 // 別のスレッドで答える。同時に 1 件だけで、2 件目はすぐ断る。
                 if request.url().starts_with("/unity/") {
@@ -909,6 +933,9 @@ fn cors_json(
 /// AI エージェントのダウンロードを受けている間。同時に 1 件だけ。
 static MCP_DOWNLOADING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// AI エージェントから Unity へ渡している間。同時に 1 件だけ。
+static MCP_IMPORTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// 鍵 `mcp` で `ImportGuard` を共用する。拡張の Origin と重ならない。
 const MCP_GUARD_KEY: &str = "mcp";
 
@@ -1108,6 +1135,13 @@ fn respond_mcp(
             match result {
                 Ok(path) => plain_json(200, mcp_api::downloaded(&plan, &path).to_string()),
                 Err(error) => mcp_error(409, &error),
+            }
+        }
+        // 「Unityで開く」と同じ検査・取り出し・受け渡し。データベースのロックの外で行う。
+        Ok(mcp_api::Reply::ImportToUnity(plan)) => {
+            match crate::commands::agent_import_to_unity(app, plan) {
+                Ok(value) => plain_json(200, value.to_string()),
+                Err((status, message)) => mcp_error(status, &message),
             }
         }
         Err(error) => mcp_error(500, &error),

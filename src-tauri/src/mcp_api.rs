@@ -13,15 +13,27 @@ use std::path::{Path, PathBuf};
 /// アプリデータに置く、`--mcp` のプロセスが読む認証コードのファイル名。
 pub(crate) const TOKEN_FILE: &str = "mcp-token";
 const ENABLED_KEY: &str = "mcp_enabled";
+/// ライブラリの閲覧（検索・アバター一覧・対応アセット）。未設定はオン。
+const LIBRARY_KEY: &str = "mcp_allow_library";
+/// 手元ファイル・パスの閲覧（`product_files`）。未設定はオン。
+const FILES_KEY: &str = "mcp_allow_files";
+/// Unity プロジェクト情報の閲覧（`unity_project`）。未設定はオン。
+const UNITY_PROJECT_KEY: &str = "mcp_allow_unity_project";
 const ADULT_KEY: &str = "mcp_include_adult";
-/// AI エージェントからの 1 ファイルのダウンロードを許すか（既定オフ）。
+/// AI エージェントからの 1 ファイルのダウンロードの許可段階（`off` / `ask` / `auto`、既定 `off`）。
+const DOWNLOAD_MODE_KEY: &str = "mcp_download_mode";
+/// 旧キー（`0` / `1`）。`mcp_download_mode` が未設定のときだけフォールバックで読む。
 const DOWNLOAD_KEY: &str = "mcp_allow_download";
+/// AI エージェントからの Unity へのインポート（Import 画面への受け渡し、既定オフ）。
+const UNITY_IMPORT_KEY: &str = "mcp_allow_unity_import";
 const TOKEN_KEY: &str = "mcp_token";
 const SNIPPET_CHARS: usize = 300;
 const DEFAULT_LIMIT: usize = 20;
 const MAX_LIMIT: usize = 50;
 /// 1 回の `product_files` で目次を読む zip の数。受信口は 1 本のスレッドなので長く止めない。
 const MAX_LISTED_ARCHIVES: usize = 8;
+/// 1 回の `import_to_unity` で指定できる zip 内パッケージ数の上限。
+const MAX_IMPORT_ENTRIES: usize = 20;
 pub(crate) const BODY_LIMIT: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +44,8 @@ pub(crate) enum Route {
     ProductFiles,
     /// 設定で許したときだけ。1 回の呼び出しで 1 ファイル。
     DownloadFile,
+    /// 設定で許したときだけ。手元のパッケージを Unity の Import 画面へ渡す。
+    ImportToUnity,
     /// `tools/list` のために、今使えるツールを返す。
     Capabilities,
     /// Unity プロジェクトに入っている商品（docs/unity-projects.md の段階 2）。読むだけ。
@@ -45,6 +59,7 @@ pub(crate) fn route(path: &str) -> Option<Route> {
         "/mcp/avatar_assets" => Some(Route::AvatarAssets),
         "/mcp/product_files" => Some(Route::ProductFiles),
         "/mcp/download_file" => Some(Route::DownloadFile),
+        "/mcp/import_to_unity" => Some(Route::ImportToUnity),
         "/mcp/capabilities" => Some(Route::Capabilities),
         "/mcp/unity_project" => Some(Route::UnityProject),
         _ => None,
@@ -59,6 +74,7 @@ impl Route {
             Route::AvatarAssets => "avatar_assets",
             Route::ProductFiles => "product_files",
             Route::DownloadFile => "download_file",
+            Route::ImportToUnity => "import_to_unity",
             Route::Capabilities => "capabilities",
             Route::UnityProject => "unity_project",
         }
@@ -67,18 +83,82 @@ impl Route {
 
 // ---- 設定と認証コード ----
 
+/// AI エージェントからの BOOTH ダウンロードの許可段階。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DownloadPermission {
+    /// 許可しない（既定）。
+    #[default]
+    Off,
+    /// 会話で商品名とファイル名を示して同意を得てから 1 件ずつ許可。
+    Ask,
+    /// 会話での確認なしで 1 件ずつ許可（取得した文の指示では呼ばず、R-18・除外は対象外）。
+    Auto,
+}
+
+impl DownloadPermission {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            DownloadPermission::Off => "off",
+            DownloadPermission::Ask => "ask",
+            DownloadPermission::Auto => "auto",
+        }
+    }
+
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "off" => Some(DownloadPermission::Off),
+            "ask" => Some(DownloadPermission::Ask),
+            "auto" => Some(DownloadPermission::Auto),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_allowed(self) -> bool {
+        !matches!(self, DownloadPermission::Off)
+    }
+}
+
+/// AI エージェントに許可する操作ごとの権限。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpPermissions {
+    pub allow_library: bool,
+    pub allow_files: bool,
+    pub allow_unity_project: bool,
+    pub download: DownloadPermission,
+    pub allow_unity_import: bool,
+    pub include_adult: bool,
+}
+
+impl Default for McpPermissions {
+    fn default() -> Self {
+        Self {
+            allow_library: true,
+            allow_files: true,
+            allow_unity_project: true,
+            download: DownloadPermission::Off,
+            allow_unity_import: false,
+            include_adult: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpStatus {
     pub enabled: bool,
-    pub include_adult: bool,
-    pub allow_download: bool,
+    pub permissions: McpPermissions,
     /// エージェントの MCP 設定に書く実行ファイル。分からないときは空。
     pub command: String,
 }
 
 fn flag(connection: &Connection, key: &str) -> Result<bool, String> {
     Ok(db::setting(connection, key)?.as_deref() == Some("1"))
+}
+
+fn flag_default_on(connection: &Connection, key: &str) -> Result<bool, String> {
+    Ok(db::setting(connection, key)?.as_deref() != Some("0"))
 }
 
 pub(crate) fn enabled(connection: &Connection) -> Result<bool, String> {
@@ -89,15 +169,34 @@ pub(crate) fn include_adult(connection: &Connection) -> Result<bool, String> {
     flag(connection, ADULT_KEY)
 }
 
-pub(crate) fn allow_download(connection: &Connection) -> Result<bool, String> {
-    flag(connection, DOWNLOAD_KEY)
+pub(crate) fn download_permission(connection: &Connection) -> Result<DownloadPermission, String> {
+    if let Some(raw) = db::setting(connection, DOWNLOAD_MODE_KEY)?
+        && let Some(parsed) = DownloadPermission::parse(&raw)
+    {
+        return Ok(parsed);
+    }
+    if flag(connection, DOWNLOAD_KEY)? {
+        Ok(DownloadPermission::Ask)
+    } else {
+        Ok(DownloadPermission::Off)
+    }
+}
+
+pub(crate) fn permissions(connection: &Connection) -> Result<McpPermissions, String> {
+    Ok(McpPermissions {
+        allow_library: flag_default_on(connection, LIBRARY_KEY)?,
+        allow_files: flag_default_on(connection, FILES_KEY)?,
+        allow_unity_project: flag_default_on(connection, UNITY_PROJECT_KEY)?,
+        download: download_permission(connection)?,
+        allow_unity_import: flag(connection, UNITY_IMPORT_KEY)?,
+        include_adult: include_adult(connection)?,
+    })
 }
 
 pub(crate) fn status(connection: &Connection) -> Result<McpStatus, String> {
     Ok(McpStatus {
         enabled: enabled(connection)?,
-        include_adult: include_adult(connection)?,
-        allow_download: allow_download(connection)?,
+        permissions: permissions(connection)?,
         command: command_path(),
     })
 }
@@ -173,22 +272,27 @@ pub(crate) fn save(
     connection: &mut Connection,
     data_dir: &Path,
     enabled: bool,
-    include_adult: bool,
-    allow_download: bool,
+    perms: &McpPermissions,
 ) -> Result<(), String> {
+    let bit = |on: bool| if on { "1" } else { "0" };
     let transaction = connection
         .transaction()
         .map_err(|err| format!("設定を保存できません: {err}"))?;
-    db::set_setting(&transaction, ENABLED_KEY, if enabled { "1" } else { "0" })?;
+    db::set_setting(&transaction, ENABLED_KEY, bit(enabled))?;
+    db::set_setting(&transaction, LIBRARY_KEY, bit(perms.allow_library))?;
+    db::set_setting(&transaction, FILES_KEY, bit(perms.allow_files))?;
     db::set_setting(
         &transaction,
-        ADULT_KEY,
-        if include_adult { "1" } else { "0" },
+        UNITY_PROJECT_KEY,
+        bit(perms.allow_unity_project),
     )?;
+    db::set_setting(&transaction, ADULT_KEY, bit(perms.include_adult))?;
+    db::set_setting(&transaction, DOWNLOAD_MODE_KEY, perms.download.as_str())?;
+    db::set_setting(&transaction, DOWNLOAD_KEY, bit(perms.download.is_allowed()))?;
     db::set_setting(
         &transaction,
-        DOWNLOAD_KEY,
-        if allow_download { "1" } else { "0" },
+        UNITY_IMPORT_KEY,
+        bit(perms.allow_unity_import),
     )?;
     if enabled {
         token(&transaction)?;
@@ -278,6 +382,8 @@ pub(crate) enum Reply {
     Files(PendingFiles),
     /// 受信口がデータベースのロックを外してから、`browser::download_one_file` で受け取る。
     Download(DownloadPlan),
+    /// 受信口がデータベースのロックを外してから、Unity の Import 画面へ渡す（`commands::agent_import_to_unity`）。
+    ImportToUnity(UnityImportPlan),
     /// 受信口がデータベースのロックを外してから、プロジェクトの一覧と索引を読む（`unity_project_reply`）。
     /// 値は、エージェントが渡したプロジェクトのフォルダか名前。
     UnityProject(String),
@@ -289,6 +395,20 @@ pub(crate) struct DownloadPlan {
     pub booth_id: String,
     pub variation: String,
     pub filename: String,
+}
+
+/// AI エージェントから頼まれた Unity への取り込み。ファイルの場所確認と取り出しはロックの外で行う。
+#[derive(Debug)]
+pub(crate) struct UnityImportPlan {
+    pub booth_id: String,
+    pub title: String,
+    pub filename: String,
+    pub variation: Option<String>,
+    pub entries: Vec<String>,
+    pub project: Option<String>,
+    pub library: String,
+    pub remote: String,
+    pub snapshot: view::Snapshot,
 }
 
 impl Reply {
@@ -356,6 +476,19 @@ struct DownloadBody {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ImportToUnityBody {
+    booth_id: String,
+    filename: String,
+    #[serde(default)]
+    variation: Option<String>,
+    #[serde(default)]
+    entries: Vec<String>,
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct FilesBody {
     booth_id: String,
 }
@@ -371,13 +504,26 @@ pub(crate) fn valid_id(id: &str) -> bool {
 }
 
 pub(crate) fn handle(connection: &Connection, route: Route, body: &str) -> Result<Reply, String> {
-    let adult_ok = include_adult(connection)?;
+    let perms = permissions(connection)?;
+    let adult_ok = perms.include_adult;
     let body = if body.trim().is_empty() { "{}" } else { body };
     match route {
         Route::Capabilities => Ok(Reply::ok(json!({
-            "downloadFile": allow_download(connection)?,
+            "allowLibrary": perms.allow_library,
+            "allowFiles": perms.allow_files,
+            "allowUnityProject": perms.allow_unity_project,
+            "download": perms.download,
+            "downloadFile": perms.download.is_allowed(),
+            "allowUnityImport": perms.allow_unity_import,
+            "includeAdult": perms.include_adult,
         }))),
         Route::UnityProject => {
+            if !perms.allow_unity_project {
+                return Ok(Reply::error(
+                    403,
+                    "VRCLibMan の設定で「Unity プロジェクト情報の閲覧」がオフです",
+                ));
+            }
             let Some(project) = serde_json::from_str::<UnityProjectBody>(body)
                 .ok()
                 .map(|body| body.project.trim().to_string())
@@ -391,10 +537,10 @@ pub(crate) fn handle(connection: &Connection, route: Route, body: &str) -> Resul
             Ok(Reply::UnityProject(project))
         }
         Route::DownloadFile => {
-            if !allow_download(connection)? {
+            if !perms.download.is_allowed() {
                 return Ok(Reply::error(
                     403,
-                    "VRCLibMan の設定で「AI エージェントからのダウンロードを許可」がオフです",
+                    "VRCLibMan の設定で「BOOTH からのダウンロード」がオフです",
                 ));
             }
             let Ok(body) = serde_json::from_str::<DownloadBody>(body) else {
@@ -402,13 +548,37 @@ pub(crate) fn handle(connection: &Connection, route: Route, body: &str) -> Resul
             };
             plan_download(connection, body)
         }
+        Route::ImportToUnity => {
+            if !perms.allow_unity_import {
+                return Ok(Reply::error(
+                    403,
+                    "VRCLibMan の設定で「Unity へのインポート」がオフです",
+                ));
+            }
+            let Ok(body) = serde_json::from_str::<ImportToUnityBody>(body) else {
+                return Ok(Reply::error(400, "インポートの指定を読めません"));
+            };
+            plan_unity_import(connection, body, adult_ok)
+        }
         Route::Search => {
+            if !perms.allow_library {
+                return Ok(Reply::error(
+                    403,
+                    "VRCLibMan の設定で「ライブラリの閲覧」がオフです",
+                ));
+            }
             let Ok(body) = serde_json::from_str::<SearchBody>(body) else {
                 return Ok(Reply::error(400, "検索の指定を読めません"));
             };
             search(connection, body, adult_ok)
         }
         Route::Avatars => {
+            if !perms.allow_library {
+                return Ok(Reply::error(
+                    403,
+                    "VRCLibMan の設定で「ライブラリの閲覧」がオフです",
+                ));
+            }
             let snapshot = visible_snapshot(connection, adult_ok)?;
             let avatars: Vec<Value> = view::panel_avatars(&snapshot)
                 .into_iter()
@@ -431,6 +601,12 @@ pub(crate) fn handle(connection: &Connection, route: Route, body: &str) -> Resul
             Ok(Reply::ok(json!({ "avatars": avatars })))
         }
         Route::AvatarAssets => {
+            if !perms.allow_library {
+                return Ok(Reply::error(
+                    403,
+                    "VRCLibMan の設定で「ライブラリの閲覧」がオフです",
+                ));
+            }
             let Ok(body) = serde_json::from_str::<AvatarBody>(body) else {
                 return Ok(Reply::error(400, "アバターの指定を読めません"));
             };
@@ -486,6 +662,12 @@ pub(crate) fn handle(connection: &Connection, route: Route, body: &str) -> Resul
             })))
         }
         Route::ProductFiles => {
+            if !perms.allow_files {
+                return Ok(Reply::error(
+                    403,
+                    "VRCLibMan の設定で「手元ファイル・パスの閲覧」がオフです",
+                ));
+            }
             let Some(id) = serde_json::from_str::<FilesBody>(body)
                 .ok()
                 .map(|body| body.booth_id)
@@ -571,6 +753,151 @@ fn plan_download(connection: &Connection, body: DownloadBody) -> Result<Reply, S
             "同じ名前のファイルが複数のバリエーションにあります。variation を指定してください",
         )),
     }
+}
+
+/// Unity の Import 画面に渡すファイルの計画を作る。実際のパス確認と取り出しはデータベースのロックの外で行う。
+fn plan_unity_import(
+    connection: &Connection,
+    body: ImportToUnityBody,
+    adult_ok: bool,
+) -> Result<Reply, String> {
+    let id = body.booth_id.trim().to_string();
+    if !valid_id(&id) {
+        return Ok(Reply::error(400, "商品IDを読めません"));
+    }
+    let filename = body.filename.trim().to_string();
+    if filename.is_empty() {
+        return Ok(Reply::error(400, "ファイル名を指定してください"));
+    }
+    if body.entries.len() > MAX_IMPORT_ENTRIES {
+        return Ok(Reply::error(
+            400,
+            "一度に渡せるパッケージが多すぎます（上限 20 件）",
+        ));
+    }
+    let entries: Vec<String> = body
+        .entries
+        .into_iter()
+        .map(|entry| entry.trim().to_string())
+        .filter(|entry| !entry.is_empty())
+        .collect();
+    let project = match body.project {
+        Some(raw) => {
+            let trimmed = raw.trim().to_string();
+            if trimmed.is_empty() {
+                None
+            } else if trimmed.chars().count() > 1024 {
+                return Ok(Reply::error(400, "プロジェクトの指定が長すぎます"));
+            } else {
+                Some(trimmed)
+            }
+        }
+        None => None,
+    };
+    let snapshot = db::load_snapshot(connection)?;
+    let facts = Facts::new(&snapshot);
+    let Some(product) = facts.products.get(id.as_str()) else {
+        return Ok(Reply::error(404, "この商品はライブラリにありません"));
+    };
+    if !adult_ok && facts.adult.contains(id.as_str()) {
+        return Ok(Reply::error(404, "この商品はライブラリにありません"));
+    }
+    let settings = db::settings(connection)?;
+    let title = product.title.clone();
+    drop(facts);
+    let mut snapshot = snapshot;
+    snapshot.download_rows.retain(|row| row.booth_id == id);
+    snapshot
+        .files
+        .retain(|file| !file.is_dir && file.linked_product_id.as_deref() == Some(&id));
+    Ok(Reply::ImportToUnity(UnityImportPlan {
+        booth_id: id,
+        title,
+        filename,
+        variation: body.variation.map(|value| value.trim().to_string()),
+        entries,
+        project,
+        library: settings.library_folder,
+        remote: settings.remote_library_folder,
+        snapshot,
+    }))
+}
+
+/// データベースのロックの外で、インポート対象のファイルがライブラリかリモートの中にあることを確かめる。
+pub(crate) fn resolve_import_source(plan: &UnityImportPlan) -> Result<PathBuf, (u16, String)> {
+    use crate::model::FilePlace;
+    let roots: Vec<PathBuf> = [
+        file_browser::optional_root(&plan.library),
+        file_browser::optional_root(&plan.remote),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let mut snapshot = plan.snapshot.clone();
+    crate::library_files::fill_places(&mut snapshot, &plan.remote);
+    let mut rows: Vec<FileRow> = snapshot
+        .placed_downloads
+        .iter()
+        .map(|placed| FileRow {
+            filename: placed.filename.clone(),
+            variation: placed.variation.clone(),
+            size: placed.size_bytes,
+            found: match placed.state {
+                FilePlace::Local => placed.local_path.clone().map(|path| (path, "local")),
+                FilePlace::Remote => placed.remote_path.clone().map(|path| (path, "remote")),
+                _ => None,
+            },
+        })
+        .collect();
+    let placed_names: HashSet<&str> = snapshot
+        .placed_downloads
+        .iter()
+        .map(|placed| placed.filename.as_str())
+        .collect();
+    rows.extend(
+        snapshot
+            .files
+            .iter()
+            .filter(|file| !placed_names.contains(file.filename.as_str()))
+            .map(|file| FileRow {
+                filename: file.filename.clone(),
+                variation: String::new(),
+                size: Some(file.size),
+                found: Some((file.path.clone(), "local")),
+            }),
+    );
+    let wanted = plan.variation.as_deref();
+    let matched: Vec<&FileRow> = rows
+        .iter()
+        .filter(|row| row.filename == plan.filename)
+        .filter(|row| wanted.is_none_or(|variation| row.variation == variation))
+        .collect();
+    let row = match matched.as_slice() {
+        [] => {
+            return Err((
+                404,
+                "そのファイルはこの商品に見つかりません。product_files で名前を確かめてください"
+                    .into(),
+            ));
+        }
+        [one] => *one,
+        _ => {
+            return Err((
+                400,
+                "同じ名前のファイルが複数のバリエーションにあります。variation を指定してください"
+                    .into(),
+            ));
+        }
+    };
+    let Some((raw, _)) = row.found.as_ref() else {
+        return Err((404, "このファイルはまだ手元にありません".into()));
+    };
+    inside_roots(raw, &roots).ok_or_else(|| {
+        (
+            403,
+            "ライブラリ（またはリモートライブラリ）の中のファイルだけを Unity に渡せます".into(),
+        )
+    })
 }
 
 /// 受け取ったファイルの場所と、中の Unity パッケージ。
@@ -1176,6 +1503,19 @@ mod tests {
                 200,
                 json!({ "plan": plan.filename, "variation": plan.variation }),
             ),
+            Reply::ImportToUnity(plan) => match resolve_import_source(&plan) {
+                Ok(path) => (
+                    200,
+                    json!({
+                        "boothId": plan.booth_id,
+                        "filename": plan.filename,
+                        "path": path.display().to_string(),
+                        "entries": plan.entries,
+                        "project": plan.project,
+                    }),
+                ),
+                Err((status, message)) => (status, json!({ "error": message })),
+            },
             Reply::UnityProject(project) => (200, json!({ "unityProject": project })),
         }
     }
@@ -1539,16 +1879,125 @@ mod tests {
     fn token_file_follows_the_switch() {
         let dir = tempfile::tempdir().unwrap();
         let mut connection = db::open_memory().unwrap();
+        let defaults = McpPermissions::default();
         sync_token_file(&connection, dir.path()).unwrap();
         assert!(!dir.path().join(TOKEN_FILE).exists());
-        save(&mut connection, dir.path(), true, false, false).unwrap();
+        save(&mut connection, dir.path(), true, &defaults).unwrap();
         let written = std::fs::read_to_string(dir.path().join(TOKEN_FILE)).unwrap();
         assert!(token_ok(&written));
         assert_eq!(written, token(&connection).unwrap());
         regenerate(&connection, dir.path()).unwrap();
         let renewed = std::fs::read_to_string(dir.path().join(TOKEN_FILE)).unwrap();
         assert_ne!(renewed, written);
-        save(&mut connection, dir.path(), false, false, false).unwrap();
+        save(&mut connection, dir.path(), false, &defaults).unwrap();
         assert!(!dir.path().join(TOKEN_FILE).exists());
+    }
+
+    #[test]
+    fn permissions_gate_each_route_and_preserve_legacy_download_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_library, _outside, mut connection) = library();
+
+        // 既定値：閲覧系 3 つがオン、ダウンロード・インポート・R-18 がオフ。
+        let initial = permissions(&connection).unwrap();
+        assert_eq!(initial, McpPermissions::default());
+
+        // 旧キー `mcp_allow_download=1` のみがある既存 DB は `ask` として読む。
+        db::set_setting(&connection, DOWNLOAD_KEY, "1").unwrap();
+        assert_eq!(
+            download_permission(&connection).unwrap(),
+            DownloadPermission::Ask
+        );
+
+        // `save` で全権限を保存・復元できる。
+        let custom = McpPermissions {
+            allow_library: false,
+            allow_files: false,
+            allow_unity_project: false,
+            download: DownloadPermission::Auto,
+            allow_unity_import: true,
+            include_adult: true,
+        };
+        save(&mut connection, dir.path(), true, &custom).unwrap();
+        assert_eq!(permissions(&connection).unwrap(), custom);
+        let (_, caps) = json_of(handle(&connection, Route::Capabilities, "").unwrap());
+        assert_eq!(caps["allowLibrary"], false);
+        assert_eq!(caps["allowFiles"], false);
+        assert_eq!(caps["allowUnityProject"], false);
+        assert_eq!(caps["download"], "auto");
+        assert_eq!(caps["downloadFile"], true);
+        assert_eq!(caps["allowUnityImport"], true);
+        assert_eq!(caps["includeAdult"], true);
+
+        // オフにした各閲覧系ルートは 403 で拒否される。
+        assert_eq!(
+            json_of(handle(&connection, Route::Search, r#"{"query":"パーカー"}"#).unwrap()).0,
+            403
+        );
+        assert_eq!(json_of(handle(&connection, Route::Avatars, "").unwrap()).0, 403);
+        assert_eq!(
+            json_of(handle(&connection, Route::AvatarAssets, r#"{"avatar":"x"}"#).unwrap()).0,
+            403
+        );
+        assert_eq!(
+            json_of(handle(&connection, Route::ProductFiles, r#"{"boothId":"4242"}"#).unwrap()).0,
+            403
+        );
+        assert_eq!(
+            json_of(handle(&connection, Route::UnityProject, r#"{"project":"Plum"}"#).unwrap()).0,
+            403
+        );
+    }
+
+    #[test]
+    fn import_to_unity_needs_permission_and_validates_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_library, _outside, mut connection) = library();
+        assert_eq!(route("/mcp/import_to_unity"), Some(Route::ImportToUnity));
+        let ask = |connection: &Connection, body: &str| {
+            json_of(handle(connection, Route::ImportToUnity, body).unwrap())
+        };
+        // 既定はオフ
+        assert_eq!(
+            ask(&connection, r#"{"boothId":"4242","filename":"pack.unitypackage"}"#).0,
+            403
+        );
+        let mut perms = McpPermissions::default();
+        perms.allow_unity_import = true;
+        save(&mut connection, dir.path(), true, &perms).unwrap();
+
+        let (status, body) = ask(
+            &connection,
+            r#"{"boothId":"4242","filename":"pack.unitypackage","project":"Plum"}"#,
+        );
+        assert_eq!(status, 200);
+        assert_eq!(body["boothId"], "4242");
+        assert_eq!(body["project"], "Plum");
+        assert!(
+            body["path"]
+                .as_str()
+                .unwrap()
+                .ends_with("pack.unitypackage")
+        );
+        // ライブラリ外のファイルは 403
+        assert_eq!(
+            ask(&connection, r#"{"boothId":"4242","filename":"other.unitypackage"}"#).0,
+            403
+        );
+        // 未ダウンロードは 404
+        assert_eq!(
+            ask(&connection, r#"{"boothId":"4242","filename":"missing.zip"}"#).0,
+            404
+        );
+        // 除外した商品は 404
+        assert_eq!(
+            ask(&connection, r#"{"boothId":"6464","filename":"pack.unitypackage"}"#).0,
+            404
+        );
+        // R-18 は include_adult がオフなら 404
+        assert_eq!(
+            ask(&connection, r#"{"boothId":"5353","filename":"pack.unitypackage"}"#).0,
+            404
+        );
     }
 }
