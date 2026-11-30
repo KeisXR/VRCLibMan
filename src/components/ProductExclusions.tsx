@@ -333,10 +333,13 @@ export function ProductExclusions({
   filter: controlledFilter,
   onFilterChange,
   focusBoothId,
+  focusRequest = 0,
 }: {
   filter?: ManagedProductFilter;
   onFilterChange?: (filter: ManagedProductFilter) => void;
   focusBoothId?: string;
+  /** 同じ商品をもう一度開くよう頼まれるたびに変わる値。閉じた分類編集を開き直す。 */
+  focusRequest?: number;
 } = {}) {
   const { revision, refresh, notify, fail } = useShell();
   const [products, setProducts] = useState<ManagedProduct[] | null>(null);
@@ -356,7 +359,7 @@ export function ProductExclusions({
     if (!focusBoothId) return;
     setQuery(focusBoothId);
     setEditing(focusBoothId);
-  }, [focusBoothId]);
+  }, [focusBoothId, focusRequest]);
 
   useEffect(() => {
     let alive = true;

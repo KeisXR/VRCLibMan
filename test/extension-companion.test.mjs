@@ -148,6 +148,10 @@ test('one rejected notification does not block later deliveries',async()=>{
   assert.deepEqual(local(w).map(row=>row.body.notificationId),['bad','good']);
   assert.match(w.data.deliveryError,/400/);
 });
+test('a stale delivery warning clears on the next retry once nothing is waiting',async()=>{
+  const w=worker({deliveryError:'取得が中断しました。ブラウザのダウンロード画面で再開してください。'});await w.retry();
+  assert.equal(w.data.deliveryError,'');
+});
 test('reconcile recovers complete downloads after shutdown before the completion event',async()=>{
   const w=worker();await w.message({type:'start-download',tabId:1,downloadableId:'555555'});w.items[0].state='complete';
   const restarted=worker(w.data,w.items);await restarted.retry();
@@ -155,7 +159,7 @@ test('reconcile recovers complete downloads after shutdown before the completion
 });
 test('HTML login responses are not registered as asset files',async()=>{
   const w=worker();await w.message({type:'start-download',tabId:1,downloadableId:'555555'});w.items[0].mime='text/html';await w.finish();
-  assert.equal(w.sent.length,0);assert.equal(w.data.pendingDeliveries?.length || 0,0);assert.match(w.data.deliveryError,/ログイン画面などが届きました/);
+  assert.equal(w.sent.length,0);assert.equal(w.data.pendingDeliveries?.length || 0,0);assert.equal(w.data.deliveryError || '','');
   assert.equal(w.data.downloadLog[0].state,'error');assert.match(w.data.downloadLog[0].message,/ログイン画面などが届きました/);
 });
 test('status queries come from our BOOTH page or our own pages, and the token never goes to the page',async()=>{
@@ -206,6 +210,8 @@ test('canceled downloads release their mapping so the user can retry explicitly'
   const w=worker();await w.message({type:'start-download',tabId:1,downloadableId:'555555'});
   w.items[0].state='interrupted';w.items[0].canResume=false;await w.retry();
   assert.equal(w.data.downloadIntents.length,0);assert.equal(w.sent.filter(row=>row.path!=='/health').length,0);
+  assert.equal(w.data.downloadLog[0].state,'error');assert.match(w.data.downloadLog[0].message,/取得が中止されました/);
+  assert.equal(w.data.deliveryError || '','');
   assert.equal((await w.message({type:'start-download',tabId:1,downloadableId:'555555'})).ok,true);
   assert.equal(w.items.length,2);
 });
@@ -213,6 +219,7 @@ test('resumable interruptions retain correlation without an automatic redownload
   const w=worker();await w.message({type:'start-download',tabId:1,downloadableId:'555555'});
   w.items[0].state='interrupted';w.items[0].canResume=true;await w.retry();
   assert.equal(w.data.downloadIntents.length,1);assert.equal(w.items.length,1);assert.equal(w.sent.filter(row=>row.path!=='/health').length,0);
+  assert.equal(w.data.deliveryError || '','',"the in-progress row reports the interruption; no warning that outlives it");
   await w.finish();assert.equal(w.sent.find(row=>row.path==='/download-finished').body.variation,'見本A用');
 });
 

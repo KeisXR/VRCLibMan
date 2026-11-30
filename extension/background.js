@@ -600,7 +600,7 @@ async function addDownloadErrorLog(id, filename, variation, boothId, message) {
 
 async function flush() {
   const stored = await settings();
-  if (!stored.pairingToken || stored.pendingDeliveries.length === 0) return;
+  if (!stored.pairingToken) return;
   let failure = "";
   for (const entry of stored.pendingDeliveries) {
     if (entry.token !== normalized(stored.pairingToken)) continue;
@@ -693,15 +693,17 @@ async function handleDownload(item) {
     const stored = await settings();
     const intent = stored.downloadIntents.find((row) => row.downloadId === item.id);
     if (intent) {
-      const reason = item.canResume
-        ? "取得が中断しました。ブラウザのダウンロード画面で再開してください。"
-        : "取得が中止されました。必要ならファイルを選び直してください。";
-      await chrome.storage.local.set({
-        downloadIntents: item.canResume ? stored.downloadIntents : stored.downloadIntents.filter((row) => row.downloadId !== item.id),
-        deliveryError: reason,
-      });
+      // 再開できる中断は取得中の行（サイドパネル）が知らせる。再開できないときだけ記録に失敗として残す。
+      // `deliveryError` はアプリへの送信の失敗だけに使う（ここで書くと、送るものが無いあいだ消えずに残るため）。
       if (!item.canResume) {
-        await addDownloadErrorLog(`interrupted-${item.id}`, intent.file.filename, intent.file.variation, intent.product.boothId, reason);
+        await chrome.storage.local.set({ downloadIntents: stored.downloadIntents.filter((row) => row.downloadId !== item.id) });
+        await addDownloadErrorLog(
+          `interrupted-${item.id}`,
+          intent.file.filename,
+          intent.file.variation,
+          intent.product.boothId,
+          "取得が中止されました。必要ならファイルを選び直してください。",
+        );
       }
     }
     return;
@@ -714,17 +716,13 @@ async function handleDownload(item) {
   // Staged product ID must agree with the exact clicked file's product.
   if (intent && intent.product.boothId !== notice.boothId) return;
   if (/^(text\/html|application\/xhtml\+xml)(?:;|$)/i.test(item.mime || "")) {
-    const reason = "ファイルの代わりにログイン画面などが届きました。BOOTH にログインしているか確認してください。";
-    await chrome.storage.local.set({
-      deliveryError: reason,
-      downloadIntents: stored.downloadIntents.filter((row) => row.id !== intent?.id),
-    });
+    await chrome.storage.local.set({ downloadIntents: stored.downloadIntents.filter((row) => row.id !== intent?.id) });
     await addDownloadErrorLog(
       `html-${item.id}`,
       intent?.file.filename || notice.filename,
       intent?.file.variation || "",
       notice.boothId,
-      reason,
+      "ファイルの代わりにログイン画面などが届きました。BOOTH にログインしているか確認してください。",
     );
     return;
   }

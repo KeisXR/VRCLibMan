@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { api, isTauri } from "./api";
 
 /**
@@ -10,8 +10,21 @@ export function extensionRoute(value: unknown): string | null {
   return /^#\/(?:assets|worlds|import)\/item\/\d{4,12}$/.test(value) || /^#\/avatar\/[^/#?\s]+$/.test(value) ? value : null;
 }
 
-/** 起動した直後と、頼まれたときに、行き先を 1 回だけ受け取ってその画面へ移る。 */
-export function useExtensionRoute(): void {
+/**
+ * 届いた行き先を今の画面へどう当てるか。今と同じ hash を入れ直しても `hashchange` が起きないので、
+ * そのときは移らずに「同じ行き先がもう一度届いた」と知らせる（インポートの分類編集を開き直すため）。
+ */
+export function extensionRouteAction(route: string, currentHash: string): "navigate" | "repeat" {
+  return route === currentHash ? "repeat" : "navigate";
+}
+
+/**
+ * 起動した直後と、頼まれたときに、行き先を 1 回だけ受け取ってその画面へ移る。
+ * いま表示中の行き先と同じなら `onRepeat` を呼ぶ。
+ */
+export function useExtensionRoute(onRepeat?: () => void): void {
+  const repeat = useRef(onRepeat);
+  repeat.current = onRepeat;
   useEffect(() => {
     if (!isTauri()) return;
     let alive = true;
@@ -20,7 +33,9 @@ export function useExtensionRoute(): void {
       api.takeExtensionRoute().then(
         (value) => {
           const route = extensionRoute(value);
-          if (alive && route) window.location.hash = route;
+          if (!alive || !route) return;
+          if (extensionRouteAction(route, window.location.hash) === "repeat") repeat.current?.();
+          else window.location.hash = route;
         },
         () => undefined,
       );

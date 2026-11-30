@@ -32,16 +32,24 @@ test("A-03 & A-04 & A-05: popovers stack above floating right panel, AddTabMenu 
   assert.doesNotMatch(container520, /^\s*\.browser-navigation \.browser-import/m, "standalone browser must not hide import button");
 });
 
-test("A-07: sidepanel log shows deliveryError even when pendingDeliveries is empty", () => {
+test("A-07: sidepanel log shows a failed download even when pendingDeliveries is empty, and no stale delivery warning", () => {
   const { window } = parseHTML(readFileSync("extension/sidepanel.html", "utf8"));
   const stored = {
     pairingToken: "ABCD-2345",
     routeDownloads: true,
     pendingDeliveries: [],
     downloadIntents: [],
-    downloadLog: [],
+    downloadLog: [{
+      id: "html-1",
+      filename: "outfit.zip",
+      variation: "",
+      boothId: "123456",
+      state: "error",
+      message: "ファイルの代わりにログイン画面などが届きました。BOOTH にログインしているか確認してください。",
+      at: "2026-11-30T00:00:00.000Z",
+    }],
     importHistory: [],
-    deliveryError: "ファイルの代わりにログイン画面などが届きました。BOOTH にログインしているか確認してください。",
+    deliveryError: "古い送信の失敗",
   };
   const context = createContext({
     document: window.document,
@@ -82,7 +90,20 @@ test("A-07: sidepanel log shows deliveryError even when pendingDeliveries is emp
   }
   return new Promise((resolve) => setTimeout(resolve, 30)).then(() => {
     assert.match(window.document.body.textContent, /ログイン画面などが届きました/);
+    assert.match(window.document.body.textContent, /失敗/);
+    assert.doesNotMatch(window.document.body.textContent, /古い送信の失敗/, "a delivery error with nothing pending is not shown");
   });
+});
+
+test("A-06: pressing アプリで開く again for the shown product reopens its classification editor", () => {
+  const app = readFileSync("src/App.tsx", "utf8");
+  assert.match(app, /useExtensionRoute\(repeatRoute\)/);
+  assert.match(app, /<ImportPage focusBoothId=\{route\.focus\} focusRequest=\{routeRepeat\} \/>/);
+  const importPage = readFileSync("src/pages/ImportPage.tsx", "utf8");
+  assert.match(importPage, /\}, \[focusBoothId, focusRequest\]\);/);
+  assert.match(importPage, /focusRequest=\{focusRequest\}/);
+  const exclusions = readFileSync("src/components/ProductExclusions.tsx", "utf8");
+  assert.match(exclusions, /setEditing\(focusBoothId\);\s*\}, \[focusBoothId, focusRequest\]\);/);
 });
 
 test("A-08 & A-11: DownloadRow only downloads from the button, ItemCard guards interactive targets, and ExcludeProductButton guards IME and back focus", () => {

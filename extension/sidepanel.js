@@ -266,9 +266,12 @@ function downloadRows() {
     const item = state.progress.get(intent.downloadId);
     const total = Number(item?.totalBytes) > 0 ? Number(item.totalBytes) : 0;
     const received = Number(item?.bytesReceived) || 0;
-    const detail = total
+    const bytes = total
       ? `${shared.formatBytes(received)} / ${shared.formatBytes(total)}（${Math.round((received / total) * 100)}%）`
-      : item?.state === "interrupted" ? "中断しました。ブラウザのダウンロード画面で再開できます" : "取得しています";
+      : "";
+    const detail = item?.state === "interrupted"
+      ? ["中断しました。ブラウザのダウンロード画面で再開できます", bytes].filter(Boolean).join("・")
+      : bytes || "取得しています";
     rows.push(h("div", { class: "item" },
       h("div", { class: "file" },
         h("b", { text: intent.file.filename, title: intent.file.filename }),
@@ -323,17 +326,6 @@ function logParts() {
   const parts = [];
   const downloads = downloadRows();
   const pending = pendingRows();
-  const error = state.stored.deliveryError || "";
-  const shownInLogs = (state.stored.downloadLog || []).slice(0, 10).some((entry) => entry.message === error);
-  if (error && pending.length === 0 && !shownInLogs) {
-    downloads.unshift(h("div", { class: "item" },
-      h("div", { class: "file" },
-        h("b", { text: "ダウンロードの確認" }),
-        h("span", { class: "warn", text: error }),
-      ),
-      ui.chip("注意", "warn"),
-    ));
-  }
   if (downloads.length) parts.push(h("span", { class: "sec", text: "ダウンロード" }), h("section", { class: "card" }, h("div", { class: "list" }, downloads)));
   if (pending.length) {
     parts.push(

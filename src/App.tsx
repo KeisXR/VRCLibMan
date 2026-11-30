@@ -174,6 +174,8 @@ export default function App() {
   const [setupComplete, setSetupComplete] = useState<boolean | null>(null);
   const [checkUpdateOnStartup, setCheckUpdateOnStartup] = useState(false);
   const route = useMemo(() => parseRoute(hash), [hash]);
+  // 拡張の「アプリで開く」で、表示中と同じ行き先がもう一度届いた回数。同じ商品の分類編集を開き直すのに使う。
+  const [routeRepeat, setRouteRepeat] = useState(0);
   const contentRef = useRef<HTMLDivElement>(null);
   const topbarRef = useRef<HTMLDivElement>(null);
 
@@ -186,7 +188,8 @@ export default function App() {
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
-  useExtensionRoute();
+  const repeatRoute = useCallback(() => setRouteRepeat((value) => value + 1), []);
+  useExtensionRoute(repeatRoute);
 
   useLayoutEffect(() => {
     const pane = contentRef.current;
@@ -399,11 +402,11 @@ export default function App() {
         </nav>}
         {route.page === "classification-log" && <ClassificationLogPage boothId={route.id} />}
         {route.page === "asset-update-log" && <AssetUpdateLogPage onAcknowledge={acknowledgeAssetUpdate} />}
-        {route.page === "import" && <ImportPage focusBoothId={route.focus} />}
+        {route.page === "import" && <ImportPage focusBoothId={route.focus} focusRequest={routeRepeat} />}
         {route.page === "settings" && (route.id === "agent-permissions" ? <AgentPermissionsPage /> : <SettingsPage />)}
       </main>
     ),
-    [route, density, pendingAssetUpdates, pendingUpdateLabel, acknowledgeAssetUpdate],
+    [route, routeRepeat, density, pendingAssetUpdates, pendingUpdateLabel, acknowledgeAssetUpdate],
   );
 
   const topbarAlerts = (
