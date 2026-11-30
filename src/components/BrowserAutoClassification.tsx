@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { SyntheticEvent } from "react";
+import type { CSSProperties, SyntheticEvent } from "react";
 import { api, isTauri } from "../api";
 import { useShell } from "../App";
 import { postponeShown, promptOpen, reconcilePostponed, showsResume } from "../browserAutoPrompt";
@@ -23,7 +23,7 @@ export function autoClassificationReady(kind: Kind | "", genre: string): boolean
   return kind === "avatar" || genre !== "";
 }
 
-export function BrowserAutoClassification() {
+export function BrowserAutoClassification({ railInset = 0 }: { railInset?: number } = {}) {
   const { revision, refresh, fail, notify } = useShell();
   const [items, setItems] = useState<Item[]>([]);
   const [postponedIds, setPostponedIds] = useState<readonly string[]>([]);
@@ -142,7 +142,16 @@ export function BrowserAutoClassification() {
   }
 
   return <>
-    {showsResume(itemIds, postponedIds) && <button type="button" className="button browser-auto-resume" onClick={() => setPostponedIds([])}>取得した商品の分類（{items.length}件）</button>}
+    {showsResume(itemIds, postponedIds) && (
+      <button
+        type="button"
+        className="button secondary browser-auto-resume"
+        style={{ "--resume-left": `${railInset}px` } as CSSProperties}
+        onClick={() => setPostponedIds([])}
+      >
+        取得した商品の分類（{items.length}件）
+      </button>
+    )}
     <dialog
       ref={dialog}
       className="browser-auto-dialog"

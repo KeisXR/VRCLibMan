@@ -70,8 +70,8 @@ test('the app only follows an extension request to a product in the lists or to 
   const server=await createServer({server:{middlewareMode:true,hmr:false},appType:'custom',logLevel:'error'});
   try{
     const {extensionRoute}=await server.ssrLoadModule('/src/extensionRoute.ts');
-    for(const route of ['#/assets/item/123456','#/worlds/item/1234','#/avatar/lime','#/avatar/owned%206000%2F%E3%81%82']) assert.equal(extensionRoute(route),route);
-    for(const route of ['#/settings','#/import','#/assets/item/12','#/assets/item/123456/x','#/avatar/','#/avatar/a/b','#/avatar/a?x=1','javascript:alert(1)','https://example.com/#/avatar/a','',null,42]) assert.equal(extensionRoute(route),null,String(route));
+    for(const route of ['#/assets/item/123456','#/worlds/item/1234','#/import/item/123456','#/avatar/lime','#/avatar/owned%206000%2F%E3%81%82']) assert.equal(extensionRoute(route),route);
+    for(const route of ['#/settings','#/import','#/import/item/12','#/import/item/123456/x','#/assets/item/12','#/assets/item/123456/x','#/avatar/','#/avatar/a/b','#/avatar/a?x=1','javascript:alert(1)','https://example.com/#/avatar/a','',null,42]) assert.equal(extensionRoute(route),null,String(route));
   }finally{await server.close();}
   const rust=source('../src-tauri/src/local_import.rs');
   assert.match(rust,/Reply::Open \{ route \}/);

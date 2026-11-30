@@ -49,7 +49,7 @@ function StaleReclassifyRow({ busy, onExtract }: { busy: boolean; onExtract: () 
   );
 }
 
-export function ImportPage() {
+export function ImportPage({ focusBoothId }: { focusBoothId?: string } = {}) {
   const { revision, refresh, notify, fail, builtinBrowser } = useShell();
   const [libraryFolder, setLibraryFolder] = useState("");
   const [existingRoot, setExistingRoot] = useState("");
@@ -81,6 +81,13 @@ export function ImportPage() {
     setManageOpen(true);
     scrollToAnchor("import-exclusions", { smooth: true });
   }
+
+  useEffect(() => {
+    if (!focusBoothId) return;
+    setManageFilter("active");
+    setManageOpen(true);
+    scrollToAnchor("import-exclusions", { smooth: true });
+  }, [focusBoothId]);
   const [staged, setStaged] = useState<StagedDownload[]>([]);
 
   useEffect(() => {
@@ -566,7 +573,7 @@ export function ImportPage() {
             onToggle={(event) => setManageOpen(event.currentTarget.open)}
           >
             <summary>商品を管理・除外</summary>
-            <ProductExclusions filter={manageFilter} onFilterChange={setManageFilter} />
+            <ProductExclusions filter={manageFilter} onFilterChange={setManageFilter} focusBoothId={focusBoothId} />
           </details>
         </section>
         <section className="settings-section">

@@ -150,7 +150,7 @@ pub(crate) fn handle(connection: &Connection, route: Route, body: &str) -> Resul
                 Some(route) => Reply::Open { route },
                 None => Reply::error(
                     404,
-                    "この商品は、まだアプリで開けません。アプリに登録して分類すると開けます",
+                    "この商品はアプリに未登録か除外中のため開けません。「VRCLibMan に登録」から送ってください",
                 ),
             })
         }
@@ -158,11 +158,12 @@ pub(crate) fn handle(connection: &Connection, route: Route, body: &str) -> Resul
     }
 }
 
-/// アプリの中でその商品を開く先。購入履歴の画面のリンクと同じ条件と行き先で、登録済み・除外していない・
-/// カテゴリの決まった商品だけ。アセットとワールドは一覧の中のその商品、アバター本体はアバターの画面。
+/// アプリの中でその商品を開く先。登録済みで除外していない商品が対象。
+/// アセットとワールドは一覧の中のその商品、アバター本体はアバターの画面、
+/// まだ分類されていない商品やアバター未紐付けの本体はインポート画面の商品管理（分類編集）を開く。
 pub(crate) fn app_route(connection: &Connection, id: &str) -> Result<Option<String>, String> {
     let failed = |_| "商品を読めません".to_string();
-    let category: Option<Option<String>> = connection
+    let Some(category): Option<Option<String>> = connection
         .query_row(
             "SELECT category FROM products p WHERE booth_id = ?1
              AND NOT EXISTS(SELECT 1 FROM product_exclusions e WHERE e.booth_id = p.booth_id)",
@@ -170,9 +171,12 @@ pub(crate) fn app_route(connection: &Connection, id: &str) -> Result<Option<Stri
             |row| row.get(0),
         )
         .optional()
-        .map_err(failed)?;
-    let Some(category) = category.flatten().filter(|category| !category.is_empty()) else {
+        .map_err(failed)?
+    else {
         return Ok(None);
+    };
+    let Some(category) = category.filter(|category| !category.is_empty()) else {
+        return Ok(Some(format!("#/import/item/{id}")));
     };
     Ok(match category.as_str() {
         "avatar" => {
@@ -186,7 +190,7 @@ pub(crate) fn app_route(connection: &Connection, id: &str) -> Result<Option<Stri
                 .map_err(failed)?;
             match avatars.as_slice() {
                 [avatar] => Some(format!("#/avatar/{}", encode_component(avatar))),
-                _ => None,
+                _ => Some(format!("#/import/item/{id}")),
             }
         }
         "world" => Some(format!("#/worlds/item/{id}")),
@@ -509,8 +513,14 @@ mod tests {
                 route: "#/avatar/owned%206000%2F%E3%81%82".into()
             }
         );
-        // 未登録・除外・未分類の商品は開かない。
-        for id in ["9999", "4000", "5000"] {
+        // 未分類の登録済み商品はインポートの商品管理（分類編集）へ案内し、未登録・除外は開かない。
+        assert_eq!(
+            open("5000"),
+            Reply::Open {
+                route: "#/import/item/5000".into()
+            }
+        );
+        for id in ["9999", "4000"] {
             assert_eq!(json_of(open(id)).0, 404, "{id}");
         }
         for body in [
@@ -527,9 +537,12 @@ mod tests {
         }
         let (_, detail) = json_of(handle(&connection, Route::Product, r#"{"id":"2000"}"#).unwrap());
         assert_eq!(detail["appLink"], true);
-        let (_, missing) =
+        let (_, uncategorized) =
             json_of(handle(&connection, Route::Product, r#"{"id":"5000"}"#).unwrap());
-        assert_eq!(missing["appLink"], false);
+        assert_eq!(uncategorized["appLink"], true);
+        let (_, excluded) =
+            json_of(handle(&connection, Route::Product, r#"{"id":"4000"}"#).unwrap());
+        assert_eq!(excluded["appLink"], false);
     }
 
     #[test]

@@ -617,7 +617,7 @@ fn project_reply(
             json!({
                 "boothId": item.booth_id,
                 "title": item.title,
-                "files": item.local_file_count,
+                "files": crate::view::available_local_file_count(item),
             })
         })
         .collect();

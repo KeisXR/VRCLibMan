@@ -153,7 +153,7 @@ a:hover { text-decoration: underline; }
   -webkit-mask: url("./assets/brand/vrclibman-wordmark.svg") left center / contain no-repeat;
   mask: url("./assets/brand/vrclibman-wordmark.svg") left center / contain no-repeat;
 }
-/* 左サイドバーの開閉。右パネルが開いている間は幅を動かさない（ネイティブページが DOM の矩形に合わせて置かれるため） */
+/* 左サイドバーとジャンル列の開閉ボタン */
 .rail-toggle,
 .genre-rail-toggle {
   flex: 0 0 auto;
@@ -628,7 +628,7 @@ button.account-pill:hover { background: var(--hover); }
   left: 0;
   right: 0;
   bottom: calc(100% + 8px);
-  z-index: 6;
+  z-index: 25;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1590,11 +1590,15 @@ a.tab { display: inline-flex; align-items: center; gap: 6px; text-decoration: no
 .right-panel-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; margin-left: auto; }
 .right-panel-menu { position: relative; flex-shrink: 0; }
 .account-popover.right-panel-popover {
-  left: auto;
-  right: 0;
+  position: fixed;
+  left: 8px;
+  right: auto;
   bottom: auto;
-  top: calc(100% + 4px);
+  top: 8px;
   min-width: 168px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  animation-name: switch-pop-down;
 }
 .right-panel-popover button {
   display: flex;
@@ -1628,6 +1632,9 @@ a.tab { display: inline-flex; align-items: center; gap: 6px; text-decoration: no
 }
 .right-panel.maximized > .right-panel-head { padding-left: var(--space-2); }
 .right-panel.maximized > .right-panel-body { margin-left: var(--space-2); }
+.right-panel-topbar { position: static; min-height: 0; }
+.right-panel-topbar:empty { display: none; }
+.right-panel-topbar > :is(.banner, .progress) { margin-inline: var(--space-3); }
 .right-panel > .right-panel-body > .panel.preview-pane { padding: var(--space-2) var(--space-1); background: transparent; box-shadow: none; }
 /* Closed panel: a panel-mark button in the top-right corner of the page opens it again. The number is a small badge. */
 .right-panel-launcher {
@@ -1652,9 +1659,10 @@ a.tab { display: inline-flex; align-items: center; gap: 6px; text-decoration: no
 }
 .right-panel-launcher:hover { background: var(--hover); color: var(--text); }
 .right-panel-launcher svg { flex: none; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
-/* 入口のボタン（アイコンと「パネル」、約 80px）と重ならないよう、上部の帯とチップ帯の右をあける。 */
+/* 入口のボタン（アイコンと「パネル」、約 80px）と重ならないよう、上部の帯・チップ帯・ヒーロー右上メニューの右をあける。 */
 .topbar:has(> .right-panel-launcher) > :is(.banner, .progress) { margin-right: calc(var(--space-3) + 88px); }
 .main:has(> .topbar > .right-panel-launcher) .chip-bar-track { padding-right: 88px; }
+.main:has(> .topbar > .right-panel-launcher) .avatar-hero-menu { right: max(var(--content-pad-x), calc(var(--space-3) + 88px)); }
 .right-panel .panel.preview-pane { position: static; margin-bottom: 0; }
 .right-panel.maximized .right-panel-body > * { max-width: 960px; margin-inline: auto; }
 .right-panel.maximized .preview-frame { max-height: min(720px, 64vh); }
@@ -1682,14 +1690,14 @@ a.tab { display: inline-flex; align-items: center; gap: 6px; text-decoration: no
 .files-zip-inner { display: block; overflow-wrap: anywhere; }
 .files-tab .file-list { margin: 0; }
 .files-list { display: flex; flex-direction: column; gap: 2px; }
-.files-list li.files-row { gap: var(--space-1); }
+.files-list li.files-row { flex-wrap: wrap; gap: var(--space-1); }
 .files-list .files-entry {
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr);
   align-items: start;
   gap: var(--space-2);
-  flex: 1 1 auto;
-  min-width: 0;
+  flex: 1 1 9rem;
+  min-width: min(100%, 9rem);
   padding: 6px 8px;
   border-radius: var(--radius-sm);
   text-align: left;
@@ -1707,7 +1715,7 @@ a.tab { display: inline-flex; align-items: center; gap: 6px; text-decoration: no
 .files-note { flex: 0 1000 auto; min-width: 4em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .files-name-line .badge { flex: 0 0 auto; }
 .files-detail { font-size: 12px; }
-.files-list .row-actions { margin-left: auto; flex: 0 0 auto; }
+.files-list .row-actions { margin-left: auto; flex: 0 0 auto; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-1); }
 
 /*
  * Narrow window: the right panel floats over the page as a small window (src/floatingPanel.ts).
@@ -1859,7 +1867,6 @@ button.alias-chip.link:hover { background: var(--hover); }
 .download-row.remote { opacity: 0.55; }
 .download-row.missing,
 .download-row.missing .download-name { color: var(--faint); }
-.download-row.can-receive { cursor: pointer; }
 /* ファイル 1 件を 1 行にし、操作は同じ行の右に置く。名前は長ければ折り返す（操作を下の行へ落とさない）。
    操作の列がどうしても入らない狭い幅だけ、操作を次の行の右に回す。 */
 .download-row { flex-wrap: wrap; padding: 3px 0; }
@@ -1945,6 +1952,9 @@ details.generic summary { cursor: pointer; color: var(--text-secondary); }
   padding: var(--setup-pad-y) var(--space-4) 0;
 }
 .setup-card { max-width: 640px; margin: 0 auto var(--setup-pad-y); padding: 32px; border-radius: var(--radius-lg); }
+.setup-card-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); margin-bottom: var(--space-2); }
+.setup-card-head .meta { margin: 0; }
+.setup-dismiss-button { padding: 4px 10px; font-size: 12px; }
 .setup-card h1 { margin: 0 0 var(--space-3); font-size: 28px; letter-spacing: -0.03em; }
 /* 説明が長い手順でも、進む・戻るを表示域の下端に残す。 */
 .setup-card .setup-actions {
@@ -2707,8 +2717,11 @@ details.generic summary { cursor: pointer; color: var(--text-secondary); }
 .browser-status { min-height: 24px; box-sizing: border-box; padding: 3px 10px; font-size: 12px; overflow-wrap: anywhere; }
 .browser-chrome { container-type: inline-size; }
 @container (max-width: 520px) {
-  .browser-navigation .browser-import { display: none; }
-  .browser-navigation > .browser-home { display: none; }
+  .browser-chrome.embedded .browser-navigation .browser-import,
+  .browser-chrome.embedded .browser-navigation > .browser-home { display: none; }
+  .browser-chrome:not(.embedded) .browser-navigation { flex-wrap: wrap; height: auto; min-height: 44px; row-gap: 4px; padding-block: 4px; }
+  .browser-chrome:not(.embedded) .browser-navigation > .browser-address { order: 1; flex: 1 0 100%; min-width: 0; }
+  .browser-chrome:not(.embedded) .browser-navigation > .browser-address + * { margin-left: auto; }
 }
 @container (max-width: 360px) { .browser-address > button { display: none; } }
 /* 狭い操作バー（既定幅の右パネルなど）では、アドレス欄を2行目に1行で置き、ホスト名を読める幅にする。
@@ -2889,7 +2902,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible,
 @container (max-width: 800px) {
   .settings-nav-pane {
     position: sticky;
-    top: 0;
+    top: var(--topbar-height, 8px);
     z-index: 3;
     margin-bottom: var(--space-3);
     padding-top: var(--space-2);
@@ -2954,7 +2967,15 @@ input:focus-visible, select:focus-visible, textarea:focus-visible,
 .auto-avatar-chip:hover button, .auto-avatar-chip:focus-within button { opacity: 1; }
 .auto-avatar-results { display: flex; flex-wrap: wrap; gap: 6px; max-height: 160px; overflow: auto; }
 @media (hover: none) { .auto-avatar-chip button { opacity: 1; } }
-.browser-auto-resume { position: fixed; bottom: 16px; left: 24px; z-index: 30; }
+.browser-auto-resume {
+  position: fixed;
+  bottom: 16px;
+  left: calc(var(--resume-left, 0px) + 16px);
+  z-index: 26;
+  background: var(--surface);
+  box-shadow: var(--shadow), inset 0 0 0 1px var(--control-border);
+}
+html.has-setup-guide .browser-auto-resume { bottom: calc(var(--setup-guide-height, 0px) + 20px); }
 
 .asset-updates { display: grid; gap: 12px; }
 .asset-update-summary {
@@ -3019,6 +3040,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible,
 .setup-guide-card .setup-guide-heading .meta { margin: 0; }
 .setup-guide-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; }
 .setup-guide-toggle { flex: 0 0 auto; }
+.setup-guide-head-actions { display: flex; align-items: center; gap: var(--space-1); flex: 0 0 auto; }
 /* 手順の状態。「次へ」を押しただけで完了に見えないよう、未実施・処理中・完了を文字で出す。 */
 .setup-guide-card .setup-status { display: flex; align-items: baseline; gap: var(--space-2); margin: var(--space-2) 0 var(--space-3); color: var(--text-note); font-size: 14px; line-height: 1.5; }
 .setup-status-text { min-width: 0; }

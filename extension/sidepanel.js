@@ -279,12 +279,13 @@ function downloadRows() {
   }
   for (const entry of (state.stored.downloadLog || []).slice(0, 10)) {
     const done = entry.state === "done";
+    const failed = entry.state === "error";
     rows.push(h("div", { class: "item" },
       h("div", { class: "file" },
         h("b", { text: entry.filename, title: entry.filename }),
         h("span", { class: done ? "" : "warn", text: [entry.variation, entry.message].filter(Boolean).join("・") }),
       ),
-      ui.chip(done ? "完了" : "送信待ち", done ? "good" : "warn"),
+      ui.chip(done ? "完了" : failed ? "失敗" : "送信待ち", done ? "good" : "warn"),
     ));
   }
   return rows;
@@ -298,7 +299,7 @@ function pendingRows() {
       : entry.notice?.filename || "ダウンロードしたファイル";
     const reason = entry.token !== token
       ? "前のペアリングコードのときの記録です。そのコードに戻すまでアプリへ送りません"
-      : state.stored.deliveryError || "アプリの起動を待っています";
+      : entry.lastError || state.stored.deliveryError || "アプリの起動を待っています";
     return h("div", { class: "item" }, h("div", { class: "file" }, h("b", { text: name, title: name }), h("span", { text: reason })));
   });
 }
@@ -321,8 +322,19 @@ function historyRows() {
 function logParts() {
   const parts = [];
   const downloads = downloadRows();
-  if (downloads.length) parts.push(h("span", { class: "sec", text: "ダウンロード" }), h("section", { class: "card" }, h("div", { class: "list" }, downloads)));
   const pending = pendingRows();
+  const error = state.stored.deliveryError || "";
+  const shownInLogs = (state.stored.downloadLog || []).slice(0, 10).some((entry) => entry.message === error);
+  if (error && pending.length === 0 && !shownInLogs) {
+    downloads.unshift(h("div", { class: "item" },
+      h("div", { class: "file" },
+        h("b", { text: "ダウンロードの確認" }),
+        h("span", { class: "warn", text: error }),
+      ),
+      ui.chip("注意", "warn"),
+    ));
+  }
+  if (downloads.length) parts.push(h("span", { class: "sec", text: "ダウンロード" }), h("section", { class: "card" }, h("div", { class: "list" }, downloads)));
   if (pending.length) {
     parts.push(
       h("span", { class: "sec num", text: `アプリへ未送信 ${pending.length} 件` }),

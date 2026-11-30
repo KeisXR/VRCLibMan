@@ -141,7 +141,11 @@ function parseRoute(hash: string): Route {
   if (parts[0] === "settings" && parts[1] === "agent-permissions") {
     return { page: "settings", id: "agent-permissions" };
   }
-  if (parts[0] === "search" || parts[0] === "import" || parts[0] === "settings" || parts[0] === "projects") {
+  if (parts[0] === "import") {
+    if (parts[1] === "item" && parts[2]) return { page: "import", focus: decodePart(parts[2]) };
+    return { page: "import" };
+  }
+  if (parts[0] === "search" || parts[0] === "settings" || parts[0] === "projects") {
     return { page: parts[0] };
   }
   return { page: "avatars" };
@@ -395,20 +399,26 @@ export default function App() {
         </nav>}
         {route.page === "classification-log" && <ClassificationLogPage boothId={route.id} />}
         {route.page === "asset-update-log" && <AssetUpdateLogPage onAcknowledge={acknowledgeAssetUpdate} />}
-        {route.page === "import" && <ImportPage />}
+        {route.page === "import" && <ImportPage focusBoothId={route.focus} />}
         {route.page === "settings" && (route.id === "agent-permissions" ? <AgentPermissionsPage /> : <SettingsPage />)}
       </main>
     ),
     [route, density, pendingAssetUpdates, pendingUpdateLabel, acknowledgeAssetUpdate],
   );
 
+  const topbarAlerts = (
+    <>
+      {error && <ErrorBanner key={error.id} error={error} onDismiss={dismissError} onRemoved={removeError} />}
+      {notice && <NoticeBanner key={notice.id} notice={notice} onDismiss={dismissNotice} onAction={runNoticeAction} onRemoved={removeNotice} />}
+      <ProgressStripBar strip={strip} />
+    </>
+  );
+
   const mainPane = (
     <div className="main" ref={contentRef} hidden={layout.panelMaximized}>
       <div className="topbar" ref={topbarRef}>
         <RightPanelLauncher panel={rightPanel} />
-        {error && <ErrorBanner key={error.id} error={error} onDismiss={dismissError} onRemoved={removeError} />}
-        {notice && <NoticeBanner key={notice.id} notice={notice} onDismiss={dismissNotice} onAction={runNoticeAction} onRemoved={removeNotice} />}
-        <ProgressStripBar strip={strip} />
+        {!layout.panelMaximized && topbarAlerts}
       </div>
       {routeContent}
     </div>
@@ -449,20 +459,28 @@ export default function App() {
     );
   }, [refresh, notify]);
 
+  const dismissSetup = useCallback(() => {
+    setSetupComplete(true);
+    refresh();
+  }, [refresh]);
+
+  const railInset = (collapsed ? UI_RAIL_COLLAPSED_WIDTH : layout.railWidth) + UI_SEPARATOR_PX;
+
   return (
     <AppUpdaterProvider>
     <ShellContext.Provider value={shell}>
     <DownloadsProvider value={downloads}>
     <RightPanelProvider value={rightPanel}>
-      <BrowserAutoClassification />
+      <BrowserAutoClassification railInset={railInset} />
       <AssetUpdatePrompt />
       {setupComplete === false && (
         <SetupWizard
           onRefresh={refresh}
           onDone={finishSetup}
+          onDismiss={dismissSetup}
           stats={stats}
           progress={progressBoard}
-          railInset={(collapsed ? UI_RAIL_COLLAPSED_WIDTH : layout.railWidth) + UI_SEPARATOR_PX}
+          railInset={railInset}
         />
       )}
       <div className="app app-shell" style={layout.gridStyle} {...layout.railMotionAttrs}>
@@ -628,6 +646,7 @@ export default function App() {
           canDock={!layout.narrow}
           width={layout.panelWidth}
           maxWidth={layout.panelMax}
+          topbar={layout.panelMaximized ? topbarAlerts : undefined}
         />
       </div>
     </RightPanelProvider>

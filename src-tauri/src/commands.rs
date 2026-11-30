@@ -2033,7 +2033,7 @@ pub(crate) fn project_suggestions(
             }
         }
     }
-    items.sort_by_key(|item| std::cmp::Reverse(item.local_file_count));
+    items.sort_by_key(|item| std::cmp::Reverse(crate::view::available_local_file_count(item)));
     Ok(ProjectSuggestions {
         scanned: true,
         items,

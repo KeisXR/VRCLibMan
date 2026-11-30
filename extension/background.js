@@ -582,9 +582,25 @@ async function markLog(notificationId, state, message) {
   });
 }
 
+async function addDownloadErrorLog(id, filename, variation, boothId, message) {
+  const { downloadLog } = await chrome.storage.local.get({ downloadLog: [] });
+  const filtered = downloadLog.filter((row) => row.id !== id);
+  await chrome.storage.local.set({
+    downloadLog: [{
+      id,
+      filename: filename || "ダウンロードしたファイル",
+      variation: variation || "",
+      boothId: boothId || "",
+      state: "error",
+      message,
+      at: new Date().toISOString(),
+    }, ...filtered].slice(0, 30),
+  });
+}
+
 async function flush() {
   const stored = await settings();
-  if (!stored.pairingToken) return;
+  if (!stored.pairingToken || stored.pendingDeliveries.length === 0) return;
   let failure = "";
   for (const entry of stored.pendingDeliveries) {
     if (entry.token !== normalized(stored.pairingToken)) continue;
@@ -606,6 +622,10 @@ async function flush() {
       await chrome.storage.local.set({ pendingDeliveries: current.pendingDeliveries.filter((row) => row.id !== entry.id) });
     } catch (error) {
       failure ||= error.message;
+      const current = await settings();
+      await chrome.storage.local.set({
+        pendingDeliveries: current.pendingDeliveries.map((row) => row.id === entry.id ? { ...row, lastError: error.message } : row),
+      });
       if (entry.kind !== "checkout") await markLog(entry.notice?.notificationId, "pending", error.message);
     }
   }
@@ -671,11 +691,18 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
 async function handleDownload(item) {
   if (item?.state === "interrupted") {
     const stored = await settings();
-    if (stored.downloadIntents.some((row) => row.downloadId === item.id)) {
+    const intent = stored.downloadIntents.find((row) => row.downloadId === item.id);
+    if (intent) {
+      const reason = item.canResume
+        ? "取得が中断しました。ブラウザのダウンロード画面で再開してください。"
+        : "取得が中止されました。必要ならファイルを選び直してください。";
       await chrome.storage.local.set({
         downloadIntents: item.canResume ? stored.downloadIntents : stored.downloadIntents.filter((row) => row.downloadId !== item.id),
-        deliveryError: item.canResume ? "取得が中断しました。ブラウザのダウンロード画面で再開してください。" : "取得が中止されました。必要ならファイルを選び直してください。",
+        deliveryError: reason,
       });
+      if (!item.canResume) {
+        await addDownloadErrorLog(`interrupted-${item.id}`, intent.file.filename, intent.file.variation, intent.product.boothId, reason);
+      }
     }
     return;
   }
@@ -687,10 +714,18 @@ async function handleDownload(item) {
   // Staged product ID must agree with the exact clicked file's product.
   if (intent && intent.product.boothId !== notice.boothId) return;
   if (/^(text\/html|application\/xhtml\+xml)(?:;|$)/i.test(item.mime || "")) {
+    const reason = "ファイルの代わりにログイン画面などが届きました。BOOTH にログインしているか確認してください。";
     await chrome.storage.local.set({
-      deliveryError: "ファイルの代わりにログイン画面などが届きました。BOOTH にログインしているか確認してください。",
+      deliveryError: reason,
       downloadIntents: stored.downloadIntents.filter((row) => row.id !== intent?.id),
     });
+    await addDownloadErrorLog(
+      `html-${item.id}`,
+      intent?.file.filename || notice.filename,
+      intent?.file.variation || "",
+      notice.boothId,
+      reason,
+    );
     return;
   }
   if (!intent) {

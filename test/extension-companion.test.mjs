@@ -156,6 +156,7 @@ test('reconcile recovers complete downloads after shutdown before the completion
 test('HTML login responses are not registered as asset files',async()=>{
   const w=worker();await w.message({type:'start-download',tabId:1,downloadableId:'555555'});w.items[0].mime='text/html';await w.finish();
   assert.equal(w.sent.length,0);assert.equal(w.data.pendingDeliveries?.length || 0,0);assert.match(w.data.deliveryError,/ログイン画面などが届きました/);
+  assert.equal(w.data.downloadLog[0].state,'error');assert.match(w.data.downloadLog[0].message,/ログイン画面などが届きました/);
 });
 test('status queries come from our BOOTH page or our own pages, and the token never goes to the page',async()=>{
   const w=worker({},[],{app:{'/product-status':()=>({products:[{boothId:'123456',registered:true}]})}});

@@ -1069,6 +1069,17 @@ fn edition_unset(
         && scope.is_none_or(|choice| choice.mode == "unknown")
 }
 
+/// `downloads`（BOOTH のファイル一覧）のうち手元にある件数と、`downloads` 外のスキャン済み
+/// ファイル件数（`local_file_count`）の合計。Unity 連携などで「手元にファイルがあるか」を数えるときに使う。
+pub(crate) fn available_local_file_count(item: &ItemView) -> u32 {
+    let downloaded = item
+        .downloads
+        .iter()
+        .filter(|file| file.state == FilePlace::Local)
+        .count() as u32;
+    downloaded.saturating_add(item.local_file_count)
+}
+
 fn item_view(
     snapshot: &Snapshot,
     lookup: &Lookup<'_>,
@@ -2164,5 +2175,62 @@ mod tests {
         // Nothing new was found: nothing to receive again.
         snapshot.file_watches.clear();
         assert!(update_download_targets(&snapshot, &[request("A", "Outfit_A_v1.zip")]).is_empty());
+    }
+
+    #[test]
+    fn available_local_files_counts_both_booth_downloads_and_scanned_extras() {
+        let mut snapshot = sample();
+        let target = product("1000", "衣装", Some(Category::Outfit), false);
+        snapshot.products.push(target.clone());
+        snapshot.download_rows.push(DownloadFact {
+            booth_id: "1000".into(),
+            variation: String::new(),
+            filename: "outfit.zip".into(),
+            size_bytes: Some(100),
+            downloaded: true,
+            local_path: Some("L/1000/outfit.zip".into()),
+            downloadable_id: Some("9001".into()),
+        });
+        snapshot.placed_downloads.push(PlacedDownload {
+            booth_id: "1000".into(),
+            variation: String::new(),
+            filename: "outfit.zip".into(),
+            size_bytes: Some(100),
+            downloadable_id: Some("9001".into()),
+            state: FilePlace::Local,
+            local_path: Some("L/1000/outfit.zip".into()),
+            remote_path: None,
+        });
+        snapshot.files.push(LocalFile {
+            path: "L/1000/outfit.zip".into(),
+            filename: "outfit.zip".into(),
+            is_dir: false,
+            size: 100,
+            linked_product_id: Some("1000".into()),
+            candidate_product_id: None,
+            match_score: 1.0,
+            link_source: Some("auto".into()),
+        });
+        snapshot.files.push(LocalFile {
+            path: "L/1000/bonus.unitypackage".into(),
+            filename: "bonus.unitypackage".into(),
+            is_dir: false,
+            size: 50,
+            linked_product_id: Some("1000".into()),
+            candidate_product_id: None,
+            match_score: 1.0,
+            link_source: Some("auto".into()),
+        });
+        let lookup = Lookup::new(&snapshot);
+        let item = item_view(&snapshot, &lookup, &target, false);
+        assert_eq!(
+            item.local_file_count, 1,
+            "scanned duplicate of download row stays deduplicated for card list"
+        );
+        assert_eq!(
+            available_local_file_count(&item),
+            2,
+            "Unity bridge sees both downloaded and extra local files"
+        );
     }
 }
