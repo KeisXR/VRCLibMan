@@ -531,9 +531,14 @@ export function BrowserChrome({
             >
               <MoreGlyph />
             </button>
-            {moreOpen && createPortal(
-              <div ref={morePopover} className="account-popover browser-more-popover" role="menu" aria-label="ブラウザのメニュー"
-                style={{ top: (moreRef.current?.getBoundingClientRect().bottom ?? 0) + 6, right: Math.max(8, window.innerWidth - (moreRef.current?.getBoundingClientRect().right ?? window.innerWidth)) }}>
+            {moreOpen && (() => {
+              const rect = moreRef.current?.getBoundingClientRect();
+              const viewWidth = typeof window !== "undefined" && Number.isFinite(window.innerWidth) && window.innerWidth > 0 ? window.innerWidth : 1280;
+              const rightEdge = rect && Number.isFinite(rect.right) ? rect.right : viewWidth;
+              const bottomEdge = rect && Number.isFinite(rect.bottom) ? rect.bottom : 40;
+              return createPortal(
+                <div ref={morePopover} className="account-popover browser-more-popover" role="menu" aria-label="ブラウザのメニュー"
+                  style={{ top: bottomEdge + 6, right: Math.max(8, viewWidth - rightEdge) }}>
                 <div className="browser-more-row" role="group" aria-label="ズーム">
                   <span className="browser-more-label">ズーム</span>
                   <div className="browser-more-zoom">
@@ -627,7 +632,8 @@ export function BrowserChrome({
                   </>
                 )}
               </div>, document.body
-            )}
+              );
+            })()}
           </div>
         )}
       </div>

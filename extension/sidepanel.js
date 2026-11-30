@@ -266,9 +266,12 @@ function downloadRows() {
     const item = state.progress.get(intent.downloadId);
     const total = Number(item?.totalBytes) > 0 ? Number(item.totalBytes) : 0;
     const received = Number(item?.bytesReceived) || 0;
-    const detail = total
+    const bytes = total
       ? `${shared.formatBytes(received)} / ${shared.formatBytes(total)}（${Math.round((received / total) * 100)}%）`
-      : item?.state === "interrupted" ? "中断しました。ブラウザのダウンロード画面で再開できます" : "取得しています";
+      : "";
+    const detail = item?.state === "interrupted"
+      ? ["中断しました。ブラウザのダウンロード画面で再開できます", bytes].filter(Boolean).join("・")
+      : bytes || "取得しています";
     rows.push(h("div", { class: "item" },
       h("div", { class: "file" },
         h("b", { text: intent.file.filename, title: intent.file.filename }),
@@ -279,12 +282,13 @@ function downloadRows() {
   }
   for (const entry of (state.stored.downloadLog || []).slice(0, 10)) {
     const done = entry.state === "done";
+    const failed = entry.state === "error";
     rows.push(h("div", { class: "item" },
       h("div", { class: "file" },
         h("b", { text: entry.filename, title: entry.filename }),
         h("span", { class: done ? "" : "warn", text: [entry.variation, entry.message].filter(Boolean).join("・") }),
       ),
-      ui.chip(done ? "完了" : "送信待ち", done ? "good" : "warn"),
+      ui.chip(done ? "完了" : failed ? "失敗" : "送信待ち", done ? "good" : "warn"),
     ));
   }
   return rows;
@@ -298,7 +302,7 @@ function pendingRows() {
       : entry.notice?.filename || "ダウンロードしたファイル";
     const reason = entry.token !== token
       ? "前のペアリングコードのときの記録です。そのコードに戻すまでアプリへ送りません"
-      : state.stored.deliveryError || "アプリの起動を待っています";
+      : entry.lastError || state.stored.deliveryError || "アプリの起動を待っています";
     return h("div", { class: "item" }, h("div", { class: "file" }, h("b", { text: name, title: name }), h("span", { text: reason })));
   });
 }
@@ -321,8 +325,8 @@ function historyRows() {
 function logParts() {
   const parts = [];
   const downloads = downloadRows();
-  if (downloads.length) parts.push(h("span", { class: "sec", text: "ダウンロード" }), h("section", { class: "card" }, h("div", { class: "list" }, downloads)));
   const pending = pendingRows();
+  if (downloads.length) parts.push(h("span", { class: "sec", text: "ダウンロード" }), h("section", { class: "card" }, h("div", { class: "list" }, downloads)));
   if (pending.length) {
     parts.push(
       h("span", { class: "sec num", text: `アプリへ未送信 ${pending.length} 件` }),

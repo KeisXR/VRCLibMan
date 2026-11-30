@@ -528,9 +528,11 @@ namespace VRCLibMan.Editor
                 {
                     DrawThumb(item.boothId);
                     EditorGUILayout.LabelField(item.title, EditorStyles.wordWrappedLabel);
-                    using (new EditorGUI.DisabledScope(pending != null || item.files == 0))
+                    // 索引で「入っていない」と分かった商品だけが並ぶ。リモートにだけある商品も取り込めるよう、
+                    // 「ライブラリを探す」と同じく押せるままにする（無ければ次の画面で伝える）。
+                    using (new EditorGUI.DisabledScope(pending != null))
                     {
-                        if (GUILayout.Button(item.files == 0 ? "ファイルなし" : "取り込む…", GUILayout.Width(80))) StartImport(item.boothId, item.title);
+                        if (GUILayout.Button("取り込む…", GUILayout.Width(80))) StartImport(item.boothId, item.title);
                     }
                 }
             }

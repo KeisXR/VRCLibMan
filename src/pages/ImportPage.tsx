@@ -49,7 +49,14 @@ function StaleReclassifyRow({ busy, onExtract }: { busy: boolean; onExtract: () 
   );
 }
 
-export function ImportPage() {
+export function ImportPage({
+  focusBoothId,
+  focusRequest = 0,
+}: {
+  focusBoothId?: string;
+  /** 同じ `focusBoothId` でもう一度開くよう頼まれるたびに変わる値（拡張の「アプリで開く」の押し直し）。 */
+  focusRequest?: number;
+} = {}) {
   const { revision, refresh, notify, fail, builtinBrowser } = useShell();
   const [libraryFolder, setLibraryFolder] = useState("");
   const [existingRoot, setExistingRoot] = useState("");
@@ -81,6 +88,13 @@ export function ImportPage() {
     setManageOpen(true);
     scrollToAnchor("import-exclusions", { smooth: true });
   }
+
+  useEffect(() => {
+    if (!focusBoothId) return;
+    setManageFilter("active");
+    setManageOpen(true);
+    scrollToAnchor("import-exclusions", { smooth: true });
+  }, [focusBoothId, focusRequest]);
   const [staged, setStaged] = useState<StagedDownload[]>([]);
 
   useEffect(() => {
@@ -566,7 +580,7 @@ export function ImportPage() {
             onToggle={(event) => setManageOpen(event.currentTarget.open)}
           >
             <summary>商品を管理・除外</summary>
-            <ProductExclusions filter={manageFilter} onFilterChange={setManageFilter} />
+            <ProductExclusions filter={manageFilter} onFilterChange={setManageFilter} focusBoothId={focusBoothId} focusRequest={focusRequest} />
           </details>
         </section>
         <section className="settings-section">

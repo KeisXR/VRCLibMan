@@ -574,13 +574,15 @@ export function RightPanelLauncher({ panel }: { panel: RightPanelShell }) {
 function AddTabMenu({ panel }: { panel: RightPanelValue }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
   const kinds = RIGHT_PANEL_KINDS.filter((kind) => kindAvailable(kind, panel.gates));
 
   useEffect(() => {
     if (!open) return;
-    rootRef.current?.querySelector<HTMLButtonElement>("[role='menuitem']")?.focus();
+    popoverRef.current?.querySelector<HTMLButtonElement>("[role='menuitem']")?.focus();
     const onPointer = (event: PointerEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
+      const target = event.target as Node;
+      if (!rootRef.current?.contains(target) && !popoverRef.current?.contains(target)) setOpen(false);
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
@@ -597,6 +599,53 @@ function AddTabMenu({ panel }: { panel: RightPanelValue }) {
     };
   }, [open]);
 
+  const anchor = open ? rootRef.current?.getBoundingClientRect() : null;
+  const viewWidth = typeof window !== "undefined" && window.innerWidth > 0 ? window.innerWidth : 1280;
+  const viewHeight = typeof window !== "undefined" && window.innerHeight > 0 ? window.innerHeight : 800;
+  const menuLeft = anchor ? Math.max(8, Math.min(anchor.right - 168, viewWidth - 176)) : 8;
+  const menuTop = anchor ? Math.min(anchor.bottom + 4, Math.max(8, viewHeight - 160)) : 8;
+  const menuContent = (
+    <div
+      ref={popoverRef}
+      className="account-popover right-panel-popover"
+      role="menu"
+      aria-label="追加するタブ"
+      style={anchor ? { top: menuTop, left: menuLeft } : undefined}
+    >
+      {kinds.map((kind) => {
+        const exists = panel.tabs.tabs.some((tab) => tab.kind === kind);
+        const info = RIGHT_PANEL_KIND_INFO[kind];
+        return (
+          <button
+            key={kind}
+            type="button"
+            role="menuitem"
+            disabled={!canAddTab(panel.tabs, kind, panel.gates)}
+            onClick={() => {
+              setOpen(false);
+              panel.openKind(kind);
+            }}
+          >
+            {info.label}
+            {info.singleton && exists && <span className="meta">表示中</span>}
+          </button>
+        );
+      })}
+      {pageTabsAllowed(panel.gates) && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            setOpen(false);
+            panel.openPage();
+          }}
+        >
+          ブラウザ
+        </button>
+      )}
+    </div>
+  );
+
   return (
     <div className="right-panel-menu" ref={rootRef}>
       <button
@@ -610,41 +659,7 @@ function AddTabMenu({ panel }: { panel: RightPanelValue }) {
       >
         <PlusGlyph />
       </button>
-      {open && (
-        <div className="account-popover right-panel-popover" role="menu" aria-label="追加するタブ">
-          {kinds.map((kind) => {
-            const exists = panel.tabs.tabs.some((tab) => tab.kind === kind);
-            const info = RIGHT_PANEL_KIND_INFO[kind];
-            return (
-              <button
-                key={kind}
-                type="button"
-                role="menuitem"
-                disabled={!canAddTab(panel.tabs, kind, panel.gates)}
-                onClick={() => {
-                  setOpen(false);
-                  panel.openKind(kind);
-                }}
-              >
-                {info.label}
-                {info.singleton && exists && <span className="meta">表示中</span>}
-              </button>
-            );
-          })}
-          {pageTabsAllowed(panel.gates) && (
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setOpen(false);
-                panel.openPage();
-              }}
-            >
-              ブラウザ
-            </button>
-          )}
-        </div>
-      )}
+      {open && (typeof document !== "undefined" ? createPortal(menuContent, document.body) : menuContent)}
     </div>
   );
 }
@@ -1026,12 +1041,14 @@ const PanelSurface = memo(function PanelSurface({
   dockable = false,
   onDismiss,
   headStart,
+  topbar,
 }: {
   panel: RightPanelValue;
   floating: boolean;
   dockable?: boolean;
   onDismiss: () => void;
   headStart?: ReactNode;
+  topbar?: ReactNode;
 }) {
   return (
     <aside
@@ -1039,6 +1056,7 @@ const PanelSurface = memo(function PanelSurface({
       id="right-panel"
       aria-label="右パネル"
     >
+      {panel.maximized && topbar ? <div className="topbar right-panel-topbar">{topbar}</div> : null}
       <PanelHeader panel={panel} floating={floating} dockable={dockable} onDismiss={onDismiss} start={headStart} />
       <PanelBody panel={panel} floating={floating} />
     </aside>
@@ -1232,6 +1250,7 @@ export function RightPanelColumn({
   canDock = false,
   width,
   maxWidth,
+  topbar,
 }: {
   panel: RightPanelShell;
   docked: boolean;
@@ -1239,6 +1258,8 @@ export function RightPanelColumn({
   canDock?: boolean;
   width: number;
   maxWidth: number;
+  /** 全面表示中に `.main` の代わりに出す上部バナー・進捗帯。 */
+  topbar?: ReactNode;
 }) {
   const panel = useRightPanel();
   if (!shell.open) return null;
@@ -1257,7 +1278,7 @@ export function RightPanelColumn({
           onReset={shell.resetWidth}
         />
       )}
-      <PanelSurface panel={panel} floating={false} onDismiss={panel.close} />
+      <PanelSurface panel={panel} floating={false} onDismiss={panel.close} topbar={topbar} />
     </>
   );
 }

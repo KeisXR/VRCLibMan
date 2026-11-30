@@ -199,12 +199,14 @@ function useWindowSize() {
 
 export function SetupWizard({
   onDone,
+  onDismiss,
   onRefresh,
   stats,
   progress,
   railInset = 0,
 }: {
   onDone: () => void;
+  onDismiss?: () => void;
   onRefresh: () => void;
   stats: LibraryStats | null;
   progress: ProgressBoard;
@@ -263,6 +265,27 @@ export function SetupWizard({
     };
   }, [step]);
 
+  // 終了と起動の手順に入ったら、すでに有効化されている常駐・自動起動の設定を初期選択に反映する。
+  useEffect(() => {
+    if (step !== "presence") return;
+    let alive = true;
+    void api.settings().then(
+      (value) => {
+        if (!alive) return;
+        if (value.backgroundMode) {
+          setBackgroundChoice("on");
+          setLoginChoice(value.launchAtLogin ? "on" : "off");
+        }
+      },
+      (err: unknown) => {
+        if (alive) setMessage(errorText(err));
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, [step]);
+
   async function pickStorage() {
     setMessage("");
     try {
@@ -302,9 +325,7 @@ export function SetupWizard({
   }
 
   async function savePresence(backgroundMode: boolean, launchAtLogin: boolean) {
-    const settings = await api.settings();
-    await api.saveSettings({
-      ...settings,
+    await api.updateSettings({
       backgroundMode,
       launchAtLogin: backgroundMode && launchAtLogin,
     });
@@ -325,7 +346,18 @@ export function SetupWizard({
   async function chooseLater() {
     setMessage("");
     try {
-      await savePresence(false, false);
+      await api.completeSetup();
+      onDone();
+    } catch (err) {
+      setMessage(errorText(err));
+    }
+  }
+
+  async function dismissSetup() {
+    setMessage("");
+    try {
+      await api.completeSetup();
+      (onDismiss ?? onDone)();
     } catch (err) {
       setMessage(errorText(err));
     }
@@ -422,9 +454,14 @@ export function SetupWizard({
               <p className="meta">{setupStepLabel(step)}</p>
               {collapsed ? <strong className="setup-guide-title">{current.title}</strong> : <h1>{current.title}</h1>}
             </div>
-            <button className="setup-guide-toggle button secondary" type="button" onClick={() => setCollapsed(!collapsed)} aria-expanded={!collapsed}>
-              {collapsed ? "手順を表示" : "折りたたむ"}
-            </button>
+            <div className="setup-guide-head-actions">
+              <button className="setup-guide-toggle button secondary" type="button" onClick={() => setCollapsed(!collapsed)} aria-expanded={!collapsed}>
+                {collapsed ? "手順を表示" : "折りたたむ"}
+              </button>
+              <button className="button secondary setup-dismiss-button" type="button" onClick={() => void dismissSetup()}>
+                セットアップを閉じる
+              </button>
+            </div>
           </div>
           {status && (
             <p className={`setup-status ${status.state}`} role="status">
@@ -447,7 +484,12 @@ export function SetupWizard({
   return (
     <div className="setup-screen">
       <div className="setup-card panel">
-        <p className="meta">{step === "intro" ? "初回セットアップ" : setupStepLabel(step)}</p>
+        <div className="setup-card-head">
+          <p className="meta">{step === "intro" ? "初回セットアップ" : setupStepLabel(step)}</p>
+          <button className="button secondary setup-dismiss-button" type="button" onClick={() => void dismissSetup()}>
+            セットアップを閉じる
+          </button>
+        </div>
         <h1>
           {step === "intro"
             ? "VRCLibMan へようこそ"
@@ -581,7 +623,7 @@ export function SetupWizard({
             <p className="meta">
               自動起動は、バックグラウンドで続ける場合に選べます。
             </p>
-            <p className="meta">設定はあとから変更できます。「あとで設定する」を選ぶと、バックグラウンド動作と自動起動をオフにして完了します。</p>
+            <p className="meta">設定はあとから変更できます。「あとで設定する」を選ぶと、現在の設定を変えずに完了します。</p>
             {message && <p className="note-strong" role="alert">{message}</p>}
             <div className="row-actions setup-actions">
               <button className="button" type="button" onClick={() => setStep("storage")}>戻る</button>

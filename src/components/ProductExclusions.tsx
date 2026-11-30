@@ -81,6 +81,13 @@ export function ExcludeProductButton({
     }
   }, [open, naming]);
 
+  useLayoutEffect(() => {
+    if (open && !picking && !naming && holdFocus.current) {
+      (container.current?.querySelector<HTMLElement>('[role="menuitem"]') ?? trigger.current)?.focus();
+      holdFocus.current = false;
+    }
+  }, [open, picking, naming]);
+
   async function register(name?: string) {
     setBusy(true);
     try {
@@ -253,7 +260,16 @@ export function ExcludeProductButton({
               </button>
             ))}
           </div>
-          <button className="button" type="button" onClick={() => setPicking(false)}>戻る</button>
+          <button
+            className="button"
+            type="button"
+            onClick={() => {
+              holdFocus.current = true;
+              setPicking(false);
+            }}
+          >
+            戻る
+          </button>
         </div>
       )}
       {open && naming && (
@@ -282,6 +298,7 @@ export function ExcludeProductButton({
               maxLength={80}
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                 if (event.key === "Enter" && draft.trim()) void register(draft);
               }}
             />
@@ -289,7 +306,16 @@ export function ExcludeProductButton({
           <button className="button" type="button" disabled={busy || !draft.trim()} onClick={() => void register(draft)}>
             登録
           </button>
-          <button className="button" type="button" onClick={() => setNaming(false)}>戻る</button>
+          <button
+            className="button"
+            type="button"
+            onClick={() => {
+              holdFocus.current = true;
+              setNaming(false);
+            }}
+          >
+            戻る
+          </button>
         </div>
       )}
       {editing && <ProductEditDialog boothId={boothId} onClose={closeEditor} />}
@@ -306,7 +332,15 @@ export type ManagedProductFilter = "all" | "active" | "uncategorized" | "exclude
 export function ProductExclusions({
   filter: controlledFilter,
   onFilterChange,
-}: { filter?: ManagedProductFilter; onFilterChange?: (filter: ManagedProductFilter) => void } = {}) {
+  focusBoothId,
+  focusRequest = 0,
+}: {
+  filter?: ManagedProductFilter;
+  onFilterChange?: (filter: ManagedProductFilter) => void;
+  focusBoothId?: string;
+  /** 同じ商品をもう一度開くよう頼まれるたびに変わる値。閉じた分類編集を開き直す。 */
+  focusRequest?: number;
+} = {}) {
   const { revision, refresh, notify, fail } = useShell();
   const [products, setProducts] = useState<ManagedProduct[] | null>(null);
   const [query, setQuery] = useState("");
@@ -320,6 +354,12 @@ export function ProductExclusions({
   const [editing, setEditing] = useState<string | null>(null);
   const closeEditor = useCallback(() => setEditing(null), []);
   const needle = useDeferredValue(query.trim().toLocaleLowerCase("ja"));
+
+  useEffect(() => {
+    if (!focusBoothId) return;
+    setQuery(focusBoothId);
+    setEditing(focusBoothId);
+  }, [focusBoothId, focusRequest]);
 
   useEffect(() => {
     let alive = true;

@@ -716,7 +716,14 @@ export function ItemCard({
       aria-current={selected ? "true" : undefined}
       tabIndex={selectable ? (tabStop ? 0 : -1) : undefined}
       draggable={movable}
-      onClick={() => onSelect?.()}
+      onClick={(event) => {
+        if (!onSelect) return;
+        const target = event.target;
+        if (target instanceof Element && target.closest("button:not(.presence), a, input, textarea, select, summary, label, [role='menu'], [role='dialog']")) return;
+        const selection = typeof window !== "undefined" ? window.getSelection?.() : null;
+        if (selection && !selection.isCollapsed && event.currentTarget.contains(selection.anchorNode)) return;
+        onSelect();
+      }}
       onKeyDown={(event) => {
         if (!onSelect) return;
         if (event.key !== " " && event.key !== "Spacebar") return;
@@ -981,12 +988,7 @@ function DownloadRow({
   const savedPath = file.state === "local" && file.localPath ? file.localPath : finished;
   const offer = file.state === "missing" && canReceive && !finished;
   return (
-    <li
-      className={`download-row ${file.state}${offer && !running ? " can-receive" : ""}`}
-      onClick={() => {
-        if (offer && !running) receive(file);
-      }}
-    >
+    <li className={`download-row ${file.state}`}>
       <div>
         <span className="download-name">{file.filename}</span>
         {file.isNew ? <span className="badge new-file">新しいファイル</span> : null}
@@ -1027,12 +1029,28 @@ function DownloadRow({
           <UnityOpenButton className="button secondary" target={{ path: file.localPath, boothId: item.boothId }} notify={notify} fail={fail} />
         )}
         {file.state === "local" && item.remoteConfigured && item.remoteReachable && (
-          <button className="button secondary" type="button" disabled={busy === file.filename} onClick={() => push(file)}>
+          <button
+            className="button secondary"
+            type="button"
+            disabled={busy === file.filename}
+            onClick={(event) => {
+              event.stopPropagation();
+              push(file);
+            }}
+          >
             {busy === file.filename ? "コピー中" : "リモートへコピー"}
           </button>
         )}
         {file.state === "remote" && item.remoteChecked && (
-          <button className="button secondary" type="button" disabled={busy === file.filename} onClick={() => pull(file)}>
+          <button
+            className="button secondary"
+            type="button"
+            disabled={busy === file.filename}
+            onClick={(event) => {
+              event.stopPropagation();
+              pull(file);
+            }}
+          >
             {busy === file.filename ? "コピー中" : "ローカルへコピー"}
           </button>
         )}
