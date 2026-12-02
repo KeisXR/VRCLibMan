@@ -1851,7 +1851,14 @@ mod tests {
         assert_eq!(prepared.len(), 1);
         let wrapped = Path::new(&prepared[0].path);
         // 単体のファイルは Unity パッケージに包んで、キャッシュに置く（ライブラリのファイルは書き換えない）。
-        assert!(wrapped.starts_with(&cache), "{}", wrapped.display());
+        // 一時フォルダは短い名前やリンクで返ることがあるので、実体の場所どうしで比べる。
+        assert!(
+            std::fs::canonicalize(wrapped)
+                .unwrap()
+                .starts_with(std::fs::canonicalize(&cache).unwrap()),
+            "{}",
+            wrapped.display()
+        );
         assert!(wrapped.is_file());
         assert!(
             prepared[0]
