@@ -148,7 +148,7 @@ function EditForm({
         <div>
           <h2 className="card-title">{product.title}</h2>
           <div className="meta">{product.shop || "ショップ不明"}</div>
-          <button className="button" type="button" onClick={() => void openBoothLink(product.url)}>
+          <button className="button secondary" type="button" onClick={() => void openBoothLink(product.url)}>
             BOOTH を開く
           </button>
         </div>
@@ -196,6 +196,7 @@ function EditForm({
         </div>
         <input
           className="search"
+          type="search"
           value={filter}
           aria-label="対応アバターを名前で探す"
           placeholder="名前・別名で絞り込み"
@@ -235,17 +236,17 @@ function EditForm({
         <p className="meta">商品の対応範囲とは別に保存します。アバター本体の所持は変わりません。</p>
       </div>
       <div className="row-actions">
-        {showOwn && (
-          <button className="button" type="button" disabled={busy} onClick={() => void markOwned()}>
-            所持アバターにする
-          </button>
-        )}
-        <button className="button" type="button" disabled={busy} onClick={onCancel}>
-          キャンセル
-        </button>
         <button className="button primary" type="button" disabled={busy} onClick={() => void save()}>
           保存
         </button>
+        <button className="button secondary" type="button" disabled={busy} onClick={onCancel}>
+          キャンセル
+        </button>
+        {showOwn && (
+          <button className="button secondary" type="button" disabled={busy} style={{ marginLeft: "auto" }} onClick={() => void markOwned()}>
+            所持アバターにする
+          </button>
+        )}
       </div>
     </div>
   );

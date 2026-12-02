@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { openSettingsSection } from "../anchorScroll";
-import { api } from "../api";
+import { api, listenProgress } from "../api";
 import { useModalFocus } from "../keyboard";
 import { formatBytes } from "../media";
 import type {
@@ -15,7 +15,7 @@ import type {
   UnityTarget,
 } from "../types";
 import { openProductByBoothId } from "../productNavigation";
-import { errorText } from "../ui";
+import { ProgressTrack, errorText } from "../ui";
 import {
   UNITY_MISSING,
   UNITY_NOT_SET,
@@ -47,7 +47,14 @@ type DialogState =
       preferredWindow: string | null;
       mode: UnityLaunchMode;
     }
-  | { step: "working"; message: string }
+  | {
+      step: "working";
+      message: string;
+      current?: number;
+      total?: number;
+      /** Rust の進捗の文言（件数やファイル名を含む）。画面の「…」は足さない。 */
+      fromProgress?: boolean;
+    }
   | {
       step: "notRunning";
       message: string;
@@ -122,6 +129,34 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string) => vo
     },
     [self],
   );
+  const workingNow = dialog?.step === "working";
+
+  useEffect(() => {
+    if (!workingNow) return;
+    let alive = true;
+    let stop = () => {};
+    void listenProgress((progress) => {
+      if (!alive || progress.job !== "unity-prepare" || progress.state !== "running") return;
+      setDialog((current) =>
+        current?.step === "working"
+          ? {
+              step: "working",
+              message: progress.message || current.message,
+              current: progress.current,
+              total: progress.total,
+              fromProgress: Boolean(progress.message) || current.fromProgress,
+            }
+          : current,
+      );
+    }).then((unlisten) => {
+      if (!alive) unlisten();
+      else stop = unlisten;
+    });
+    return () => {
+      alive = false;
+      stop();
+    };
+  }, [workingNow]);
 
   const launchFrom = useCallback(
     async (
@@ -314,6 +349,17 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string) => vo
           return current;
         })
       }
+      onBulkToggle={(entries, select) =>
+        setDialog((current) => {
+          if (current?.step !== "choose") return current;
+          const checked = new Set(current.checked);
+          for (const entry of entries) {
+            if (select) checked.add(entry);
+            else checked.delete(entry);
+          }
+          return { ...current, checked };
+        })
+      }
       onImport={(entries, mode) => {
         if (dialog.step === "choose" || dialog.step === "setup" || dialog.step === "loose")
           void run(dialog.list, entries, dialog.boothId, mode);
@@ -407,6 +453,7 @@ function UnityOpenDialog({
   state,
   onClose,
   onToggle,
+  onBulkToggle,
   onImport,
   onPickTarget,
   onSendToTarget,
@@ -421,6 +468,7 @@ function UnityOpenDialog({
   state: DialogState;
   onClose: () => void;
   onToggle: (entry: string) => void;
+  onBulkToggle: (entries: string[], select: boolean) => void;
   onImport: (entries: string[], mode: UnityLaunchMode) => void;
   onPickTarget: (window: string) => void;
   onSendToTarget: () => void;
@@ -433,7 +481,12 @@ function UnityOpenDialog({
   onSendReviewed: () => void;
 }) {
   const panel = useRef<HTMLElement>(null);
+  const [packageQuery, setPackageQuery] = useState("");
   const working = state.step === "working";
+  const choosePath = state.step === "choose" ? state.list.path : "";
+  useEffect(() => {
+    setPackageQuery("");
+  }, [state.step, choosePath]);
   // Tab で背後の画面へ出ない。閉じたら押したボタンへフォーカスを戻す。
   useModalFocus(panel);
   useEffect(() => {
@@ -458,7 +511,11 @@ function UnityOpenDialog({
     body = (
       <>
         <h2 id="unity-open-title">Unity で開く</h2>
-        <p className="meta" role="status">{state.message}…</p>
+        <p className="meta" role="status">
+          {state.message}
+          {state.fromProgress ? "" : "…"}
+        </p>
+        <ProgressTrack current={state.current ?? 0} total={state.total ?? 0} label={state.message} />
       </>
     );
   } else if (state.step === "review") {
@@ -531,15 +588,15 @@ function UnityOpenDialog({
         <p className="meta">渡すのは止めません。Unity の Import 画面で中身を確かめてから取り込めます。</p>
         <div className="row-actions">
           <button className="button primary" type="button" disabled={chosen.length === 0} onClick={onSendReviewed}>
-            {check.installed ? "もう一度渡す" : "渡す"}
+            {check.installed ? "もう一度 Unity に渡す" : "Unity に渡す"}
             {entries.length > 1 && chosen.length > 0 ? `（${chosen.length}件）` : ""}
           </button>
           {canBack && (
-            <button className="button" type="button" onClick={onBackToChoose}>
+            <button className="button secondary" type="button" onClick={onBackToChoose}>
               戻る
             </button>
           )}
-          <button className="button" type="button" onClick={onClose}>
+          <button className="button secondary" type="button" onClick={onClose}>
             キャンセル
           </button>
         </div>
@@ -571,11 +628,11 @@ function UnityOpenDialog({
         </ul>
         <div className="row-actions">
           {canBack && (
-            <button className="button" type="button" disabled={state.openingProjectId != null} onClick={onBackToChoose}>
+            <button className="button secondary" type="button" disabled={state.openingProjectId != null} onClick={onBackToChoose}>
               戻る
             </button>
           )}
-          <button className="button" type="button" onClick={onClose}>
+          <button className="button secondary" type="button" onClick={onClose}>
             キャンセル
           </button>
         </div>
@@ -588,22 +645,22 @@ function UnityOpenDialog({
         <h2 id="unity-open-title">{state.alreadyOpen ? "プロジェクトは開いています" : "Unity の起動を待っています"}</h2>
         <p className="meta">
           {state.alreadyOpen
-            ? `${state.project.name} はすでに Unity で開いています。準備ができたら「渡す」を押してください。`
-            : `${state.project.name} を Unity で開いています。起動したら「渡す」を押してください。`}
+            ? `${state.project.name} はすでに Unity で開いています。準備ができたら「Unity に渡す」を押してください。`
+            : `${state.project.name} を Unity で開いています。起動したら「Unity に渡す」を押してください。`}
         </p>
         {state.entries.length > 1 && (
           <p className="meta">選択中のパッケージ: {state.entries.length} 件</p>
         )}
         <div className="row-actions">
           <button className="button primary" type="button" onClick={onSendAfterLaunch}>
-            渡す{state.entries.length > 1 ? `（${state.entries.length}件）` : ""}
+            Unity に渡す{state.entries.length > 1 ? `（${state.entries.length}件）` : ""}
           </button>
           {canBack && (
-            <button className="button" type="button" onClick={onBackToChoose}>
+            <button className="button secondary" type="button" onClick={onBackToChoose}>
               戻る
             </button>
           )}
-          <button className="button" type="button" onClick={onClose}>
+          <button className="button secondary" type="button" onClick={onClose}>
             キャンセル
           </button>
         </div>
@@ -647,11 +704,11 @@ function UnityOpenDialog({
             この Unity に渡す
           </button>
           {canBack && (
-            <button className="button" type="button" onClick={onBackToChoose}>
+            <button className="button secondary" type="button" onClick={onBackToChoose}>
               戻る
             </button>
           )}
-          <button className="button" type="button" onClick={onClose}>
+          <button className="button secondary" type="button" onClick={onClose}>
             キャンセル
           </button>
         </div>
@@ -677,7 +734,7 @@ function UnityOpenDialog({
           <button className="button primary" type="button" onClick={onResume}>
             続きを Unity に渡す
           </button>
-          <button className="button" type="button" onClick={onClose}>
+          <button className="button secondary" type="button" onClick={onClose}>
             キャンセル
           </button>
         </div>
@@ -688,7 +745,7 @@ function UnityOpenDialog({
     const destination = state.list.destination ?? "";
     body = (
       <>
-        <h2 id="unity-open-title">Unity に入れる</h2>
+        <h2 id="unity-open-title">Unity に渡すファイル</h2>
         <ul className="file-list unity-open-list">
           <li>
             <span className="download-name">{item.name}</span>
@@ -712,12 +769,12 @@ function UnityOpenDialog({
               <button className="button primary" type="button" onClick={onSettings}>
                 設定を開く
               </button>
-              <button className="button" type="button" onClick={() => onImport(state.entries, "system")}>
+              <button className="button secondary" type="button" onClick={() => onImport(state.entries, "system")}>
                 関連付けで開く
               </button>
             </>
           )}
-          <button className="button" type="button" onClick={onClose}>
+          <button className="button secondary" type="button" onClick={onClose}>
             キャンセル
           </button>
         </div>
@@ -739,10 +796,10 @@ function UnityOpenDialog({
           <button className="button primary" type="button" onClick={onSettings}>
             設定を開く
           </button>
-          <button className="button" type="button" onClick={() => onImport(state.entries, "system")}>
+          <button className="button secondary" type="button" onClick={() => onImport(state.entries, "system")}>
             関連付けで開く
           </button>
-          <button className="button" type="button" onClick={onClose}>
+          <button className="button secondary" type="button" onClick={onClose}>
             キャンセル
           </button>
         </div>
@@ -751,15 +808,58 @@ function UnityOpenDialog({
   } else {
     const { list, checked, mode } = state;
     const chosen = selectedEntries(list, checked);
-    const all = list.packages.map((item) => item.entry);
+    const needle = packageQuery.trim().toLowerCase();
+    const filtered = needle
+      ? list.packages.filter(
+          (item) =>
+            item.name.toLowerCase().includes(needle) ||
+            item.entry.toLowerCase().includes(needle),
+        )
+      : list.packages;
+    const filteredEntries = filtered.map((item) => item.entry);
+    const filteredCheckedCount = filteredEntries.filter((entry) => checked.has(entry)).length;
+    const allFilteredChecked = filteredEntries.length > 0 && filteredCheckedCount === filteredEntries.length;
     body = (
       <>
-        <h2 id="unity-open-title">インポートする Unity パッケージ</h2>
+        <h2 id="unity-open-title">Unity に渡すパッケージ</h2>
         <p className="meta">
           zip の中に {list.packages.length} 件あります。選んだものを順に 1 件ずつ Unity に渡します。Unity の Import 画面でそれぞれ確認してください。
         </p>
+        <div className="unity-open-toolbar">
+          <input
+            className="search unity-open-search"
+            type="search"
+            aria-label="パッケージ名で検索"
+            placeholder="パッケージ名で検索"
+            value={packageQuery}
+            onChange={(event) => setPackageQuery(event.target.value)}
+          />
+          <div className="unity-open-bulk">
+            <button
+              className="button secondary"
+              type="button"
+              disabled={filteredEntries.length === 0 || allFilteredChecked}
+              onClick={() => onBulkToggle(filteredEntries, true)}
+            >
+              {needle ? `絞り込んだ ${filteredEntries.length} 件を選択` : "すべて選択"}
+            </button>
+            <button
+              className="button secondary"
+              type="button"
+              disabled={filteredCheckedCount === 0}
+              onClick={() => onBulkToggle(filteredEntries, false)}
+            >
+              {needle ? "絞り込んだ分の選択を解除" : "選択を解除"}
+            </button>
+          </div>
+        </div>
+        {needle && (
+          <p className="meta">
+            {list.packages.length} 件中 {filtered.length} 件を表示
+          </p>
+        )}
         <ul className="file-list unity-open-list" aria-label="Unity パッケージ">
-          {list.packages.map((item) => (
+          {filtered.map((item) => (
             <li key={item.entry}>
               <label className="unity-open-choice">
                 <input type="checkbox" checked={checked.has(item.entry)} onChange={() => onToggle(item.entry)} />
@@ -769,21 +869,24 @@ function UnityOpenDialog({
             </li>
           ))}
         </ul>
+        {filtered.length === 0 && <p className="meta">該当するパッケージはありません。</p>}
+        {chosen.length > filteredCheckedCount && (
+          <p className="meta" role="status">
+            検索で隠れている選択済みのパッケージが {chosen.length - filteredCheckedCount} 件あります。これも Unity に渡します。
+          </p>
+        )}
         {list.truncated && <p className="meta">zip の項目が多いため、先頭の一部だけを表示しています。</p>}
         {mode === "system" && <p className="meta warn-text">{state.missing ? UNITY_MISSING : UNITY_NOT_SET}</p>}
         <div className="row-actions">
           <button className="button primary" type="button" disabled={chosen.length === 0} onClick={() => onImport(chosen, mode)}>
-            選んだものをインポート{chosen.length ? `（${chosen.length}件）` : ""}
-          </button>
-          <button className="button" type="button" onClick={() => onImport(all, mode)}>
-            すべてインポート
+            Unity に渡す{chosen.length ? `（${chosen.length}件）` : ""}
           </button>
           {mode === "system" && (
-            <button className="button" type="button" onClick={onSettings}>
+            <button className="button secondary" type="button" onClick={onSettings}>
               設定を開く
             </button>
           )}
-          <button className="button" type="button" onClick={onClose}>
+          <button className="button secondary" type="button" onClick={onClose}>
             キャンセル
           </button>
         </div>

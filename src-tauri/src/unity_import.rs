@@ -281,6 +281,21 @@ pub(crate) fn extract_packages_taking(
     max_bytes: u64,
     taken: &mut Vec<String>,
 ) -> Result<Vec<PreparedPackage>, String> {
+    extract_packages_with_progress(zip_path, entries, dest, max_bytes, taken, |_, _, _| {})
+}
+
+/// 取り出しの 1 件ごとに進捗を通知できる `extract_packages_taking`。
+pub(crate) fn extract_packages_with_progress<F>(
+    zip_path: &Path,
+    entries: &[String],
+    dest: &Path,
+    max_bytes: u64,
+    taken: &mut Vec<String>,
+    mut on_step: F,
+) -> Result<Vec<PreparedPackage>, String>
+where
+    F: FnMut(usize, usize, &str),
+{
     if entries.is_empty() {
         return Err("取り出す Unity パッケージを選んでください".into());
     }
@@ -304,13 +319,15 @@ pub(crate) fn extract_packages_taking(
     let dest = std::fs::canonicalize(dest)
         .map(|path| crate::library_files::without_verbatim_prefix(&path))
         .map_err(|_| "取り出し先のフォルダを作れません".to_string())?;
+    let total = entries.len();
     let mut prepared = Vec::new();
-    for wanted in entries {
+    for (step, wanted) in entries.iter().enumerate() {
         let Some(&index) = index_of.get(wanted.as_str()) else {
             return Err("選んだ Unity パッケージが zip の中に見つかりません".into());
         };
         let name = safe_file_name(wanted)
             .ok_or_else(|| "Unity パッケージ（.unitypackage）だけを取り出せます".to_string())?;
+        on_step(step, total, &name);
         let name = unique_name(taken, name);
         let target = dest.join(&name);
         // 名前は最後の部分だけなので外へは出ないが、念のため確かめる。

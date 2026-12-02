@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, assetUpdates, openExternal } from "../api";
 import { useShell } from "../App";
 import { assetUpdateListStartsOpen, assetUpdateListSummary } from "../assetUpdatesUi";
@@ -21,6 +21,7 @@ export function AssetUpdates({ hidden = false }: { hidden?: boolean }) {
   const statusRequest = useRef(0);
   const checkRequest = useRef(0);
   const observedRunning = useRef(false);
+  const wasHidden = useRef(hidden);
   const load = useCallback(async () => {
     const request = ++statusRequest.current;
     const next = await assetUpdates.status();
@@ -40,11 +41,45 @@ export function AssetUpdates({ hidden = false }: { hidden?: boolean }) {
     return () => { alive = false; };
   }, [fail]);
   useEffect(() => {
-    if (pending) return;
+    if (hidden) {
+      wasHidden.current = true;
+      return;
+    }
     let alive = true;
-    const timer = window.setInterval(() => { if (alive) void load().catch(() => {}); }, 5000);
-    return () => { alive = false; window.clearInterval(timer); };
-  }, [pending, load]);
+    let timer: number | undefined;
+    const start = () => {
+      if (timer !== undefined || pending || document.visibilityState === "hidden") return;
+      timer = window.setInterval(() => {
+        if (alive && document.visibilityState !== "hidden") void load().catch(() => {});
+      }, 5000);
+    };
+    const stop = () => {
+      if (timer !== undefined) {
+        window.clearInterval(timer);
+        timer = undefined;
+      }
+    };
+    if (wasHidden.current && !pending && document.visibilityState !== "hidden") {
+      wasHidden.current = false;
+      void load().catch(() => {});
+    }
+    start();
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        stop();
+      } else {
+        wasHidden.current = false;
+        if (alive && !pending) void load().catch(() => {});
+        start();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      alive = false;
+      stop();
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [hidden, pending, load]);
   async function configure(input: AssetUpdateConfigure) {
     statusRequest.current++;
     setPending(true);
@@ -63,13 +98,36 @@ export function AssetUpdates({ hidden = false }: { hidden?: boolean }) {
     catch (err) { if (request === checkRequest.current) fail(errorText(err)); }
     finally { if (request === checkRequest.current) setChecking(false); }
   }
-  const options = products.filter((p) => !status?.rows.some((r) => r.boothId === p.boothId) && `${p.title} ${p.boothId}`.toLowerCase().includes(query.toLowerCase())).slice(0, 50);
-  const matching = (status?.rows ?? []).filter((r) => `${r.title} ${r.boothId}`.toLowerCase().includes(listQuery.toLowerCase()) && (filter === "all" || (filter === "changed" ? r.changes.length > 0 : Boolean(r.error))));
+  const trackedIds = useMemo(
+    () => new Set((status?.rows ?? []).map((r) => r.boothId)),
+    [status?.rows],
+  );
+  const options = useMemo(() => {
+    if (hidden) return [];
+    const needle = query.toLowerCase();
+    const out: ProductOption[] = [];
+    for (const p of products) {
+      if (trackedIds.has(p.boothId)) continue;
+      if (needle && !`${p.title} ${p.boothId}`.toLowerCase().includes(needle)) continue;
+      out.push(p);
+      if (out.length >= 50) break;
+    }
+    return out;
+  }, [hidden, products, trackedIds, query]);
+  const matching = useMemo(() => {
+    if (hidden || !listOpen) return [];
+    const needle = listQuery.toLowerCase();
+    return (status?.rows ?? []).filter(
+      (r) =>
+        (!needle || `${r.title} ${r.boothId}`.toLowerCase().includes(needle)) &&
+        (filter === "all" || (filter === "changed" ? r.changes.length > 0 : Boolean(r.error))),
+    );
+  }, [hidden, listOpen, status?.rows, listQuery, filter]);
   const lastPage = Math.max(0, Math.ceil(matching.length / 50) - 1);
   const currentPage = Math.min(page, lastPage);
   const visible = matching.slice(currentPage * 50, (currentPage + 1) * 50);
-  const summary = assetUpdateListSummary(status);
-  const enabledCount = status?.rows.filter((r) => r.enabled).length ?? 0;
+  const summary = useMemo(() => assetUpdateListSummary(status), [status]);
+  const enabledCount = useMemo(() => status?.rows.filter((r) => r.enabled).length ?? 0, [status?.rows]);
   return (
     <section
       className="settings-section"
@@ -85,7 +143,7 @@ export function AssetUpdates({ hidden = false }: { hidden?: boolean }) {
         id="settings-asset-updates-all"
         label="全商品をまとめて確認対象にする"
         badge={status ? <span className="badge">{enabledCount} / {status.totalProducts} 件対象</span> : undefined}
-        help="今後追加する商品も含めて対象にします。一覧のチェックを外すと、その商品だけ対象から外せます。全体のチェックを外すと、全商品が確認対象から外れます。"
+        help="今後追加する商品も含めて対象にします。一覧のスイッチをオフにすると、その商品だけ対象から外せます。このスイッチをオフにすると、全商品が確認対象から外れます。"
       >
         <label className="switch-label">
           <input
@@ -154,7 +212,7 @@ export function AssetUpdates({ hidden = false }: { hidden?: boolean }) {
         stacked
       >
         <div className="inline-control asset-update-add-row">
-          <input aria-label="更新確認する商品を検索" placeholder="商品名・BOOTH ID で検索" value={query} onChange={(e) => { setQuery(e.target.value); setSelected(""); }} />
+          <input type="search" aria-label="更新確認する商品を検索" placeholder="商品名・BOOTH ID で検索" value={query} onChange={(e) => { setQuery(e.target.value); setSelected(""); }} />
           <select aria-label="更新確認する商品" value={selected} onChange={(e) => setSelected(e.target.value)}>
             <option value="">登録済みの商品を選択</option>
             {options.map((p) => <option key={p.boothId} value={p.boothId}>{p.title}</option>)}
@@ -165,7 +223,7 @@ export function AssetUpdates({ hidden = false }: { hidden?: boolean }) {
       {Boolean(status?.rows.length) && listOpen && (
         <div id="asset-update-list-panel" className="asset-update-panel">
           <div className="inline-control asset-update-filters">
-            <input aria-label="確認対象の商品を絞り込む" placeholder="確認対象の商品名・BOOTH ID" value={listQuery} onChange={(e) => { setListQuery(e.target.value); setPage(0); }} />
+            <input type="search" aria-label="確認対象の商品を絞り込む" placeholder="確認対象の商品名・BOOTH ID" value={listQuery} onChange={(e) => { setListQuery(e.target.value); setPage(0); }} />
             <select aria-label="確認結果で絞り込む" value={filter} onChange={(e) => { setFilter(e.target.value); setPage(0); }}>
               <option value="all">すべての結果</option>
               <option value="changed">更新あり</option>

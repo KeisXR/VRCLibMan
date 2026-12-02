@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
   DEFAULT_SETTINGS_CATEGORY,
@@ -8,6 +8,8 @@ import {
   settingsCategoryForTarget,
   settingsSubpageExit,
 } from "./settingsNav";
+
+type BeforeLeaveGuard = () => Promise<boolean> | boolean;
 
 /**
  * 設定画面の「今のカテゴリ」と設定内検索。カテゴリの列（App の 2 本目の列、`SettingsRail`）と
@@ -19,6 +21,8 @@ interface SettingsNavContextValue {
   select: (id: string) => void;
   query: string;
   setQuery: (value: string) => void;
+  /** カテゴリを離れる前の確認フック。未保存の下書きがある間だけ登録する。 */
+  setBeforeLeave: (guard: BeforeLeaveGuard | null) => void;
   /** 2 本目の列が入らない狭さ。本文の上に 1 行の帯を出す。 */
   bar: boolean;
 }
@@ -53,6 +57,13 @@ export function SettingsNavProvider({
 }) {
   const [active, setActive] = useState<string>(() => subpageCategory ?? consumePendingSettingsCategory() ?? DEFAULT_SETTINGS_CATEGORY);
   const [query, setQuery] = useState("");
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const beforeLeaveRef = useRef<BeforeLeaveGuard | null>(null);
+
+  const setBeforeLeave = useCallback((guard: BeforeLeaveGuard | null) => {
+    beforeLeaveRef.current = guard;
+  }, []);
 
   useEffect(() => {
     if (subpageCategory) {
@@ -77,19 +88,32 @@ export function SettingsNavProvider({
   }, []);
 
   const select = useCallback((id: string) => {
-    leaveSettingsSubpage();
-    setQuery("");
-    setActive(id);
-    const node = document.getElementById(id);
-    if (node?.tagName === "DETAILS") node.setAttribute("open", "");
-    scrollSettingsToTop();
+    const apply = () => {
+      leaveSettingsSubpage();
+      setQuery("");
+      setActive(id);
+      const node = document.getElementById(id);
+      if (node?.tagName === "DETAILS") node.setAttribute("open", "");
+      scrollSettingsToTop();
+    };
+    const guard = beforeLeaveRef.current;
+    if (guard && id !== activeRef.current) {
+      void Promise.resolve(guard()).then((ok) => {
+        if (ok) apply();
+      });
+      return;
+    }
+    apply();
   }, []);
   const search = useCallback((value: string) => {
     if (value.trim()) leaveSettingsSubpage();
     setQuery(value);
   }, []);
 
-  const value = useMemo(() => ({ active, select, query, setQuery: search, bar }), [active, select, query, search, bar]);
+  const value = useMemo(
+    () => ({ active, select, query, setQuery: search, setBeforeLeave, bar }),
+    [active, select, query, search, setBeforeLeave, bar],
+  );
   return <SettingsNavContext.Provider value={value}>{children}</SettingsNavContext.Provider>;
 }
 
@@ -106,13 +130,32 @@ export function useSettingsNavOrLocal(): SettingsNavContextValue {
   const shared = useContext(SettingsNavContext);
   const [active, setActive] = useState<string>(DEFAULT_SETTINGS_CATEGORY);
   const [query, setQuery] = useState("");
-  const select = useCallback((id: string) => {
-    setQuery("");
-    setActive(id);
-    const node = document.getElementById(id);
-    if (node?.tagName === "DETAILS") node.setAttribute("open", "");
-    scrollSettingsToTop();
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const beforeLeaveRef = useRef<BeforeLeaveGuard | null>(null);
+  const setBeforeLeave = useCallback((guard: BeforeLeaveGuard | null) => {
+    beforeLeaveRef.current = guard;
   }, []);
-  const local = useMemo(() => ({ active, select, query, setQuery, bar: true }), [active, select, query]);
+  const select = useCallback((id: string) => {
+    const apply = () => {
+      setQuery("");
+      setActive(id);
+      const node = document.getElementById(id);
+      if (node?.tagName === "DETAILS") node.setAttribute("open", "");
+      scrollSettingsToTop();
+    };
+    const guard = beforeLeaveRef.current;
+    if (guard && id !== activeRef.current) {
+      void Promise.resolve(guard()).then((ok) => {
+        if (ok) apply();
+      });
+      return;
+    }
+    apply();
+  }, []);
+  const local = useMemo(
+    () => ({ active, select, query, setQuery, setBeforeLeave, bar: true }),
+    [active, select, query, setBeforeLeave],
+  );
   return shared ?? local;
 }

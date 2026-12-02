@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { CSSProperties, ReactNode, RefObject } from "react";
 import { openPageSection, scrollToAnchor } from "../anchorScroll";
 import { api, chooseFolder, isTauri, openExternal } from "../api";
 import { HOW_TO_USE_URL } from "../helpLinks";
 import { useShell } from "../App";
 import { BoothImportSettings } from "../components/BoothImportSettings";
+import { useModalFocus } from "../keyboard";
 import { isProgressEnded } from "../progress";
 import type { ProgressBoard } from "../progress";
 import type { ImportReceipt, IntegrationStatus, LibraryStats, Settings } from "../types";
@@ -202,6 +203,7 @@ export function SetupWizard({
   onDone,
   onDismiss,
   onRefresh,
+  onModalChange,
   stats,
   progress,
   railInset = 0,
@@ -209,6 +211,8 @@ export function SetupWizard({
   onDone: () => void;
   onDismiss?: () => void;
   onRefresh: () => void;
+  /** 全画面モーダル表示中（true）か、背後の画面を操作できるガイド表示中（false）かを親へ知らせる。 */
+  onModalChange?: (modal: boolean) => void;
   stats: LibraryStats | null;
   progress: ProgressBoard;
   /** 左サイドバーの幅。小さい窓では案内をその右に置き、サイドバーを塞がない。 */
@@ -222,15 +226,37 @@ export function SetupWizard({
   const [message, setMessage] = useState("");
   const size = useWindowSize();
   const compact = compactGuide(size.width, size.height);
-  const [collapsed, setCollapsed] = useState(compact);
+  // 手動で折りたたみを切り替えていない間は、窓サイズの変化（compactGuide の閾値跨ぎ）に追従する。
+  const [manualCollapsed, setManualCollapsed] = useState<boolean | null>(null);
+  const collapsed = manualCollapsed ?? compact;
   const [browserEnabled, setBrowserEnabled] = useState(false);
   const [integration, setIntegration] = useState<IntegrationStatus | null>(null);
   const [storageFolder, setStorageFolder] = useState("");
   const [routeChoice, setRouteChoice] = useState<"unset" | "on" | "off">("unset");
   const [storageBusy, setStorageBusy] = useState(false);
   const guideRef = useRef<HTMLDivElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const titleId = useId();
   const guiding = step === "library" || step === "classify" || step === "manual" || step === "files";
+  const modal = !guiding;
   const guideRight = useGuidePlacement(guideRef, guiding);
+
+  useModalFocus(cardRef, modal);
+
+  useEffect(() => {
+    onModalChange?.(modal);
+    return () => onModalChange?.(false);
+  }, [modal, onModalChange]);
+
+  useEffect(() => {
+    if (!modal) return;
+    const card = cardRef.current;
+    if (!card || card.contains(document.activeElement)) return;
+    // 最初のフォーカスは見出しに置く。カードの先頭にある閉じるボタンに入れると、
+    // 起動直後の Enter／Space で確認なしにセットアップが終わってしまう。
+    (titleRef.current ?? card).focus();
+  }, [modal, step]);
 
   useEffect(() => {
     let alive = true;
@@ -465,7 +491,7 @@ export function SetupWizard({
               {collapsed ? <strong className="setup-guide-title">{current.title}</strong> : <h1>{current.title}</h1>}
             </div>
             <div className="setup-guide-head-actions">
-              <button className="setup-guide-toggle button secondary" type="button" onClick={() => setCollapsed(!collapsed)} aria-expanded={!collapsed}>
+              <button className="setup-guide-toggle button secondary" type="button" onClick={() => setManualCollapsed(!collapsed)} aria-expanded={!collapsed}>
                 {collapsed ? "手順を表示" : "折りたたむ"}
               </button>
               <button className="button secondary setup-dismiss-button" type="button" onClick={() => void dismissSetup()}>
@@ -480,9 +506,9 @@ export function SetupWizard({
             </p>
           )}
           {!collapsed && current.body}
-          {message && <p className="note-strong" role="alert">{message}</p>}
+          {message && <p className="note-strong error-text" role="alert">{message}</p>}
           <div className="row-actions setup-actions">
-            <button className="button" type="button" onClick={current.back}>戻る</button>
+            <button className="button secondary" type="button" onClick={current.back}>戻る</button>
             {!collapsed && current.extra}
             <button className="button primary" type="button" onClick={current.next}>{guideNextLabel(status)}</button>
           </div>
@@ -493,14 +519,21 @@ export function SetupWizard({
 
   return (
     <div className="setup-screen">
-      <div className="setup-card panel">
+      <div
+        ref={cardRef}
+        className="setup-card panel"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+      >
         <div className="setup-card-head">
           <p className="meta">{step === "intro" ? "初回セットアップ" : setupStepLabel(step)}</p>
           <button className="button secondary setup-dismiss-button" type="button" onClick={() => void dismissSetup()}>
             セットアップを閉じる
           </button>
         </div>
-        <h1>
+        <h1 id={titleId} ref={titleRef} tabIndex={-1}>
           {step === "intro"
             ? "VRCLibMan へようこそ"
             : step === "extension"
@@ -517,15 +550,15 @@ export function SetupWizard({
             <button className="button primary" type="button" onClick={() => setStep("extension")}>はじめる</button>
             <button className="button secondary" type="button" onClick={() => void openExternal(HOW_TO_USE_URL).catch((err: unknown) => setMessage(errorText(err)))}>使い方ガイドを開く</button>
           </div>
-          {message && <p className="note-strong" role="alert">{message}</p>}
+          {message && <p className="note-strong error-text" role="alert">{message}</p>}
         </>}
         {step === "extension" && (
           <>
             <p>BOOTH の商品情報をアプリへ読み込む方法を選びます。「読み込み方を選ぶ」で、内蔵ブラウザと拡張機能のできることを比べられます。</p>
             <BoothImportSettings requireChoice onChange={(mode) => { setBrowserEnabled(mode !== "extension"); onRefresh(); }} onFail={setMessage} onReady={setImportReady} navigateBrowser={() => guide("library")} />
-            {message && <p className="note-strong" role="alert">{message}</p>}
+            {message && <p className="note-strong error-text" role="alert">{message}</p>}
             <div className="row-actions setup-actions">
-              <button className="button" type="button" onClick={() => setStep("intro")}>戻る</button>
+              <button className="button secondary" type="button" onClick={() => setStep("intro")}>戻る</button>
               <button className="button primary" type="button" disabled={!importReady} onClick={() => guide("library")}>次へ</button>
             </div>
           </>
@@ -545,9 +578,9 @@ export function SetupWizard({
             </div>
             <p className="meta">ホームフォルダ全体やドライブの直下ではなく、アセット用のフォルダを選んでください。すでにファイルを置いているフォルダでもかまいません。</p>
             <p>ダウンロードしたファイル</p>
-            <div className="row-actions">
+            <div className="segment-control" role="group" aria-label="ダウンロードしたファイルの扱い">
               <button
-                className={routeChoice === "on" ? "button primary" : "button secondary"}
+                className="segment-button"
                 type="button"
                 aria-pressed={routeChoice === "on"}
                 disabled={storageFolder.trim() === "" || storageBusy}
@@ -556,7 +589,7 @@ export function SetupWizard({
                 ライブラリへ自動整理する
               </button>
               <button
-                className={routeChoice === "off" ? "button primary" : "button secondary"}
+                className="segment-button"
                 type="button"
                 aria-pressed={routeChoice === "off"}
                 disabled={storageBusy}
@@ -570,10 +603,10 @@ export function SetupWizard({
               {browserEnabled ? "置いたままにすると、商品カードの「ダウンロード」は使えません。" : ""}
             </p>
             <p className="meta">設定の「ライブラリとダウンロード」で、あとから変更できます。「あとで設定する」を選ぶと、何も変えずに次へ進みます。</p>
-            {message && <p className="note-strong" role="alert">{message}</p>}
+            {message && <p className="note-strong error-text" role="alert">{message}</p>}
             <div className="row-actions setup-actions">
-              <button className="button" type="button" onClick={() => guide("manual")}>戻る</button>
-              <button className="button" type="button" disabled={storageBusy} onClick={() => guide("files")}>
+              <button className="button secondary" type="button" onClick={() => guide("manual")}>戻る</button>
+              <button className="button secondary" type="button" disabled={storageBusy} onClick={() => guide("files")}>
                 あとで設定する
               </button>
               <button className="button primary" type="button" disabled={routeChoice === "unset" || storageBusy} onClick={() => void finishStorage()}>
@@ -586,9 +619,9 @@ export function SetupWizard({
           <>
             <p>最後に、ウィンドウを閉じたときの動作と自動起動を選びます。使い方ガイドとセットアップのやり直しは、あとから「設定 → アプリ情報とデータ → 使い方」で開けます。</p>
             <p>ウィンドウを閉じたとき</p>
-            <div className="row-actions">
+            <div className="segment-control" role="group" aria-label="ウィンドウを閉じたときの動作">
               <button
-                className={backgroundChoice === "on" ? "button primary" : "button secondary"}
+                className="segment-button"
                 type="button"
                 aria-pressed={backgroundChoice === "on"}
                 onClick={() => setBackgroundChoice("on")}
@@ -596,7 +629,7 @@ export function SetupWizard({
                 バックグラウンドで続ける
               </button>
               <button
-                className={backgroundChoice === "off" ? "button primary" : "button secondary"}
+                className="segment-button"
                 type="button"
                 aria-pressed={backgroundChoice === "off"}
                 onClick={() => {
@@ -611,9 +644,9 @@ export function SetupWizard({
               バックグラウンドで続けると、商品情報の受信や自動整理を続けます。トレイまたはメニューバーから開き直せます。
             </p>
             <p>PC にログインしたとき</p>
-            <div className="row-actions">
+            <div className="segment-control" role="group" aria-label="PC にログインしたときの自動起動">
               <button
-                className={loginChoice === "on" ? "button primary" : "button secondary"}
+                className="segment-button"
                 type="button"
                 aria-pressed={loginChoice === "on"}
                 disabled={backgroundChoice !== "on"}
@@ -622,7 +655,7 @@ export function SetupWizard({
                 自動起動する
               </button>
               <button
-                className={loginChoice === "off" ? "button primary" : "button secondary"}
+                className="segment-button"
                 type="button"
                 aria-pressed={loginChoice === "off"}
                 onClick={() => setLoginChoice("off")}
@@ -634,10 +667,10 @@ export function SetupWizard({
               自動起動は、バックグラウンドで続ける場合に選べます。
             </p>
             <p className="meta">設定はあとから変更できます。「あとで設定する」を選ぶと、現在の設定を変えずに完了します。</p>
-            {message && <p className="note-strong" role="alert">{message}</p>}
+            {message && <p className="note-strong error-text" role="alert">{message}</p>}
             <div className="row-actions setup-actions">
-              <button className="button" type="button" onClick={() => guide("files")}>戻る</button>
-              <button className="button" type="button" onClick={() => void chooseLater()}>
+              <button className="button secondary" type="button" onClick={() => guide("files")}>戻る</button>
+              <button className="button secondary" type="button" onClick={() => void chooseLater()}>
                 あとで設定する
               </button>
               <button className="button primary" type="button" disabled={!presenceReady} onClick={() => void finishPresence()}>

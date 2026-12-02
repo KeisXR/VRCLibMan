@@ -77,8 +77,9 @@ export function AgentPermissionsPage() {
 
   return (
     <section className="settings-page">
-      <p>
+      <p className="back-link-row">
         <a
+          className="button back-link"
           href="#/settings"
           onClick={(event) => {
             event.preventDefault();

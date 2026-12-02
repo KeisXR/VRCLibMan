@@ -30,6 +30,8 @@ export interface DownloadEntry {
   boothId: string;
   variation: string;
   filename: string;
+  /** 商品名。再試行後の 404 更新案内などで引き継ぐ。 */
+  title?: string;
   phase: DownloadPhase;
   message: string;
   received: number | null;
@@ -82,13 +84,16 @@ function put(board: DownloadBoard, entry: Omit<DownloadEntry, "seq">, fresh: boo
 
 /** 押した直後。同じファイルの前の結果は置き換えて先頭に出す。 */
 export function startDownload(board: DownloadBoard, target: DownloadTarget): DownloadBoard {
+  const key = downloadKey(target);
+  const previous = board.entries.find((item) => item.key === key);
   return put(
     board,
     {
-      key: downloadKey(target),
+      key,
       boothId: target.boothId,
       variation: target.variation,
       filename: target.filename,
+      title: target.title ?? previous?.title,
       phase: "starting",
       message: "ダウンロード中",
       received: null,
@@ -112,6 +117,7 @@ export function applyFileStatus(board: DownloadBoard, status: BoothFileStatus): 
       boothId: status.boothId,
       variation: status.variation,
       filename: status.filename,
+      title: previous?.title,
       phase,
       message: status.message,
       received: status.received ?? (phase === "receiving" ? previous?.received ?? null : null),
@@ -138,6 +144,7 @@ export function finishDownload(
       boothId: target.boothId,
       variation: target.variation,
       filename: target.filename,
+      title: target.title ?? previous?.title,
       phase: result.ok ? "done" : "error",
       message: result.ok ? "ライブラリに移しました" : result.message,
       received: null,
@@ -148,8 +155,21 @@ export function finishDownload(
   );
 }
 
+/** 完了した項目だけを消す。進行中と失敗した項目は残す。 */
 export function clearFinishedDownloads(board: DownloadBoard): DownloadBoard {
-  const entries = board.entries.filter(isDownloadActive);
+  const entries = board.entries.filter((entry) => entry.phase !== "done");
+  return entries.length === board.entries.length ? board : { entries, seq: board.seq };
+}
+
+/** 失敗した項目だけを消す。進行中と完了した項目は残す。 */
+export function clearFailedDownloads(board: DownloadBoard): DownloadBoard {
+  const entries = board.entries.filter((entry) => entry.phase !== "error");
+  return entries.length === board.entries.length ? board : { entries, seq: board.seq };
+}
+
+/** 進行中でない 1 件を一覧から消す。 */
+export function removeDownloadEntry(board: DownloadBoard, key: string): DownloadBoard {
+  const entries = board.entries.filter((entry) => entry.key !== key || isDownloadActive(entry));
   return entries.length === board.entries.length ? board : { entries, seq: board.seq };
 }
 

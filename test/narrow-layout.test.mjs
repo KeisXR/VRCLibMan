@@ -303,7 +303,7 @@ test("narrow window layout in Chromium", { timeout: 120000, skip: chromePath ? f
       await waitFor("!!document.querySelector('.right-panel-float .right-panel.floating') && !document.querySelector('.app-shell > .right-panel')", "floating by choice");
       const s = await state();
       assert.ok(s.genreColumn && !s.chipBar, "the column is given back: the genre column returns");
-      assert.equal(await evaluate(`!!${button("全面表示")}`), false);
+      assert.equal(await evaluate(`!!${button("全面表示")}`), true, "a floating panel can maximize too");
       await shot("float-1100");
       await evaluate(`${button("右側に戻す")}.click()`);
       await waitFor("!!document.querySelector('.app-shell > .right-panel') && !document.querySelector('.right-panel-float')", "docked again");

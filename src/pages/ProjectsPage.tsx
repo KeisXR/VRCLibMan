@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, chooseFolder, chooseProjectThumbnail, revealInFolder } from "../api";
 import { useShell } from "../App";
 import { UnityBridgePrompt, useOpenUnityProject, useUnityProjects } from "../components/UnityProjects";
+import { confirmAction } from "../confirm";
+import { popoverOpensUp } from "../popoverPlacement";
 import type { AvatarCard, UnityProject } from "../types";
 import { ProgressTrack, errorText } from "../ui";
 import { readViewState, writeViewState } from "../viewState";
@@ -163,11 +165,51 @@ export function ProjectsPage() {
       notify(`${project.name} のサムネイルを外しました`);
     });
 
-  const installBridge = (project: UnityProject) =>
-    run(project.id, async () => {
+  const installBridge = async (project: UnityProject) => {
+    if (
+      !(await confirmAction(
+        `「${project.name}」の Packages/manifest.json に VRCLibMan の Unity エディタ拡張を追加します。続けますか？`,
+      ))
+    ) {
+      return;
+    }
+    await run(project.id, async () => {
       apply(await api.installUnityBridgeToProject(project.id));
       notify(`${project.name} に Unity エディタ拡張を追加しました。Unity を開くと「Tools > VRCLibMan」が使えます`);
     });
+  };
+
+  const removeProject = async (project: UnityProject) => {
+    if (
+      !(await confirmAction(
+        `「${project.name}」を一覧から消しますか？アバターの結び付けやサムネイルも外れます（プロジェクトのフォルダ自体は消えません）。`,
+      ))
+    ) {
+      return;
+    }
+    await run(project.id, async () => {
+      apply(await api.removeUnityProject(project.id));
+      notify(`${project.name} を一覧から消しました`);
+    });
+  };
+
+  const linkAvatar = async (project: UnityProject, avatarId: string, linked: boolean) => {
+    const avatarName =
+      project.avatars.find((item) => item.id === avatarId)?.name ??
+      avatarsById.get(avatarId)?.displayName ??
+      avatarId;
+    await run(project.id, async () => {
+      apply(await api.linkUnityProjectAvatar(project.id, avatarId, linked));
+      if (!linked) {
+        notify(`${project.name} から ${avatarName} の結び付けを外しました`, () => {
+          void run(project.id, async () => {
+            apply(await api.linkUnityProjectAvatar(project.id, avatarId, true));
+            notify(`${project.name} と ${avatarName} の結び付けを元に戻しました`);
+          });
+        });
+      }
+    });
+  };
 
   return (
     <section className="projects-page">
@@ -186,7 +228,29 @@ export function ProjectsPage() {
         </div>
       </div>
 
-      {error && <p className="note note-strong">{error}</p>}
+      {error && !list && (
+        <div className="empty" role="alert">
+          <p>プロジェクトを読み込めませんでした。{error}</p>
+          <div className="row-actions">
+            <button className="button secondary" type="button" onClick={reload} disabled={loading}>
+              もう一度読み込む
+            </button>
+            <button className="button secondary" type="button" onClick={() => void addProject()} disabled={busy === "add"}>
+              フォルダを選んで追加
+            </button>
+          </div>
+        </div>
+      )}
+      {error && list && (
+        <div className="note note-strong" role="alert">
+          <p>{error}</p>
+          <div className="row-actions">
+            <button className="button secondary" type="button" onClick={reload} disabled={loading}>
+              もう一度読み込む
+            </button>
+          </div>
+        </div>
+      )}
       {bgSync && (
         <div className="project-bg-sync" role="status">
           <span className="meta">{bgSync.message}</span>
@@ -206,6 +270,19 @@ export function ProjectsPage() {
         <div className="empty">
           <p>ALCOM か VCC のプロジェクトが見つかりません。ALCOM を使っていないときは、「フォルダを選んで追加」でプロジェクトを足せます。</p>
           <p className="meta">読んだ場所: {list.alcomPath || "（不明）"}</p>
+          <div className="row-actions">
+            <button
+              className={list.projects.length === 0 ? "button primary" : "button secondary"}
+              type="button"
+              onClick={() => void addProject()}
+              disabled={busy === "add"}
+            >
+              フォルダを選んで追加
+            </button>
+            <button className="button secondary" type="button" onClick={reload} disabled={loading}>
+              読み直す
+            </button>
+          </div>
         </div>
       )}
 
@@ -233,10 +310,10 @@ export function ProjectsPage() {
               ))}
             </nav>
             <div className="projects-view-controls">
-              <div className="projects-segment" role="group" aria-label="まとめ方">
+              <div className="segment-control" role="group" aria-label="表示のまとめ方">
                 <button
                   type="button"
-                  className={groupMode === "recent" ? "projects-seg active" : "projects-seg"}
+                  className="segment-button"
                   aria-pressed={groupMode === "recent"}
                   onClick={() => setGroupMode("recent")}
                 >
@@ -244,17 +321,17 @@ export function ProjectsPage() {
                 </button>
                 <button
                   type="button"
-                  className={groupMode === "avatar" ? "projects-seg active" : "projects-seg"}
+                  className="segment-button"
                   aria-pressed={groupMode === "avatar"}
                   onClick={() => setGroupMode("avatar")}
                 >
                   アバター別
                 </button>
               </div>
-              <div className="projects-segment" role="group" aria-label="表示形式">
+              <div className="segment-control" role="group" aria-label="表示形式">
                 <button
                   type="button"
-                  className={viewMode === "list" ? "projects-seg active" : "projects-seg"}
+                  className="segment-button"
                   aria-pressed={viewMode === "list"}
                   onClick={() => changeViewMode("list")}
                 >
@@ -263,7 +340,7 @@ export function ProjectsPage() {
                 </button>
                 <button
                   type="button"
-                  className={viewMode === "card" ? "projects-seg active" : "projects-seg"}
+                  className="segment-button"
                   aria-pressed={viewMode === "card"}
                   onClick={() => changeViewMode("card")}
                 >
@@ -277,6 +354,7 @@ export function ProjectsPage() {
           <div className="toolbar projects-toolbar">
             <input
               className="search"
+              type="search"
               value={query}
               placeholder="プロジェクト名・アバターで絞り込む"
               aria-label="プロジェクトを絞り込む"
@@ -284,7 +362,7 @@ export function ProjectsPage() {
             />
             {hiddenCount > 0 && (
               <label className="switch-label">
-                <input type="checkbox" checked={showHidden} onChange={(event) => setShowHidden(event.target.checked)} />
+                <input type="checkbox" role="switch" checked={showHidden} onChange={(event) => setShowHidden(event.target.checked)} />
                 隠したものも表示（{hiddenCount}）
               </label>
             )}
@@ -296,9 +374,40 @@ export function ProjectsPage() {
       {list && list.alcomFound && list.projects.length === 0 && (
         <div className="empty">
           <p>ALCOM にプロジェクトがありません。ALCOM でプロジェクトを作るか、「フォルダを選んで追加」で足してください。</p>
+          <div className="row-actions">
+            <button className="button primary" type="button" onClick={() => void addProject()} disabled={busy === "add"}>
+              フォルダを選んで追加
+            </button>
+            <button className="button secondary" type="button" onClick={reload} disabled={loading}>
+              読み直す
+            </button>
+          </div>
         </div>
       )}
-      {list && list.projects.length > 0 && projects.length === 0 && <p className="meta">当てはまるプロジェクトはありません。</p>}
+      {list && list.projects.length > 0 && projects.length === 0 && (
+        <div className="empty">
+          <p>当てはまるプロジェクトはありません。</p>
+          <div className="row-actions">
+            {(query !== "" || kind !== "all") && (
+              <button
+                className="button secondary"
+                type="button"
+                onClick={() => {
+                  setQuery("");
+                  setKind("all");
+                }}
+              >
+                絞り込みを解除
+              </button>
+            )}
+            {hiddenCount > 0 && !showHidden && (
+              <button className="button secondary" type="button" onClick={() => setShowHidden(true)}>
+                隠したものも表示（{hiddenCount}）
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       <div className="project-groups">
         {groups.map((group) => (
@@ -326,10 +435,8 @@ export function ProjectsPage() {
                   onInspect={() => (window.location.hash = projectDetailHref(project.id))}
                   onReveal={() => void revealInFolder(project.path).catch((err: unknown) => fail(errorText(err)))}
                   onHide={(hidden) => void run(project.id, async () => apply(await api.setUnityProjectHidden(project.id, hidden)))}
-                  onRemove={() => void run(project.id, async () => apply(await api.removeUnityProject(project.id)))}
-                  onLink={(avatarId, linked) =>
-                    void run(project.id, async () => apply(await api.linkUnityProjectAvatar(project.id, avatarId, linked)))
-                  }
+                  onRemove={() => void removeProject(project)}
+                  onLink={(avatarId, linked) => void linkAvatar(project, avatarId, linked)}
                   onPickThumbnail={() => void pickThumbnail(project)}
                   onClearThumbnail={() => void clearThumbnail(project)}
                   onInstallBridge={() => void installBridge(project)}
@@ -384,6 +491,8 @@ function ProjectEntry({
   onInstallBridge: () => void;
 }) {
   const [linkPickerOpen, setLinkPickerOpen] = useState(false);
+  const [menuUp, setMenuUp] = useState(false);
+  const menuWrapRef = useRef<HTMLDivElement | null>(null);
   const selectRef = useRef<HTMLSelectElement | null>(null);
   const note = projectStateNote(project);
   const linkedIds = new Set(project.avatars.map((avatar) => avatar.id));
@@ -400,6 +509,11 @@ function ProjectEntry({
     if (!menuOpen) setLinkPickerOpen(false);
   }, [menuOpen]);
 
+  useLayoutEffect(() => {
+    if (!menuOpen || !menuWrapRef.current) return;
+    setMenuUp(popoverOpensUp(menuWrapRef.current.getBoundingClientRect(), window.innerHeight, 260));
+  }, [menuOpen]);
+
   useEffect(() => {
     if (linkPickerOpen) selectRef.current?.focus();
   }, [linkPickerOpen]);
@@ -413,7 +527,7 @@ function ProjectEntry({
   ].filter(Boolean);
 
   const actionMenu = (
-    <div className="project-menu-wrap" onClick={(event) => event.stopPropagation()}>
+    <div className="project-menu-wrap" ref={menuWrapRef} onClick={(event) => event.stopPropagation()}>
       <button
         className="button secondary project-open-btn"
         type="button"
@@ -433,7 +547,7 @@ function ProjectEntry({
         ⋯
       </button>
       {menuOpen && (
-        <div className="account-popover project-popover" role="menu">
+        <div className={menuUp ? "account-popover project-popover up" : "account-popover project-popover"} role="menu">
           {canInspect && (
             <button
               type="button"

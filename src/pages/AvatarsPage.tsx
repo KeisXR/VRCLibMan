@@ -110,17 +110,34 @@ export function AvatarsPage() {
         <div className="toolbar">
           <input
             className="search"
+            type="search"
             value={query}
             placeholder="名前で絞り込む"
+            aria-label="アバターを名前で絞り込む"
             onChange={(event) => setQuery(event.target.value)}
           />
           <label className="switch-label">
-            <input type="checkbox" checked={onlyOwned} onChange={(event) => setOnlyOwned(event.target.checked)} />
+            <input type="checkbox" role="switch" checked={onlyOwned} onChange={(event) => setOnlyOwned(event.target.checked)} />
             持っているアバターだけ表示
           </label>
-          <button className="button" type="button" onClick={() => setGrouped((value) => !value)}>
-            {grouped ? "素体別" : "一覧"}
-          </button>
+          <div className="segment-control" role="group" aria-label="表示のまとめ方">
+            <button
+              className="segment-button"
+              type="button"
+              aria-pressed={grouped}
+              onClick={() => setGrouped(true)}
+            >
+              素体別
+            </button>
+            <button
+              className="segment-button"
+              type="button"
+              aria-pressed={!grouped}
+              onClick={() => setGrouped(false)}
+            >
+              一覧
+            </button>
+          </div>
         </div>
       </div>
       {hint && !query.trim() && (

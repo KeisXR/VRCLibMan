@@ -19,15 +19,23 @@ export function overflowEdges(
 
 /**
  * あふれた帯の上でホイールを回したときに、帯を横へ動かす量（px）。
- * 帯があふれていないとき、Ctrl（ピンチ・拡大縮小）のときは null を返し、ページの縦スクロールや拡大に任せる。
+ * 帯があふれていないとき、Ctrl（ピンチ・拡大縮小）のとき、動かす向きの端にもう着いているとき
+ * （`scrollLeft` を渡したときだけ見る）は null を返し、ページの縦スクロールや拡大に任せる。
+ * 端で止めないと、ページの上端に貼り付いた帯の上ではページを縦に送れなくなる。
  * 縦と横のうち大きいほうの量を使うので、マウスホイールの縦回転もトラックパッドの横スワイプも帯の中だけで動く。
  */
 export function horizontalWheelDelta(
   wheel: { deltaX: number; deltaY: number; deltaMode: number; ctrlKey: boolean },
-  box: { clientWidth: number; scrollWidth: number },
+  box: { clientWidth: number; scrollWidth: number; scrollLeft?: number },
 ): number | null {
   if (wheel.ctrlKey || box.scrollWidth <= box.clientWidth) return null;
   const delta = Math.abs(wheel.deltaX) >= Math.abs(wheel.deltaY) ? wheel.deltaX : wheel.deltaY;
+  if (delta === 0) return null;
+  if (box.scrollLeft !== undefined) {
+    // 1px 未満の端数は端とみなす（overflowEdges と同じ）。
+    if (delta < 0 && box.scrollLeft <= 1) return null;
+    if (delta > 0 && box.scrollLeft + box.clientWidth >= box.scrollWidth - 1) return null;
+  }
   // deltaMode: 0 = px、1 = 行、2 = ページ。
   const unit = wheel.deltaMode === 1 ? 16 : wheel.deltaMode === 2 ? box.clientWidth : 1;
   return delta * unit;

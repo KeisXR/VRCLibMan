@@ -1025,8 +1025,8 @@ export interface UnityProject {
   thumbnailPath?: string | null;
   /** サムネイルの更新時刻（UNIX ミリ秒） */
   thumbnailVersion?: number | null;
-  /** サムネイルの出どころ（manual: 手動設定 / unity: Unity 拡張から取得） */
-  thumbnailSource?: "manual" | "unity" | null;
+  /** サムネイルの出どころ（manual: アプリの画面で選んだ / unity_manual: Unity 窓の「サムネを撮影」 / unity: Unity 拡張が自動で取得） */
+  thumbnailSource?: "manual" | "unity" | "unity_manual" | null;
   /** 調べ済みの導入済み・一部導入済みの商品数。未調査・古い結果のときは null */
   installedCount?: number | null;
   /** このプロジェクトに VRCLibMan の Unity エディタ拡張が入っているか */

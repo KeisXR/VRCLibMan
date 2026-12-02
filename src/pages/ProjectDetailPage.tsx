@@ -44,7 +44,31 @@ export function ProjectDetailPage({ id }: { id: string }) {
   const [thumbBusy, setThumbBusy] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [bridgeHintDismissed, setBridgeHintDismissed] = useState(() => {
+    try {
+      return window.sessionStorage.getItem(`vrclibman.projectDetail.bridgeHintDismissed.${id}`) === "1";
+    } catch {
+      return false;
+    }
+  });
   const autoScanned = useRef<string | null>(null);
+
+  useEffect(() => {
+    try {
+      setBridgeHintDismissed(window.sessionStorage.getItem(`vrclibman.projectDetail.bridgeHintDismissed.${id}`) === "1");
+    } catch {
+      setBridgeHintDismissed(false);
+    }
+  }, [id]);
+
+  const dismissBridgeHint = () => {
+    setBridgeHintDismissed(true);
+    try {
+      window.sessionStorage.setItem(`vrclibman.projectDetail.bridgeHintDismissed.${id}`, "1");
+    } catch {
+      // sessionStorage が使えない環境では画面状態だけ閉じる。
+    }
+  };
 
   useEffect(() => {
     let live = true;
@@ -229,7 +253,7 @@ export function ProjectDetailPage({ id }: { id: string }) {
   if (list && !project) {
     return (
       <section>
-        <p><a href="#/projects">プロジェクト一覧へ</a></p>
+        <p className="back-link-row"><a className="button back-link" href="#/projects">プロジェクト一覧へ戻る</a></p>
         <div className="empty"><p>プロジェクトが見つかりません。一覧から隠したか、ALCOM の一覧から消えた可能性があります。</p></div>
       </section>
     );
@@ -244,7 +268,7 @@ export function ProjectDetailPage({ id }: { id: string }) {
 
   return (
     <section className="project-detail">
-      <p><a href="#/projects">プロジェクト一覧へ</a></p>
+      <p className="back-link-row"><a className="button back-link" href="#/projects">プロジェクト一覧へ戻る</a></p>
       <div className="page-head">
         <div className="project-detail-head-main">
           {project && (
@@ -366,8 +390,8 @@ export function ProjectDetailPage({ id }: { id: string }) {
             ? `${scannedLabel(contents.scannedAt)}${contents.stale ? "（そのあとライブラリが変わりました）" : ""}`
             : "読み込んでいます…"}
       </p>
-      {project && project.state === "ok" && !hasUnityBridgePackage(project) && (
-        <UnityBridgePrompt scope="project" projects={[project]} onInstalled={apply} />
+      {!bridgeHintDismissed && project && project.state === "ok" && !hasUnityBridgePackage(project) && (
+        <UnityBridgePrompt scope="project" projects={[project]} onInstalled={apply} onDismiss={dismissBridgeHint} />
       )}
       {error && <p className="note note-strong">{error}</p>}
       {contents && contents.scannedAt != null && !contents.complete && !contents.stale && !scanning && (

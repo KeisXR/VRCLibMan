@@ -1,13 +1,16 @@
-import { useCallback, useEffect, useMemo, useState, type KeyboardEvent } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { api } from "../api";
 import { KNOWLEDGE_JUMP_EVENT, consumePendingKnowledgeJump, type KnowledgeJumpRequest } from "../knowledgeJump";
+import type { NoticeAction, NotifyOptions } from "../notice";
 import { matchesSearch } from "../searchUtils";
-import type { AvatarRecord, BaseBody, Knowledge } from "../types";
+import type { AvatarInput, AvatarRecord, BaseBody, Knowledge } from "../types";
 import { errorText } from "../ui";
 import { confirmAction } from "../confirm";
+import { tabKeyTarget } from "../keyboard";
 
-/** 一覧に一度に並べる上限。同梱の対応表は 900 件を超えるので、残りは検索で絞って出す。 */
+/** 一覧に一度に並べる件数。同梱の対応表は 900 件を超えるので、段階的に追加表示する。 */
 const LIST_LIMIT = 200;
+const KNOWLEDGE_MODES: readonly Mode[] = ["avatars", "bodies"];
 
 type Mode = "avatars" | "bodies";
 type AvatarFilter = "all" | "owned" | "custom" | "nobody";
@@ -65,15 +68,38 @@ function matches(needle: string, ...values: (string | null | undefined)[]) {
   return matchesSearch(values.join(" "), needle);
 }
 
+/**
+ * 「元に戻す」で素体だけを差し替える。× を押した後に保存した別名・メモを古い値で消さないよう、
+ * その時点の対応表を読み直して、素体以外は最新の値のまま保存する。
+ */
+export async function restoreAvatarBody(
+  store: { knowledge: () => Promise<Knowledge>; saveAvatar: (avatar: AvatarInput) => Promise<string> },
+  avatarId: string,
+  baseBody: string | null,
+  displayName: string,
+): Promise<void> {
+  const latest = (await store.knowledge()).avatars.find((item) => item.id === avatarId);
+  if (!latest) throw new Error(`「${displayName}」が対応表に見つからないため、元に戻せませんでした`);
+  await store.saveAvatar({
+    id: latest.id,
+    displayName: latest.displayName,
+    baseBody,
+    aliases: latest.aliases,
+    notes: latest.notes,
+  });
+}
+
 interface Props {
   knowledge: Knowledge;
   onChanged: () => void;
-  notify: (message: string) => void;
+  notify: (message: string, action?: NoticeAction | (() => void), options?: NotifyOptions) => void;
   fail: (message: string) => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  discardRef?: { current: (() => void) | null };
 }
 
 /** 設定の「対応表を編集」。アバターと素体を切り替えて、一覧から選んだ 1 件を右で編集する。 */
-export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
+export function KnowledgeEditor({ knowledge, onChanged, notify, fail, onDirtyChange, discardRef }: Props) {
   const [mode, setMode] = useState<Mode>("avatars");
   const [filter, setFilter] = useState("");
   const [avatarFilter, setAvatarFilter] = useState<AvatarFilter>("all");
@@ -83,7 +109,11 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
   const [bodyBase, setBodyBase] = useState<BodyDraft>(NEW_BODY);
   const [body, setBody] = useState<BodyDraft>(NEW_BODY);
   const [memberQuery, setMemberQuery] = useState("");
+  const [avatarLimit, setAvatarLimit] = useState(LIST_LIMIT);
+  const [bodyLimit, setBodyLimit] = useState(LIST_LIMIT);
   const [busy, setBusy] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const editorRef = useRef<HTMLDivElement>(null);
 
   const bodies = knowledge.baseBodies;
   const bodyName = useMemo(() => new Map(bodies.map((record) => [record.id, record.displayName])), [bodies]);
@@ -101,6 +131,22 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
   const avatarDirty = !sameAvatar(avatar, avatarBase) || aliasInput.trim() !== "";
   const bodyDirty = !sameBody(body, bodyBase);
   const dirty = mode === "avatars" ? avatarDirty : bodyDirty;
+
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
+
+  useEffect(() => () => { onDirtyChange?.(false); }, [onDirtyChange]);
+
+  useEffect(() => {
+    if (!discardRef) return;
+    discardRef.current = () => {
+      setAvatar(avatarBase);
+      setAliasInput("");
+      setBody(bodyBase);
+    };
+    return () => { discardRef.current = null; };
+  }, [discardRef, avatarBase, bodyBase]);
 
   // 対応表を読み直したとき（素体の出し入れや別画面の変更）、未編集なら開いている項目を新しい値にそろえる。
   useEffect(() => {
@@ -152,6 +198,32 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
     window.addEventListener(KNOWLEDGE_JUMP_EVENT, onJump);
     return () => window.removeEventListener(KNOWLEDGE_JUMP_EVENT, onJump);
   }, [applyJump]);
+  useEffect(() => {
+    setAvatarLimit(LIST_LIMIT);
+    setBodyLimit(LIST_LIMIT);
+  }, [filter, avatarFilter, mode]);
+
+  /**
+   * 1 列の縦積み（CSS の幅の条件は設定ページのコンテナ幅と窓幅の 2 つ）のときは、選択後に下の編集欄が
+   * 見える位置へ送る。幅の数値で推し量らず、編集欄が一覧と同じ左端から始まっている（右の列でない）かで判断する。
+   */
+  function scrollToEditorIfStacked() {
+    const root = rootRef.current;
+    const editor = editorRef.current;
+    if (!root || !editor) return;
+    const list = root.querySelector(".knowledge-browser");
+    if (!list) return;
+    const listBox = list.getBoundingClientRect();
+    const stacked = Math.abs(editor.getBoundingClientRect().left - listBox.left) < 1;
+    if (listBox.width > 0 && stacked) {
+      const reduced =
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      window.requestAnimationFrame(() => {
+        editor.scrollIntoView?.({ behavior: reduced ? "auto" : "smooth", block: "start" });
+      });
+    }
+  }
 
   async function leaveAllowed() {
     return !dirty || await confirmAction("保存していない変更があります。破棄して移動しますか？");
@@ -163,6 +235,7 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
     setAvatar(next);
     setAvatarBase(next);
     setAliasInput("");
+    scrollToEditorIfStacked();
   }
 
   async function openBody(next: BodyDraft) {
@@ -171,13 +244,37 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
     setBody(next);
     setBodyBase(next);
     setMemberQuery("");
+    scrollToEditorIfStacked();
   }
 
-  async function switchMode(next: Mode) {
-    if (next === mode || !await leaveAllowed()) return;
+  async function switchMode(next: Mode): Promise<boolean> {
+    if (next === mode || !await leaveAllowed()) return false;
     if (mode === "avatars") { setAvatar(avatarBase); setAliasInput(""); } else setBody(bodyBase);
     setMode(next);
     setFilter("");
+    return true;
+  }
+
+  function onTabKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    const target = tabKeyTarget(event.key, index, KNOWLEDGE_MODES.length);
+    if (target === null) return;
+    event.preventDefault();
+    const nextMode = KNOWLEDGE_MODES[target]!;
+    void switchMode(nextMode).then((switched) => {
+      if (switched) document.getElementById(`knowledge-tab-${nextMode}`)?.focus();
+    });
+  }
+
+  function onEditorKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+    if (event.key.toLowerCase() !== "s") return;
+    event.preventDefault();
+    if (busy) return;
+    if (mode === "avatars") {
+      if (avatar.displayName.trim() && (!avatar.id || avatarDirty)) saveAvatar();
+    } else if (body.displayName.trim() && (!body.id || bodyDirty)) {
+      saveBody();
+    }
   }
 
   function addAliases(text: string) {
@@ -265,7 +362,26 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
   }
 
   /** 素体の側からアバターを出し入れする。アバターの保存と同じく、その場で紐づけを計算し直す。 */
-  function setMembership(record: AvatarRecord, baseBody: string | null) {
+  async function setMembership(record: AvatarRecord, baseBody: string | null) {
+    const prevBody = record.baseBody ?? null;
+    const prevName = prevBody ? (bodyName.get(prevBody) ?? prevBody) : null;
+    const nextName = baseBody ? (bodyName.get(baseBody) ?? body.displayName) : null;
+    if (baseBody !== null && prevBody !== null && prevBody !== baseBody) {
+      if (
+        !(await confirmAction(
+          `「${record.displayName}」は現在「${prevName}」に入っています。「${nextName}」へ移動しますか？`,
+        ))
+      ) {
+        return;
+      }
+    }
+    const restore = (targetBody: string | null, label: string) => {
+      void run(async () => {
+        await restoreAvatarBody(api, record.id, targetBody, record.displayName);
+        notify(label);
+        onChanged();
+      });
+    };
     void run(async () => {
       await api.saveAvatar({
         id: record.id,
@@ -275,46 +391,96 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
         notes: record.notes,
       });
       setMemberQuery("");
-      notify(baseBody
-        ? "「" + record.displayName + "」を「" + (bodyName.get(baseBody) ?? body.displayName) + "」に入れました"
-        : "「" + record.displayName + "」を素体から外しました");
+      if (baseBody) {
+        const message = prevBody && prevBody !== baseBody
+          ? `「${record.displayName}」を「${prevName}」から「${nextName}」へ移しました`
+          : `「${record.displayName}」を「${nextName}」に入れました`;
+        notify(
+          message,
+          prevBody && prevBody !== baseBody
+            ? () => restore(prevBody, `「${record.displayName}」を「${prevName}」に戻しました`)
+            : undefined,
+        );
+      } else {
+        notify(
+          `「${record.displayName}」を「${prevName ?? body.displayName}」から外しました`,
+          prevBody ? () => restore(prevBody, `「${record.displayName}」を「${prevName}」に戻しました`) : undefined,
+        );
+      }
       onChanged();
     });
   }
 
-  const needle = filter.trim();
-  const matchedAvatars = knowledge.avatars
-    .filter((record) => {
-      if (avatarFilter === "owned" && !record.owned) return false;
-      if (avatarFilter === "custom" && record.isBuiltin) return false;
-      if (avatarFilter === "nobody" && record.baseBody) return false;
-      return matches(needle, record.displayName, ...record.aliases, record.baseBody ? bodyName.get(record.baseBody) : "");
-    })
-    .sort((a, b) => Number(b.owned) - Number(a.owned));
-  const shownAvatars = matchedAvatars.slice(0, LIST_LIMIT);
-  const matchedBodies = bodies.filter((record) =>
-    matches(needle, record.displayName, record.note, ...(membersOf.get(record.id) ?? []).map((item) => item.displayName)));
-  const shown = mode === "avatars" ? shownAvatars.length : matchedBodies.length;
+  const deferredFilter = useDeferredValue(filter);
+  const deferredMemberQuery = useDeferredValue(memberQuery);
+  const needle = deferredFilter.trim();
+  const matchedAvatars = useMemo(
+    () =>
+      knowledge.avatars
+        .filter((record) => {
+          if (avatarFilter === "owned" && !record.owned) return false;
+          if (avatarFilter === "custom" && record.isBuiltin) return false;
+          if (avatarFilter === "nobody" && record.baseBody) return false;
+          return matches(needle, record.displayName, ...record.aliases, record.baseBody ? bodyName.get(record.baseBody) : "");
+        })
+        .sort((a, b) => Number(b.owned) - Number(a.owned)),
+    [knowledge.avatars, avatarFilter, needle, bodyName],
+  );
+  const shownAvatars = matchedAvatars.slice(0, avatarLimit);
+  const matchedBodies = useMemo(
+    () =>
+      bodies.filter((record) =>
+        matches(needle, record.displayName, record.note, ...(membersOf.get(record.id) ?? []).map((item) => item.displayName)),
+      ),
+    [bodies, needle, membersOf],
+  );
+  const shownBodies = matchedBodies.slice(0, bodyLimit);
+  const shown = mode === "avatars" ? shownAvatars.length : shownBodies.length;
+  const matchedCount = mode === "avatars" ? matchedAvatars.length : matchedBodies.length;
   const total = mode === "avatars" ? knowledge.avatars.length : bodies.length;
 
   const siblings = avatar.baseBody ? (membersOf.get(avatar.baseBody) ?? []).filter((item) => item.id !== avatar.id) : [];
   const members = body.id ? (membersOf.get(body.id) ?? []) : [];
-  const memberNeedle = memberQuery.trim();
-  const candidates = memberNeedle
-    ? knowledge.avatars
-      .filter((record) => record.baseBody !== body.id && matches(memberNeedle, record.displayName, ...record.aliases))
-      .sort((a, b) => Number(b.owned) - Number(a.owned))
-      .slice(0, 8)
-    : [];
+  const memberNeedle = deferredMemberQuery.trim();
+  const candidates = useMemo(
+    () =>
+      memberNeedle
+        ? knowledge.avatars
+            .filter((record) => record.baseBody !== body.id && matches(memberNeedle, record.displayName, ...record.aliases))
+            .sort((a, b) => Number(b.owned) - Number(a.owned))
+            .slice(0, 8)
+        : [],
+    [knowledge.avatars, body.id, memberNeedle],
+  );
 
   return (
-    <div className="knowledge">
+    <div className="knowledge" ref={rootRef} onKeyDown={onEditorKeyDown}>
       <div className="knowledge-browser">
         <div className="tabs knowledge-tabs" role="tablist" aria-label="編集する対象">
-          <button type="button" role="tab" aria-selected={mode === "avatars"} className={"tab" + (mode === "avatars" ? " active" : "")} onClick={() => switchMode("avatars")}>
+          <button
+            id="knowledge-tab-avatars"
+            type="button"
+            role="tab"
+            aria-selected={mode === "avatars"}
+            aria-controls="knowledge-editor-panel"
+            tabIndex={mode === "avatars" ? 0 : -1}
+            className={"tab" + (mode === "avatars" ? " active" : "")}
+            onClick={() => void switchMode("avatars")}
+            onKeyDown={(event) => onTabKeyDown(event, 0)}
+          >
             アバター <span className="tab-count">{knowledge.avatars.length}</span>
           </button>
-          <button type="button" role="tab" aria-selected={mode === "bodies"} className={"tab" + (mode === "bodies" ? " active" : "")} onClick={() => switchMode("bodies")}>
+          <button
+            id="knowledge-tab-bodies"
+            type="button"
+            role="tab"
+            aria-selected={mode === "bodies"}
+            aria-controls="knowledge-editor-panel"
+            tabIndex={mode === "bodies" ? 0 : -1}
+            className={"tab" + (mode === "bodies" ? " active" : "")}
+            onClick={() => void switchMode("bodies")}
+            onKeyDown={(event) => onTabKeyDown(event, 1)}
+          >
             素体 <span className="tab-count">{bodies.length}</span>
           </button>
         </div>
@@ -335,8 +501,11 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
           </select>
         )}
         <div className="knowledge-list-head">
-          <p className="meta">{total} 件中 {shown} 件を表示</p>
-          <button className="button" type="button" onClick={() => (mode === "avatars" ? openAvatar(NEW_AVATAR) : openBody(NEW_BODY))}>
+          <p className="meta">
+            {/* 描画を区切った分は「さらに表示（残り N 件）」が示すので、ここは絞り込みの結果だけを言う。 */}
+            {`${total} 件中 ${matchedCount} 件を表示`}
+          </p>
+          <button className="button secondary" type="button" onClick={() => (mode === "avatars" ? openAvatar(NEW_AVATAR) : openBody(NEW_BODY))}>
             ＋ 追加
           </button>
         </div>
@@ -351,19 +520,42 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
               <span className="knowledge-item-sub">{record.baseBody ? bodyName.get(record.baseBody) ?? "素体なし" : "素体なし"}{record.aliases.length ? "・" + record.aliases.slice(0, 3).join("、") : ""}</span>
             </button>
           ))}
-          {mode === "bodies" && matchedBodies.map((record) => (
+          {mode === "bodies" && shownBodies.map((record) => (
             <button key={record.id} type="button" aria-current={record.id === body.id || undefined} className={record.id === body.id ? "selected" : ""} onClick={() => openBody(bodyDraft(record))}>
               <span className="knowledge-item-name">{record.displayName}</span>
               <span className="knowledge-item-sub">{(membersOf.get(record.id) ?? []).length} 体：{(membersOf.get(record.id) ?? []).slice(0, 4).map((item) => item.displayName).join("、") || "まだ入っていません"}</span>
             </button>
           ))}
           {shown === 0 && <p className="meta knowledge-empty">見つかりません。</p>}
-          {mode === "avatars" && matchedAvatars.length > LIST_LIMIT && <p className="meta knowledge-empty">ほかに {matchedAvatars.length - LIST_LIMIT} 件あります。検索で絞り込んでください。</p>}
+          {mode === "avatars" && matchedAvatars.length > shownAvatars.length && (
+            <button
+              type="button"
+              className="button secondary knowledge-more"
+              onClick={() => setAvatarLimit((value) => value + LIST_LIMIT)}
+            >
+              さらに表示（残り {matchedAvatars.length - shownAvatars.length} 件）
+            </button>
+          )}
+          {mode === "bodies" && matchedBodies.length > shownBodies.length && (
+            <button
+              type="button"
+              className="button secondary knowledge-more"
+              onClick={() => setBodyLimit((value) => value + LIST_LIMIT)}
+            >
+              さらに表示（残り {matchedBodies.length - shownBodies.length} 件）
+            </button>
+          )}
         </div>
       </div>
 
       {mode === "avatars" ? (
-        <div className="panel knowledge-editor">
+        <div
+          id="knowledge-editor-panel"
+          role="tabpanel"
+          aria-labelledby="knowledge-tab-avatars"
+          className="panel knowledge-editor"
+          ref={editorRef}
+        >
           <header className="knowledge-editor-head">
             <h2>{avatar.id ? avatarBase.displayName : "アバターを追加"}</h2>
             {avatarDirty && <span className="knowledge-dirty">未保存の変更があります</span>}
@@ -412,35 +604,41 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
           )}
           <label className="field"><span>メモ</span><textarea value={avatar.notes} maxLength={400} onChange={(event) => setAvatar({ ...avatar, notes: event.target.value })} /></label>
           <div className="row-actions">
-            <button className="button primary" type="button" disabled={busy || !avatar.displayName.trim() || (!!avatar.id && !avatarDirty)} onClick={saveAvatar}>{avatar.id ? "保存" : "追加"}</button>
-            <button className="button" type="button" disabled={busy || !avatarDirty} onClick={() => { setAvatar(avatarBase); setAliasInput(""); }}>変更を取り消す</button>
+            <button className="button primary" type="button" disabled={busy || !avatar.displayName.trim() || (!!avatar.id && !avatarDirty)} title={`${avatar.id ? "保存" : "追加"}（Ctrl+S）`} onClick={saveAvatar}>{avatar.id ? "保存" : "追加"}</button>
+            <button className="button secondary" type="button" disabled={busy || !avatarDirty} onClick={() => { setAvatar(avatarBase); setAliasInput(""); }}>変更を取り消す</button>
             {avatar.id && !avatar.builtin && <button className="button danger" type="button" disabled={busy} onClick={removeAvatar}>削除</button>}
             {avatar.id && avatar.builtin && <span className="meta">初期データのアバターは削除できません</span>}
           </div>
         </div>
       ) : (
-        <div className="panel knowledge-editor">
+        <div
+          id="knowledge-editor-panel"
+          role="tabpanel"
+          aria-labelledby="knowledge-tab-bodies"
+          className="panel knowledge-editor"
+          ref={editorRef}
+        >
           <header className="knowledge-editor-head">
-            <h2>{body.id ? bodyBase.displayName : "素体を追加"}</h2>
+            <h2>{body.id ? bodyBase.displayName : "素体を追加"} <span className="badge">保存で確定</span></h2>
             {bodyDirty && <span className="knowledge-dirty">未保存の変更があります</span>}
           </header>
           <p className="meta">同じ素体に入れたアバターどうしは、片方向けの衣装をもう片方の詳細にも出します。髪は対象外です。</p>
           <label className="field"><span>表示名</span><input value={body.displayName} maxLength={80} onChange={(event) => setBody({ ...body, displayName: event.target.value })} /></label>
           <label className="field"><span>根拠のメモ</span><textarea value={body.note} maxLength={400} placeholder="例：作者が共通素体と案内している" onChange={(event) => setBody({ ...body, note: event.target.value })} /></label>
           <div className="row-actions">
-            <button className="button primary" type="button" disabled={busy || !body.displayName.trim() || (!!body.id && !bodyDirty)} onClick={saveBody}>{body.id ? "保存" : "追加"}</button>
-            <button className="button" type="button" disabled={busy || !bodyDirty} onClick={() => setBody(bodyBase)}>変更を取り消す</button>
+            <button className="button primary" type="button" disabled={busy || !body.displayName.trim() || (!!body.id && !bodyDirty)} title={`${body.id ? "保存" : "追加"}（Ctrl+S）`} onClick={saveBody}>{body.id ? "保存" : "追加"}</button>
+            <button className="button secondary" type="button" disabled={busy || !bodyDirty} onClick={() => setBody(bodyBase)}>変更を取り消す</button>
             {body.id && <button className="button danger" type="button" disabled={busy} onClick={removeBody}>削除</button>}
           </div>
           <div className="knowledge-members">
-            <h3>この素体のアバター</h3>
+            <h3>この素体のアバター <span className="badge">すぐ保存</span></h3>
             {body.id ? <>
-              <p className="meta">入れる・外すは押したときに保存します。</p>
+              <p className="note-strong">アバターを入れる・外すと、その場で保存します（上の「保存」ボタンは不要です）。</p>
               <div className="knowledge-member-list">
                 {members.map((record) => (
                   <span className="alias-chip" key={record.id}>
                     <button type="button" className="text-link" onClick={() => openAvatar(avatarDraft(record))}>{record.displayName}</button>
-                    <button type="button" aria-label={"「" + record.displayName + "」を素体から外す"} disabled={busy} onClick={() => setMembership(record, null)}>×</button>
+                    <button type="button" aria-label={"「" + record.displayName + "」を素体から外す"} disabled={busy} onClick={() => void setMembership(record, null)}>×</button>
                   </span>
                 ))}
                 {!members.length && <span className="meta">まだ入っていません。</span>}
@@ -449,7 +647,7 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
               {candidates.length > 0 && (
                 <div className="list knowledge-candidates">
                   {candidates.map((record) => (
-                    <button key={record.id} type="button" disabled={busy} onClick={() => setMembership(record, body.id)}>
+                    <button key={record.id} type="button" disabled={busy} onClick={() => void setMembership(record, body.id)}>
                       <span className="knowledge-item-name">＋ {record.displayName}{record.owned && <span className="badge recommend">所持</span>}</span>
                       {record.baseBody && <span className="knowledge-item-sub">今は「{bodyName.get(record.baseBody)}」。入れるとこちらへ移ります</span>}
                     </button>

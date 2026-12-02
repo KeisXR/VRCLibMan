@@ -99,7 +99,7 @@ const PAGE_ENTRIES: AppSearchEntry[] = [
   { key: "import:extension", title: "拡張機能の使い方・受信履歴", path: [IMPORT, "1. BOOTH から読み込む"], keywords: ["拡張機能", "Chrome", "Edge", "受信履歴"], href: "#/import", target: "import-extension-help", fallback: "import-booth", requires: "extension" },
   { key: "import:browser", title: "内蔵ブラウザを開く", path: [IMPORT, "1. BOOTH から読み込む"], keywords: ["ブラウザを開く", "ライブラリを開く", "ログイン"], href: "#/import", target: "import-builtin-browser", fallback: "import-booth", requires: "builtinBrowser" },
   { key: "import:walk", title: "ライブラリ全取得", path: [IMPORT, "1. BOOTH から読み込む"], keywords: ["全取得", "商品情報を取得", "ギフト", "無料ダウンロード"], href: "#/import", target: "import-library-walk", fallback: "import-booth", requires: "builtinBrowser" },
-  { key: "import:classification", title: "2. 分類", path: [IMPORT], keywords: ["未分類を分類", "古い分類", "再分類", "中断"], href: "#/import", target: "import-classification" },
+  { key: "import:classification", title: "2. 分類", path: [IMPORT], keywords: ["未分類を分類", "古い分類", "再分類", "中止", "中断"], href: "#/import", target: "import-classification" },
   { key: "import:reclassify", title: "すべて再分類", path: [IMPORT, "2. 分類"], keywords: ["再分類", "分類し直す"], href: "#/import", target: "import-reclassify-all", fallback: "import-classification" },
   { key: "import:files", title: "3. 手元のファイル", path: [IMPORT], keywords: ["フォルダを調べる", "スキャン", "照合", "商品未設定のファイル"], href: "#/import", target: "import-existing-files" },
   { key: "import:existing", title: "ダウンロード済みファイルを登録", path: [IMPORT, "3. 手元のファイル"], keywords: ["取り込み元を選ぶ", "Downloads", "zip", "unitypackage"], href: "#/import", target: "import-register-existing", fallback: "import-existing-files" },

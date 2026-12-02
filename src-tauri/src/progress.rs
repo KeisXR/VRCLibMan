@@ -47,6 +47,19 @@ pub fn counted_message(verb: &str, current: u32, total: u32, name: &str) -> Stri
     }
 }
 
+/// 1 件だけのときは件数を付けない（バーも件数の無い動きになるので「1 / 1」と食い違わせない）。
+pub fn step_message(verb: &str, current: u32, total: u32, name: &str) -> String {
+    if total > 1 {
+        return counted_message(verb, current, total, name);
+    }
+    let name: String = name.chars().take(40).collect();
+    if name.trim().is_empty() {
+        verb.to_string()
+    } else {
+        format!("{verb}: {name}")
+    }
+}
+
 pub fn emit_progress(
     app: &AppHandle,
     job: &str,
@@ -228,6 +241,22 @@ mod tests {
         assert_eq!(
             super::counted_message("分類中", 1, 2, &long),
             format!("分類中 1 / 2: {}", "あ".repeat(40))
+        );
+    }
+
+    #[test]
+    fn step_message_drops_the_count_for_a_single_item() {
+        assert_eq!(
+            super::step_message("zip から取り出しています", 1, 1, "foo.unitypackage"),
+            "zip から取り出しています: foo.unitypackage"
+        );
+        assert_eq!(
+            super::step_message("取り出しています", 1, 0, ""),
+            "取り出しています"
+        );
+        assert_eq!(
+            super::step_message("zip から取り出しています", 2, 3, "bar.unitypackage"),
+            "zip から取り出しています 2 / 3: bar.unitypackage"
         );
     }
 

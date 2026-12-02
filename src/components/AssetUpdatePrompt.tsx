@@ -12,20 +12,24 @@ export function AssetUpdatePrompt() {
   const { vanished, updateVanished, dismissVanished } = useDownloads();
   const current = vanished[0];
   if (!current || typeof document === "undefined") return null;
+  const itemKey = `${current.boothId}\u001f${current.variation}\u001f${current.filename}`;
   return (
     <PromptBox
+      itemKey={itemKey}
       title={current.title}
       filename={current.filename}
       variation={current.variation}
       others={vanished.length - 1}
       onUpdate={() => updateVanished(false)}
       onUpdateAll={() => updateVanished(true)}
-      onClose={dismissVanished}
+      onClose={() => dismissVanished(false)}
+      onCloseAll={() => dismissVanished(true)}
     />
   );
 }
 
 function PromptBox({
+  itemKey,
   title,
   filename,
   variation,
@@ -33,7 +37,9 @@ function PromptBox({
   onUpdate,
   onUpdateAll,
   onClose,
+  onCloseAll,
 }: {
+  itemKey: string;
   title?: string;
   filename: string;
   variation: string;
@@ -41,13 +47,15 @@ function PromptBox({
   onUpdate: () => void;
   onUpdateAll: () => void;
   onClose: () => void;
+  onCloseAll: () => void;
 }) {
   const panel = useRef<HTMLElement>(null);
   // Tab で背後の画面へ出ない。閉じたら押したボタンへフォーカスを戻す。
   useModalFocus(panel);
+  // 裏のダウンロード結果から突然開いたときに Space/Enter で「更新する」が誤発火しないよう、ダイアログ枠へフォーカスする。
   useEffect(() => {
-    panel.current?.querySelector<HTMLElement>("button")?.focus();
-  }, [filename]);
+    panel.current?.focus();
+  }, [itemKey]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
@@ -90,13 +98,18 @@ function PromptBox({
             更新する
           </button>
           {others > 0 && (
-            <button className="button" type="button" onClick={onUpdateAll}>
+            <button className="button secondary" type="button" onClick={onUpdateAll}>
               すべて更新する（{others + 1}件）
             </button>
           )}
-          <button className="button" type="button" onClick={onClose}>
-            閉じる
+          <button className="button secondary" type="button" onClick={onClose}>
+            {others > 0 ? "この件は更新しない" : "閉じる"}
           </button>
+          {others > 0 && (
+            <button className="button" type="button" onClick={onCloseAll}>
+              すべて更新しない
+            </button>
+          )}
         </div>
       </section>
     </div>,

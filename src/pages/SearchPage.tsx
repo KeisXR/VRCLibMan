@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { useShell } from "../App";
 import { readWithTimeout } from "../ipcRecovery";
 import { RIGHT_PANEL_OPEN_EVENT, type RightPanelOpenDetail, useRightPanelPreviewOptional } from "../components/RightPanel";
-import { useRemoteProductProbe } from "../remoteProductProbe";
+import { useRemoteProductProbe, type RemoteProbeStatus } from "../remoteProductProbe";
 import { PROJECT_KIND_LABEL, filterProjects, projectDetailHref } from "../unityProjects";
 import type { AvatarCard, GenreProducts, ItemView, UnityProjectList } from "../types";
 import { errorText } from "../ui";
@@ -13,6 +13,53 @@ import { filterAvatarsByQuery, filterProductsByQuery, searchTokens } from "../se
 import { APP_SEARCH_ENTRIES, appEntryNote, appEntryTargets, filterAppEntries } from "../appSearchIndex";
 import type { AppSearchContext, AppSearchEntry } from "../appSearchIndex";
 import { jumpToAppLocation } from "../appSearchJump";
+import { chunked, chunksFor, useProgressiveCount } from "../progressiveList";
+
+const AvatarSearchChunk = memo(function AvatarSearchChunk({ items }: { items: AvatarCard[] }) {
+  return (
+    <>
+      {items.map((card) => (
+        <AvatarCardLink key={card.id} card={card} />
+      ))}
+    </>
+  );
+});
+
+const ProductSearchChunk = memo(function ProductSearchChunk({
+  items,
+  probed,
+  selectable,
+  selectedId,
+  onSelect,
+  statusFor,
+  onRetry,
+}: {
+  items: ItemView[];
+  /** リモートを確かめたあとの商品。無い商品は一覧のままの内容で出す。 */
+  probed: ReadonlyMap<string, ItemView>;
+  selectable: boolean;
+  selectedId: string | null;
+  onSelect: (boothId: string) => void;
+  statusFor: (boothId: string) => RemoteProbeStatus;
+  onRetry: (boothId: string) => void;
+}) {
+  return (
+    <>
+      {items.map((item) => (
+        <ItemCard
+          key={item.boothId}
+          item={probed.get(item.boothId) ?? item}
+          showAvatars
+          selectable={selectable}
+          selected={selectable && selectedId === item.boothId}
+          onSelect={selectable ? () => onSelect(item.boothId) : undefined}
+          remoteProbeStatus={statusFor(item.boothId)}
+          onRetryRemoteProbe={() => onRetry(item.boothId)}
+        />
+      ))}
+    </>
+  );
+});
 
 /** 1 種類ずつの読み込み状態。失敗した種類があっても、読めた種類は検索できる。 */
 type Load<T> = { status: "loading" } | { status: "ok"; value: T } | { status: "error"; message: string };
@@ -172,6 +219,13 @@ export function SearchPage() {
   const appExpanded = expandedQuery === query;
   const shownApp = appExpanded ? foundApp : foundApp.slice(0, APP_RESULTS_SHOWN);
   const total = foundApp.length + foundAvatars.length + foundProjects.length + foundAssets.length + foundWorlds.length;
+  const { count: drawnAvatars } = useProgressiveCount(`search-avatars:${query}`, foundAvatars.length);
+  const { count: drawnAssets } = useProgressiveCount(`search-assets:${query}`, foundAssets.length);
+  const { count: drawnWorlds } = useProgressiveCount(`search-worlds:${query}`, foundWorlds.length);
+  const avatarGroups = useMemo(() => chunked(foundAvatars), [foundAvatars]);
+  const assetGroups = useMemo(() => chunked(foundAssets), [foundAssets]);
+  const worldGroups = useMemo(() => chunked(foundWorlds), [foundWorlds]);
+  const retryOne = useCallback((boothId: string) => retryProbe([boothId]), [retryProbe]);
 
   const kinds = [
     { label: "アバター", load: avatars, count: avatars.status === "ok" ? avatars.value.length : 0 },
@@ -261,8 +315,8 @@ export function SearchPage() {
             <div className="search-group">
               <h2>アバター（{foundAvatars.length}）</h2>
               <div className="cards">
-                {foundAvatars.map((card) => (
-                  <AvatarCardLink key={card.id} card={card} />
+                {avatarGroups.slice(0, chunksFor(drawnAvatars)).map((items, index) => (
+                  <AvatarSearchChunk key={index} items={items} />
                 ))}
               </div>
             </div>
@@ -298,21 +352,18 @@ export function SearchPage() {
             <div className="search-group">
               <h2>アセット（{foundAssets.length}）</h2>
               <div className="stack">
-                {foundAssets.map((item) => {
-                  const view = probedMap.get(item.boothId) ?? item;
-                  return (
-                    <ItemCard
-                      key={item.boothId}
-                      item={view}
-                      showAvatars
-                      selectable={previewOpen}
-                      selected={previewOpen && selectedId === item.boothId}
-                      onSelect={previewOpen ? () => setSelectedId(item.boothId) : undefined}
-                      remoteProbeStatus={statusFor(item.boothId)}
-                      onRetryRemoteProbe={() => retryProbe([item.boothId])}
-                    />
-                  );
-                })}
+                {assetGroups.slice(0, chunksFor(drawnAssets)).map((items, index) => (
+                  <ProductSearchChunk
+                    key={index}
+                    items={items}
+                    probed={probedMap}
+                    selectable={previewOpen}
+                    selectedId={selectedId}
+                    onSelect={setSelectedId}
+                    statusFor={statusFor}
+                    onRetry={retryOne}
+                  />
+                ))}
               </div>
             </div>
           )}
@@ -320,21 +371,18 @@ export function SearchPage() {
             <div className="search-group">
               <h2>ワールド（{foundWorlds.length}）</h2>
               <div className="stack">
-                {foundWorlds.map((item) => {
-                  const view = probedMap.get(item.boothId) ?? item;
-                  return (
-                    <ItemCard
-                      key={item.boothId}
-                      item={view}
-                      showAvatars
-                      selectable={previewOpen}
-                      selected={previewOpen && selectedId === item.boothId}
-                      onSelect={previewOpen ? () => setSelectedId(item.boothId) : undefined}
-                      remoteProbeStatus={statusFor(item.boothId)}
-                      onRetryRemoteProbe={() => retryProbe([item.boothId])}
-                    />
-                  );
-                })}
+                {worldGroups.slice(0, chunksFor(drawnWorlds)).map((items, index) => (
+                  <ProductSearchChunk
+                    key={index}
+                    items={items}
+                    probed={probedMap}
+                    selectable={previewOpen}
+                    selectedId={selectedId}
+                    onSelect={setSelectedId}
+                    statusFor={statusFor}
+                    onRetry={retryOne}
+                  />
+                ))}
               </div>
             </div>
           )}

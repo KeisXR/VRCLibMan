@@ -7,6 +7,7 @@ import { ImportPage } from "./pages/ImportPage";
 import { ClassificationLogPage } from "./pages/ClassificationLogPage";
 import { AssetUpdateLogPage } from "./pages/AssetUpdateLogPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { installHashGate } from "./leaveGuard";
 import { AgentPermissionsPage } from "./pages/AgentPermissionsPage";
 import { WorldsPage } from "./pages/WorldsPage";
 import { ProjectsPage } from "./pages/ProjectsPage";
@@ -169,7 +170,21 @@ export default function App() {
   const [hash, setHash] = useState(window.location.hash);
   const [stats, setStats] = useState<LibraryStats | null>(null);
   const [progressBoard, setProgressBoard] = useState<ProgressBoard>(EMPTY_PROGRESS);
-  const { notice, error, notify, fail, setError, dismissNotice, dismissError, removeNotice, removeError, runNoticeAction } = useBanners();
+  const {
+    notice,
+    noticeQueueCount,
+    error,
+    errorQueueCount,
+    notify,
+    fail,
+    resolveFailure,
+    setError,
+    dismissNotice,
+    dismissError,
+    removeNotice,
+    removeError,
+    runNoticeAction,
+  } = useBanners();
   useAssetUpdateNotice(notify);
   const assetUpdate = useSidebarAssetUpdate(notify, fail);
   const pendingAssetUpdates = assetUpdate.status?.rows.filter((row) => row.enabled && row.changes.length > 0).length ?? 0;
@@ -184,6 +199,9 @@ export default function App() {
   const accountReload = useRef<() => void>(() => {});
   const accountGeneration = useRef(0);
   const [setupComplete, setSetupComplete] = useState<boolean | null>(null);
+  const [setupGuided, setSetupGuided] = useState(false);
+  const handleSetupModalChange = useCallback((modal: boolean) => setSetupGuided(!modal), []);
+  const setupBlocking = setupComplete === false && !setupGuided;
   const [checkUpdateOnStartup, setCheckUpdateOnStartup] = useState(false);
   const route = useMemo(() => parseRoute(hash), [hash]);
   // 拡張の「アプリで開く」で、表示中と同じ行き先がもう一度届いた回数。同じ商品の分類編集を開き直すのに使う。
@@ -195,11 +213,8 @@ export default function App() {
   const progressRef = useRef(progressBoard);
   progressRef.current = progressBoard;
 
-  useEffect(() => {
-    const onHash = () => setHash(window.location.hash);
-    window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
-  }, []);
+  // 画面の切り替えはすべて hash の変化から。未保存の下書きがある間は、確認が通るまで切り替えない（leaveGuard.ts）。
+  useEffect(() => installHashGate(window, setHash), []);
   const repeatRoute = useCallback(() => setRouteRepeat((value) => value + 1), []);
   useExtensionRoute(repeatRoute);
 
@@ -422,7 +437,7 @@ export default function App() {
   }, [builtinBrowser]);
 
   const unityOpen = useUnityOpen({ notify, fail });
-  const downloads = useDownloadBoard({ notify, fail, refresh, openInUnity: unityOpen.open });
+  const downloads = useDownloadBoard({ notify, fail, resolveFailure, refresh, openInUnity: unityOpen.open });
   // BOOTH からの受け取りは上部の帯に出さず、サイドバーの「ダウンロード」に出す。アプリ更新の再起動は待つ。
   const working = anyWorkInProgress(progressBoard) || downloads.active > 0;
   const strip = progressStrip(progressBoard);
@@ -492,11 +507,26 @@ export default function App() {
     [route, routeRepeat, density, pendingAssetUpdates, pendingUpdateLabel, acknowledgeAssetUpdate],
   );
 
+  const cancelProgressJob = useCallback(
+    (job: string) => {
+      const work =
+        job === "browser-library"
+          ? api.cancelBoothLibrary()
+          : job === "extract"
+            ? api.cancelExtract()
+            : job === "browser-purchases"
+              ? api.cancelBoothPurchases()
+              : null;
+      if (work) void work.catch((err: unknown) => fail(errorText(err)));
+    },
+    [fail],
+  );
+
   const topbarAlerts = (
     <>
-      {error && <ErrorBanner key={error.id} error={error} onDismiss={dismissError} onRemoved={removeError} />}
-      {notice && <NoticeBanner key={notice.id} notice={notice} onDismiss={dismissNotice} onAction={runNoticeAction} onRemoved={removeNotice} />}
-      <ProgressStripBar strip={strip} />
+      {error && <ErrorBanner key={error.id} error={error} queuedCount={errorQueueCount} onDismiss={dismissError} onRemoved={removeError} />}
+      {notice && <NoticeBanner key={notice.id} notice={notice} queuedCount={noticeQueueCount} onDismiss={dismissNotice} onAction={runNoticeAction} onRemoved={removeNotice} />}
+      <ProgressStripBar strip={strip} onCancel={cancelProgressJob} />
     </>
   );
 
@@ -565,12 +595,18 @@ export default function App() {
           onRefresh={refresh}
           onDone={finishSetup}
           onDismiss={dismissSetup}
+          onModalChange={handleSetupModalChange}
           stats={stats}
           progress={progressBoard}
           railInset={railInset}
         />
       )}
-      <div className="app app-shell" style={layout.gridStyle} {...layout.railMotionAttrs}>
+      <div
+        className="app app-shell"
+        style={layout.gridStyle}
+        inert={setupBlocking || undefined}
+        {...layout.railMotionAttrs}
+      >
         <aside
           className={collapsed ? "rail collapsed" : "rail"}
           data-collapsed={collapsed ? "true" : "false"}

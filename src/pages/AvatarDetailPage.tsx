@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, onUnityIndexChanged, openBoothLink, openLocal, revealInFolder } from "../api";
 import { useShell } from "../App";
 import { downloadDetail, downloadKey, isDownloadActive, type DownloadEntry } from "../downloads";
@@ -40,6 +40,8 @@ import {
   useRemoteProductProbe,
 } from "../remoteProductProbe";
 import { confirmAction } from "../confirm";
+import { afterPaint, chunked, chunksFor, useProgressiveCount } from "../progressiveList";
+import { popoverOpensUp } from "../popoverPlacement";
 
 /** 統合の確認。統合元は消え、元に戻す操作は無い。 */
 export function mergeConfirmText(from: string, into: string): string {
@@ -117,23 +119,10 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
     };
   }, [id, revision, fail]);
 
-  useEffect(() => {
-    if (!detail || !fileBoothId) return;
-    document.getElementById(`files-${fileBoothId}`)?.scrollIntoView({ block: "start" });
-  }, [detail, fileBoothId]);
-
   // The avatar's items under genre headings; the genre column (App) and the chip bar jump between them.
   const avatarGenre = useAvatarGenre();
   const publishGenres = avatarGenre?.publish;
   const rawGenreSections = useMemo(() => (detail ? avatarGenreSections(detail) : []), [detail]);
-  const genreJump = avatarGenre?.jump ?? null;
-  const jumped = useRef(0);
-  useEffect(() => {
-    if (!genreJump || jumped.current === genreJump.nonce) return;
-    jumped.current = genreJump.nonce;
-    scrollToGenreSection(genreJump.key, genreJump.smooth);
-  }, [genreJump]);
-
   const catalogItems = useMemo(() => {
     if (!detail) return [];
     return [
@@ -210,22 +199,67 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
     [probedMap, deferredItemFilter, statusFilter, downloads.board.entries, marks],
   );
 
-  const genreSections = useMemo(
-    () =>
-      rawGenreSections
-        .map((section) => ({ ...section, items: section.items.filter(matchesItemFilters) }))
-        .filter((section) => section.items.length > 0),
-    [rawGenreSections, matchesItemFilters],
-  );
+  // 絞り込んだあとの並び。`start` は絞り込んだ一覧の中での位置に振り直す（段階表示の件数と合わせるため）。
+  const genreSections = useMemo(() => {
+    let start = 0;
+    return rawGenreSections
+      .map((section) => ({ ...section, items: section.items.filter(matchesItemFilters) }))
+      .filter((section) => section.items.length > 0)
+      .map((section) => {
+        const placed = { ...section, start };
+        start += section.items.length;
+        return placed;
+      });
+  }, [rawGenreSections, matchesItemFilters]);
   const filteredGenericItems = useMemo(
     () => (detail ? detail.genericItems.filter(matchesItemFilters) : []),
     [detail, matchesItemFilters],
   );
+  const genreTotal = useMemo(
+    () => genreSections.reduce((sum, section) => sum + section.items.length, 0),
+    [genreSections],
+  );
+  const { count: drawnGenreItems, reveal: revealGenreItem } = useProgressiveCount(
+    `avatar-genres:${detail?.id ?? id}`,
+    genreTotal,
+  );
+  const { count: drawnGenericItems } = useProgressiveCount(
+    `avatar-generic:${detail?.id ?? id}`,
+    filteredGenericItems.length,
+  );
+  useEffect(() => {
+    if (!detail || !fileBoothId) return;
+    for (const section of genreSections) {
+      const found = section.items.findIndex((item) => item.boothId === fileBoothId);
+      if (found >= 0) {
+        revealGenreItem(section.start + found);
+        break;
+      }
+    }
+    window.requestAnimationFrame(() => {
+      document.getElementById(`files-${fileBoothId}`)?.scrollIntoView({ block: "start" });
+    });
+    // 絞り込みを変えるたびに送り直さないよう、開いたときと対象が変わったときだけにする。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detail, fileBoothId, revealGenreItem]);
 
   useEffect(() => {
     if (!publishGenres || !detail || detailFor !== id) return;
     publishGenres(countAvatarGenres(id, genreSections));
   }, [publishGenres, detail, detailFor, id, genreSections]);
+
+  const genreJump = avatarGenre?.jump ?? null;
+  const jumped = useRef(0);
+  useEffect(() => {
+    if (!genreJump || jumped.current === genreJump.nonce) return;
+    jumped.current = genreJump.nonce;
+    const section = genreSections.find((item) => item.key === genreJump.key);
+    if (section) revealGenreItem(section.start + section.items.length - 1);
+    // 手前のジャンルがまだ描き途中だと、描き足したあとで見出しが下へずれる。描き足してから位置を測る。
+    const key = genreJump.key;
+    const smooth = genreJump.smooth;
+    afterPaint(() => scrollToGenreSection(key, smooth));
+  }, [genreJump, genreSections, revealGenreItem]);
 
   const selectedItem = selectedId ? probedMap.get(selectedId) ?? catalogItems.find((item) => item.boothId === selectedId) ?? null : null;
   const clearSelection = useCallback(() => setSelectedId(null), []);
@@ -285,7 +319,7 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
   const subtitle = `${detail.owned ? "所持アバター" : "所持未登録"}${detail.baseBodyName ? ` ・ ${detail.baseBodyName}` : ""}`;
   const addAction = <AddAvatarItem avatarId={detail.id} linkedIds={linkedIds} />;
   const primaryOwned = detail.ownedProducts[0] ?? null;
-  const backLink = <a className="button avatar-back-link" href="#/">アバター一覧へ</a>;
+  const backLink = <a className="button back-link" href="#/">アバター一覧へ戻る</a>;
   const heroImage = avatarHeroSource(detail);
   const itemCount = totalAvatarItems;
   // ヒーローと本体ファイルの下にある対応アイテムへ、1回で移る。ハッシュは画面の切り替えに使うので、スクロールだけにする。
@@ -295,7 +329,7 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
       type="button"
       onClick={() => document.getElementById("avatar-items")?.scrollIntoView?.({ block: "start", behavior: prefersReducedMotion() ? "auto" : "smooth" })}
     >
-      対応アイテムへ（{itemCount}）
+      対応アイテムへ（{itemCount}件）
     </button>
   );
 
@@ -425,27 +459,26 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
               {totalAvatarItems} 件中 {filteredItemCount} 件を表示
             </p>
           )}
-          {genreSections.map((section) => (
-            <section className="section genre-section" key={section.key} id={genreSectionId(section.key)} aria-label={GENRE_LABEL[section.key] ?? section.key}>
-              <h2 className="genre-section-head">
-                <GenreIcon name={section.key} />
-                <span className="genre-section-label">{GENRE_LABEL[section.key] ?? section.key}</span>
-                <span className="genre-section-count">{section.items.length}</span>
-              </h2>
-              <div className="stack">
-                {section.items.map((item) => (
-                  <ItemCard key={item.boothId} {...itemCardProps(item)} />
-                ))}
-              </div>
-            </section>
-          ))}
+          {genreSections.map((section) => {
+            const sectionVisible = Math.max(0, Math.min(section.items.length, drawnGenreItems - section.start));
+            return (
+              <section className="section genre-section" key={section.key} id={genreSectionId(section.key)} aria-label={GENRE_LABEL[section.key] ?? section.key}>
+                <h2 className="genre-section-head">
+                  <GenreIcon name={section.key} />
+                  <span className="genre-section-label">{GENRE_LABEL[section.key] ?? section.key}</span>
+                  <span className="genre-section-count">{section.items.length}</span>
+                </h2>
+                <div className="stack">
+                  <ProgressiveItemCards items={section.items} drawn={sectionVisible} itemCardProps={itemCardProps} />
+                </div>
+              </section>
+            );
+          })}
           {filteredGenericItems.length > 0 && (
             <details className="generic">
               <summary>汎用 {filteredGenericItems.length} 件</summary>
               <div className="stack">
-                {filteredGenericItems.map((item) => (
-                  <ItemCard key={item.boothId} {...itemCardProps(item)} />
-                ))}
+                <ProgressiveItemCards items={filteredGenericItems} drawn={drawnGenericItems} itemCardProps={itemCardProps} />
               </div>
             </details>
           )}
@@ -637,16 +670,65 @@ function FileCheckButton({ boothId, kind }: { boothId: string; kind: FileCheckKi
   );
 }
 
+type ItemCardPropBuilder = (item: ItemView) => {
+  item: ItemView;
+  remoteProbeStatus: RemoteProbeStatus;
+  onRetryRemoteProbe: () => void;
+  unityInstall?: { verdict: "installed" | "partial"; project: string };
+};
+
+const ItemCardChunk = memo(function ItemCardChunk({
+  items,
+  itemCardProps,
+}: {
+  items: ItemView[];
+  itemCardProps: ItemCardPropBuilder;
+}) {
+  return (
+    <>
+      {items.map((item) => (
+        <ItemCard key={item.boothId} {...itemCardProps(item)} />
+      ))}
+    </>
+  );
+});
+
+function ProgressiveItemCards({
+  items,
+  drawn,
+  itemCardProps,
+}: {
+  items: ItemView[];
+  drawn: number;
+  itemCardProps: ItemCardPropBuilder;
+}) {
+  const groups = useMemo(() => chunked(items), [items]);
+  return (
+    <>
+      {groups.slice(0, chunksFor(drawn)).map((group, index) => (
+        <ItemCardChunk key={index} items={group} itemCardProps={itemCardProps} />
+      ))}
+    </>
+  );
+}
+
+const ADD_ITEM_STEP = 40;
+
 function AddAvatarItem({ avatarId, linkedIds }: { avatarId: string; linkedIds: ReadonlySet<string> }) {
   const { refresh, notify, fail } = useShell();
   const [open, setOpen] = useState(false);
+  const [openUp, setOpenUp] = useState(false);
   const [query, setQuery] = useState("");
+  const [limit, setLimit] = useState(ADD_ITEM_STEP);
   const [options, setOptions] = useState<ProductOption[]>([]);
   const [busy, setBusy] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!open) return;
+    setLimit(ADD_ITEM_STEP);
     let cancelled = false;
     api.productOptions().then(
       (rows) => {
@@ -661,17 +743,47 @@ function AddAvatarItem({ avatarId, linkedIds }: { avatarId: string; linkedIds: R
     };
   }, [open, fail]);
 
-  useLayoutEffect(() => {
-    if (open) inputRef.current?.focus();
+  useEffect(() => {
+    setLimit(ADD_ITEM_STEP);
+  }, [query]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onOutside = (event: PointerEvent) => {
+      if (!containerRef.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      // 日本語入力の変換中の Escape は変換の取り消しなので、閉じない。
+      if (event.key !== "Escape" || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      triggerRef.current?.focus();
+    };
+    document.addEventListener("pointerdown", onOutside);
+    document.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("pointerdown", onOutside);
+      document.removeEventListener("keydown", onKey, true);
+    };
   }, [open]);
 
-  const visible = useMemo(() => {
+  useLayoutEffect(() => {
+    if (!open) return;
+    if (containerRef.current) {
+      setOpenUp(popoverOpensUp(containerRef.current.getBoundingClientRect(), window.innerHeight, 280));
+    }
+    inputRef.current?.focus();
+  }, [open]);
+
+  const matched = useMemo(() => {
     return options
       .filter((option) => option.category !== "avatar" && option.category !== "world")
       .filter((option) => !linkedIds.has(option.boothId))
-      .filter((option) => matchesSearch(`${option.title}\n${option.shop}\n${option.boothId}`, query))
-      .slice(0, 40);
+      .filter((option) => matchesSearch(`${option.title}\n${option.shop}\n${option.boothId}`, query));
   }, [options, linkedIds, query]);
+  const visible = matched.slice(0, limit);
+  const remaining = matched.length - visible.length;
 
   async function add(boothId: string) {
     setBusy(true);
@@ -689,9 +801,10 @@ function AddAvatarItem({ avatarId, linkedIds }: { avatarId: string; linkedIds: R
   }
 
   return (
-    <div className="avatar-add">
+    <div className="avatar-add" ref={containerRef}>
       <button
-        className="button"
+        ref={triggerRef}
+        className="button secondary"
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
@@ -699,12 +812,14 @@ function AddAvatarItem({ avatarId, linkedIds }: { avatarId: string; linkedIds: R
         アイテムを追加
       </button>
       {open && (
-        <div className="avatar-add-panel">
+        <div className={openUp ? "avatar-add-panel up" : "avatar-add-panel"} role="dialog" aria-label="アイテムを追加">
           <input
             ref={inputRef}
             className="search"
+            type="search"
             value={query}
             placeholder="商品を検索"
+            aria-label="追加する商品を検索"
             onChange={(event) => setQuery(event.target.value)}
           />
           <div className="picker">
@@ -720,6 +835,15 @@ function AddAvatarItem({ avatarId, linkedIds }: { avatarId: string; linkedIds: R
                 {option.title}
               </button>
             ))}
+            {remaining > 0 && (
+              <button
+                className="button secondary picker-more"
+                type="button"
+                onClick={() => setLimit((value) => value + ADD_ITEM_STEP)}
+              >
+                さらに表示（残り {remaining} 件）
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -763,6 +887,7 @@ function UnsupportedOutfits({
           </p>
           <input
             className="search"
+            type="search"
             aria-label="ほかの衣装を検索"
             placeholder="商品名・ショップ名・商品IDで検索"
             value={query}
@@ -784,7 +909,7 @@ function UnsupportedOutfits({
           </div>
           {matches.length > limit && (
             <button
-              className="button"
+              className="button secondary"
               type="button"
               onClick={() => setLimit((value) => value + 30)}
             >
@@ -943,7 +1068,7 @@ export function ItemCard({
         <h3>
           {item.title}
           {item.classificationPinned && <span className="badge">手動</span>}
-          {item.editionUnset && <span className="badge" title={EDITION_UNSET_HINT}>対応版未設定</span>}
+          {item.editionUnset && <span className="badge attention" title={EDITION_UNSET_HINT}>対応版未設定</span>}
           {item.unpublished && <span className="badge">非公開</span>}
           {item.isFree && <span className="badge">無料</span>}
           {item.isAdult && <span className="badge adult">R-18</span>}
@@ -1017,7 +1142,7 @@ export function ItemCard({
               <p className="meta">リモートのフォルダを確認できません。接続してからもう一度開いてください。</p>
             )}
           {!hideFiles && remoteProbeStatus === "failed" && onRetryRemoteProbe && (
-            <button className="button" type="button" onClick={onRetryRemoteProbe}>
+            <button className="button secondary" type="button" onClick={onRetryRemoteProbe}>
               もう一度確認
             </button>
           )}
@@ -1064,7 +1189,7 @@ export function ItemCard({
           )}
         </div>
       </div>
-      <div className="row-actions"><button className="button" type="button" onClick={() => void openBoothLink(item.url)}>BOOTH</button><ExcludeProductButton boothId={item.boothId} title={item.title} category={item.category} genre={item.genre} classificationPinned={item.classificationPinned} /></div>
+      <div className="row-actions"><button className="button secondary" type="button" onClick={() => void openBoothLink(item.url)}>BOOTH</button><ExcludeProductButton boothId={item.boothId} title={item.title} category={item.category} genre={item.genre} classificationPinned={item.classificationPinned} /></div>
     </article>
   );
 }
@@ -1219,7 +1344,7 @@ function DownloadRow({
         <span className="download-name">{file.filename}</span>
         {file.isNew ? <span className="badge new-file">新しいファイル</span> : null}
         {file.variation ? <span className="meta"> {file.variation}</span> : null}
-        <span className={status?.phase === "error" ? "meta warn-text" : `meta state-${file.state}`}>
+        <span className={status?.phase === "error" ? "meta error-text" : `meta state-${file.state}`}>
           {" "}
           {status ? downloadDetail(status) : placeLabelForFile(file, item, remoteProbeStatus)}
         </span>
