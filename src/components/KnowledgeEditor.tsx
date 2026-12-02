@@ -129,13 +129,19 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
     setBodyLimit(LIST_LIMIT);
   }, [filter, avatarFilter, mode]);
 
-  /** コンテナ幅 800px 以下の 1 列縦積み時は、選択後に下の編集欄が見える位置へ送る。 */
+  /**
+   * 1 列の縦積み（CSS の幅の条件は設定ページのコンテナ幅と窓幅の 2 つ）のときは、選択後に下の編集欄が
+   * 見える位置へ送る。幅の数値で推し量らず、編集欄が一覧と同じ左端から始まっている（右の列でない）かで判断する。
+   */
   function scrollToEditorIfStacked() {
     const root = rootRef.current;
     const editor = editorRef.current;
     if (!root || !editor) return;
-    const width = root.getBoundingClientRect().width;
-    if (width > 0 && width <= 800) {
+    const list = root.querySelector(".knowledge-browser");
+    if (!list) return;
+    const listBox = list.getBoundingClientRect();
+    const stacked = Math.abs(editor.getBoundingClientRect().left - listBox.left) < 1;
+    if (listBox.width > 0 && stacked) {
       const reduced =
         typeof window.matchMedia === "function" &&
         window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -390,9 +396,8 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
         )}
         <div className="knowledge-list-head">
           <p className="meta">
-            {matchedCount < total
-              ? `${total} 件中 ${matchedCount} 件一致（${shown} 件表示）`
-              : `${total} 件中 ${shown} 件を表示`}
+            {/* 描画を区切った分は「さらに表示（残り N 件）」が示すので、ここは絞り込みの結果だけを言う。 */}
+            {`${total} 件中 ${matchedCount} 件を表示`}
           </p>
           <button className="button" type="button" onClick={() => (mode === "avatars" ? openAvatar(NEW_AVATAR) : openBody(NEW_BODY))}>
             ＋ 追加
@@ -493,7 +498,7 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
           )}
           <label className="field"><span>メモ</span><textarea value={avatar.notes} maxLength={400} onChange={(event) => setAvatar({ ...avatar, notes: event.target.value })} /></label>
           <div className="row-actions">
-            <button className="button primary" type="button" disabled={busy || !avatar.displayName.trim() || (!!avatar.id && !avatarDirty)} onClick={saveAvatar}>{avatar.id ? "保存" : "追加"}</button>
+            <button className="button primary" type="button" disabled={busy || !avatar.displayName.trim() || (!!avatar.id && !avatarDirty)} title={`${avatar.id ? "保存" : "追加"}（Ctrl+S）`} onClick={saveAvatar}>{avatar.id ? "保存" : "追加"}</button>
             <button className="button" type="button" disabled={busy || !avatarDirty} onClick={() => { setAvatar(avatarBase); setAliasInput(""); }}>変更を取り消す</button>
             {avatar.id && !avatar.builtin && <button className="button danger" type="button" disabled={busy} onClick={removeAvatar}>削除</button>}
             {avatar.id && avatar.builtin && <span className="meta">初期データのアバターは削除できません</span>}
@@ -515,7 +520,7 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
           <label className="field"><span>表示名</span><input value={body.displayName} maxLength={80} onChange={(event) => setBody({ ...body, displayName: event.target.value })} /></label>
           <label className="field"><span>根拠のメモ</span><textarea value={body.note} maxLength={400} placeholder="例：作者が共通素体と案内している" onChange={(event) => setBody({ ...body, note: event.target.value })} /></label>
           <div className="row-actions">
-            <button className="button primary" type="button" disabled={busy || !body.displayName.trim() || (!!body.id && !bodyDirty)} onClick={saveBody}>{body.id ? "保存" : "追加"}</button>
+            <button className="button primary" type="button" disabled={busy || !body.displayName.trim() || (!!body.id && !bodyDirty)} title={`${body.id ? "保存" : "追加"}（Ctrl+S）`} onClick={saveBody}>{body.id ? "保存" : "追加"}</button>
             <button className="button" type="button" disabled={busy || !bodyDirty} onClick={() => setBody(bodyBase)}>変更を取り消す</button>
             {body.id && <button className="button danger" type="button" disabled={busy} onClick={removeBody}>削除</button>}
           </div>

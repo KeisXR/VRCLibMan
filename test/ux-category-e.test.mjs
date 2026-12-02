@@ -43,7 +43,9 @@ test("E-1: AssetUpdates pauses polling when hidden, reloads on re-show, and avoi
 
 test("E-1: SettingsPage limits remoteSyncStatus polling to settings-library and visible tab", () => {
   const src = readFileSync("src/pages/SettingsPage.tsx", "utf8");
-  assert.match(src, /if \(activeCategory !== "settings-library"\) return;/);
+  assert.match(src, /if \(!remoteAutoSync \|\| activeCategory !== "settings-library"\) return;/);
+  // 走り直すたびに前の同期結果を消す（カテゴリへ戻った直後に古い結果を出さない）。
+  assert.match(src, /setRemoteSync\(null\);\r?\n\s*if \(!remoteAutoSync/);
   assert.match(src, /addEventListener\("visibilitychange"/);
 });
 
@@ -113,7 +115,8 @@ test("E-1 & E-2 & E-4 & E-5: KnowledgeEditor uses useMemo/useDeferredValue, load
   assert.match(src, /useDeferredValue/);
   assert.match(src, /tabKeyTarget/);
   assert.match(src, /event\.key\.toLowerCase\(\) !== "s"/);
-  assert.match(src, /width <= 800/);
+  assert.match(src, /querySelector\("\.knowledge-browser"\)/);
+  assert.doesNotMatch(src, /width <= 800/, "stacking follows the real layout, not a width guess");
 
   const window = setupDom();
   const { act, createElement } = await import("react");
@@ -212,12 +215,16 @@ test("E-2: SearchPage and AvatarDetailPage use useProgressiveCount, and AddAvata
   assert.match(unity, /パッケージ名で検索/);
   assert.match(unity, /すべて選択/);
   assert.match(unity, /選択を解除/);
-  assert.doesNotMatch(unity, /すべてインポート|選んだものをインポート/);
+  assert.doesNotMatch(unity, /すべてインポート|選んだものをインポート|>\s*インポート\{/);
+  assert.match(unity, /Unity に渡す\{chosen\.length/);
+  assert.match(unity, /絞り込んだ \$\{filteredEntries\.length\} 件を選択/);
+  assert.match(unity, /検索で隠れている選択済みのパッケージが/);
   const imp = readFileSync("src/pages/ImportPage.tsx", "utf8");
   assert.match(imp, /formatBytes\(entry\.size\)/);
   assert.doesNotMatch(imp, /entry\.size\.toLocaleString\(\)\s*\}\s*bytes/);
-  assert.match(imp, /表示中をすべて選択/);
-  assert.match(imp, /すべて取り込まない/);
+  assert.doesNotMatch(imp, /表示中をすべて選択|すべて取り込まない/);
+  assert.match(imp, /一致したファイルを選択（\{bulkSelectCount\}件）/);
+  assert.match(imp, /該当するファイルはありません/);
 });
 
 test("E-3: rightPanel tab cap aligns canAddTab/canAddWebTab with openTab and carries web loading state", async () => {
@@ -233,7 +240,8 @@ test("E-3: rightPanel tab cap aligns canAddTab/canAddWebTab with openTab and car
     assert.equal(panel.canAddTab(state, "preview", { builtinBrowser: true }), true);
     assert.equal(panel.canAddTab(state, "files", { builtinBrowser: true }), false);
     assert.equal(panel.canAddWebTab(state, { builtinBrowser: true }), false);
-    assert.equal(panel.openTab(state, "files"), state, "openTab matches canAddTab at limit");
+    assert.equal(panel.openTab(state, "files", { builtinBrowser: true }), state, "openTab matches canAddTab at limit");
+    assert.equal(panel.panelTabCount(state, { builtinBrowser: true }), 12);
 
     const merged = panel.mergePanelWebTabs(state, [
       { tabId: "booth-tab-1", title: "Page 1", loading: true },
@@ -249,6 +257,9 @@ test("E-3: rightPanel tab cap aligns canAddTab/canAddWebTab with openTab and car
 
   const rp = readFileSync("src/components/RightPanel.tsx", "utf8");
   assert.match(rp, /onAuxClick/);
+  assert.match(rp, /event\.button !== 1 \|\| !isWeb/, "middle click closes web tabs only");
+  assert.match(rp, /タブは\$\{RIGHT_PANEL_MAX_TABS\}個まで開けます。ほかのタブを閉じてから追加してください/);
+  assert.doesNotMatch(rp, /最大 \$\{RIGHT_PANEL_MAX_TABS\} 件|上限（/);
   assert.match(rp, /browser-tab-loading/);
   assert.match(rp, /right-panel-detach-hint/);
   assert.match(rp, /right-panel-tab-index/);
@@ -297,6 +308,140 @@ test("E-4 & E-5: SetupWizard modal ARIA/inert & compactGuide resize tracking, Ag
     assert.equal(narrowMax.panelMaximized, true, "narrow window can maximize right panel");
     assert.equal(narrowMax.panelDocked, true, "maximized panel occupies main grid column");
   } finally {
+    await server.close();
+  }
+});
+
+test("E-3: the tab limit counts the tabs on the strip on every path, and pages from the browser are kept", async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  try {
+    const panel = await server.ssrLoadModule("/src/rightPanel.ts");
+    const on = { builtinBrowser: true };
+    const off = { builtinBrowser: false };
+    let state = panel.parseRightPanelTabs('{"tabs":["preview"],"active":0}');
+    for (let i = 1; i <= 11; i++) state = panel.focusWebTab(state, `booth-tab-${i}`, `Page ${i}`);
+
+    // 内蔵ブラウザがオフでページのタブが隠れている間は、見えているタブ（プレビュー 1 個）だけを数える。
+    assert.equal(panel.panelTabCount(state, off), 1);
+    assert.equal(panel.canAddTab(state, "files", off), true);
+    const added = panel.openTab(state, "files", off);
+    assert.notEqual(added, state, "openTab adds when the visible strip has room");
+    assert.equal(panel.activeTab(added, off)?.kind, "files");
+    // オンにすると 13 個見えるので、どの経路でも追加できない。
+    assert.equal(panel.panelTabCount(added, on), 13);
+    assert.equal(panel.canAddWebTab(added, on), false);
+    assert.equal(panel.openTab(added, "files", on).tabs.length, added.tabs.length, "singleton is focused, not added");
+
+    // ブラウザ側から入ってきたページ（「パネルに戻す」など）は上限を超えても捨てない。
+    const pages = Array.from({ length: 14 }, (_, i) => ({ tabId: `booth-tab-${i + 1}`, title: `Page ${i + 1}` }));
+    const merged = panel.mergePanelWebTabs(state, pages);
+    assert.equal(merged.tabs.filter((tab) => tab.kind === "web").length, 14, "every page in the panel keeps a tab");
+    assert.equal(panel.panelTabCount(merged, on), 15);
+    assert.equal(panel.canAddWebTab(merged, on), false);
+    assert.equal(panel.canAddTab(merged, "files", on), false);
+    assert.equal(panel.canAddTab(merged, "preview", on), true, "the existing singleton can still be focused");
+    // 閉じて 12 個未満になれば、また追加できる。
+    let closed = merged;
+    for (let i = 1; i <= 4; i++) closed = panel.closeTab(closed, `web-booth-tab-${i}`);
+    assert.equal(panel.panelTabCount(closed, on), 11);
+    assert.equal(panel.canAddWebTab(closed, on), true);
+    assert.equal(panel.canAddTab(closed, "files", on), true);
+  } finally {
+    await server.close();
+  }
+});
+
+test("E-2: bulk select on the import check picks matched rows only", async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  try {
+    const { selectMatchedExisting } = await server.ssrLoadModule("/src/existingImport.ts");
+    const choice = (boothId, filename, extra = {}) => ({ boothId, title: `商品 ${boothId}`, variation: "", filename, sizeBytes: 10, registered: false, ...extra });
+    const entries = [
+      { path: "a.zip", filename: "a.zip", size: 10, status: "matched", choices: [choice("1", "a.zip")] },
+      // 同名ファイルが複数の商品にあり、要確認になった行。一括選択では選ばない。
+      { path: "b.zip", filename: "b.zip", size: 10, status: "review", choices: [choice("2", "b.zip"), choice("3", "b.zip")] },
+      { path: "c.zip", filename: "c.zip", size: 10, status: "unmatched", choices: [] },
+      { path: "d.zip", filename: "d.zip", size: 10, status: "registered", choices: [choice("4", "d.zip", { registered: true })] },
+      // 一致した行でも、ほかの行が選んだ配布ファイルは重ねて選ばない。
+      { path: "copy/a.zip", filename: "a.zip", size: 10, status: "matched", choices: [choice("1", "a.zip")] },
+      { path: "e.zip", filename: "e.zip", size: 10, status: "matched", choices: [choice("5", "e.zip")] },
+    ];
+    const all = selectMatchedExisting(entries, entries, {});
+    assert.deepEqual(all, { "a.zip": 0, "e.zip": 0 });
+    assert.equal(all["b.zip"], undefined, "a review row is never picked by bulk select");
+
+    // 利用者が要確認の行で選んだ候補はそのまま残し、絞り込みの外の行には触れない。
+    const kept = selectMatchedExisting(entries, entries.filter((entry) => entry.status === "matched"), { "b.zip": 1 });
+    assert.deepEqual(kept, { "b.zip": 1, "a.zip": 0, "e.zip": 0 });
+    const reviewOnly = selectMatchedExisting(entries, entries.filter((entry) => entry.status === "review"), {});
+    assert.deepEqual(reviewOnly, {}, "the review filter offers nothing to bulk select");
+  } finally {
+    await server.close();
+  }
+});
+
+test("E-4: the first-run setup does not put the first focus on 「セットアップを閉じる」", async () => {
+  const window = setupDom();
+  // linkedom には focus() と activeElement が無いので、最後に focus() された要素を記録する。
+  let active = null;
+  Object.defineProperty(document, "activeElement", { configurable: true, get: () => active ?? document.body });
+  window.HTMLElement.prototype.focus = function focus() { active = this; };
+  const { act, createElement } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  let root;
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 15));
+  try {
+    const { api } = await server.ssrLoadModule("/src/api.ts");
+    const { ShellProvider } = await server.ssrLoadModule("/src/App.tsx");
+    const { SetupWizard } = await server.ssrLoadModule("/src/pages/SetupWizard.tsx");
+    const original = { integrationStatus: api.integrationStatus, completeSetup: api.completeSetup };
+    let completed = 0;
+    api.integrationStatus = () => new Promise(() => {});
+    api.completeSetup = async () => { completed += 1; };
+    const shell = { revision: 0, refresh() {}, notify() {}, fail() {}, builtinBrowser: false, refreshAccount() {}, workInProgress: false };
+    let dismissed = 0;
+    root = createRoot(document.getElementById("root"));
+    await act(async () => {
+      root.render(createElement(ShellProvider, { value: shell }, createElement(SetupWizard, {
+        onDone() { dismissed += 1; },
+        onRefresh() {},
+        stats: null,
+        progress: {},
+      })));
+      await tick();
+    });
+    const focused = document.activeElement;
+    assert.equal(focused?.tagName, "H1", "the first focus is the heading");
+    assert.equal(focused.textContent, "VRCLibMan へようこそ");
+    const close = [...document.querySelectorAll("button")].find((button) => button.textContent === "セットアップを閉じる");
+    assert.ok(close, "the close button is still there");
+    assert.notEqual(focused, close);
+
+    // 起動直後に Enter／Space を押しても、セットアップは終わらない。
+    for (const key of ["Enter", " "]) {
+      await act(async () => {
+        focused.dispatchEvent(Object.assign(new window.Event("keydown", { bubbles: true, cancelable: true }), { key }));
+        focused.dispatchEvent(Object.assign(new window.Event("keyup", { bubbles: true, cancelable: true }), { key }));
+        await tick();
+      });
+    }
+    assert.equal(completed, 0);
+    assert.equal(dismissed, 0);
+
+    // 「はじめる」で次の手順へ進み、押したボタンが消えたあとも、フォーカスは閉じるボタンではなく見出しに置く。
+    const start = [...document.querySelectorAll("button")].find((button) => button.textContent === "はじめる");
+    await act(async () => {
+      start.focus();
+      start.dispatchEvent(new window.Event("click", { bubbles: true }));
+      await tick();
+    });
+    assert.equal(start.isConnected, false, "the pressed button is gone on the next step");
+    assert.equal(document.activeElement?.tagName, "H1");
+    assert.equal(document.activeElement.textContent, "BOOTH の読み込み方");
+    Object.assign(api, original);
+  } finally {
+    if (root) await act(async () => root.unmount());
     await server.close();
   }
 });

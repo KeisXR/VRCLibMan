@@ -457,10 +457,11 @@ export function ProductExclusions({
       ) : (
         <>
           <p className="meta">
-            合計 {products.length} 件・除外中 {excludedCount} 件
-            {remaining > 0
-              ? `・検索結果 ${matches.length} 件のうち ${shown.length} 件を表示`
-              : ""}
+            {/* 描画を区切った分は「さらに表示（残り N 件）」が示すので、ここは絞り込みの結果だけを言う。 */}
+            {matches.length < products.length
+              ? `${products.length} 件中 ${matches.length} 件を表示`
+              : `合計 ${products.length} 件`}
+            ・除外中 {excludedCount} 件
           </p>
           {matches.length === 0 && (
             <p className="meta">該当する商品はありません</p>

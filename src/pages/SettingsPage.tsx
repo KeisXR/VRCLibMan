@@ -68,11 +68,9 @@ export function SettingsPage() {
   const remoteAutoSync = Boolean(settings?.remoteAutoSync);
   const remoteLibraryFolder = settings?.remoteLibraryFolder ?? "";
   useEffect(() => {
-    if (!remoteAutoSync) {
-      setRemoteSync(null);
-      return;
-    }
-    if (activeCategory !== "settings-library") return;
+    // 走り直すたび（カテゴリへ戻った、フォルダを変えた）に前の結果を消し、古い同期結果を出さない。
+    setRemoteSync(null);
+    if (!remoteAutoSync || activeCategory !== "settings-library") return;
     let cancelled = false;
     let timer: number | undefined;
     const update = () => void api.remoteSyncStatus().then(

@@ -35,7 +35,7 @@ import {
   useRemoteProductProbe,
 } from "../remoteProductProbe";
 import { confirmAction } from "../confirm";
-import { chunked, chunksFor, useProgressiveCount } from "../progressiveList";
+import { afterPaint, chunked, chunksFor, useProgressiveCount } from "../progressiveList";
 
 /** 統合の確認。統合元は消え、元に戻す操作は無い。 */
 export function mergeConfirmText(from: string, into: string): string {
@@ -142,7 +142,10 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
     jumped.current = genreJump.nonce;
     const section = genreSections.find((item) => item.key === genreJump.key);
     if (section) revealGenreItem(section.start + section.items.length - 1);
-    scrollToGenreSection(genreJump.key, genreJump.smooth);
+    // 手前のジャンルがまだ描き途中だと、描き足したあとで見出しが下へずれる。描き足してから位置を測る。
+    const key = genreJump.key;
+    const smooth = genreJump.smooth;
+    afterPaint(() => scrollToGenreSection(key, smooth));
   }, [genreJump, genreSections, revealGenreItem]);
 
   const catalogItems = useMemo(() => {
@@ -621,11 +624,6 @@ function AddAvatarItem({ avatarId, linkedIds }: { avatarId: string; linkedIds: R
             placeholder="商品を検索"
             onChange={(event) => setQuery(event.target.value)}
           />
-          {matched.length > visible.length && (
-            <p className="meta picker-count">
-              {matched.length} 件中 {visible.length} 件を表示
-            </p>
-          )}
           <div className="picker">
             {visible.length === 0 && <p className="meta">追加できる商品がありません。</p>}
             {visible.map((option) => (

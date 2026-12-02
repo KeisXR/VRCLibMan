@@ -143,27 +143,36 @@ export function activeTab(state: RightPanelTabs, gates: RightPanelGates = {}): R
   return shown.find((tab) => tab.id === state.activeId) ?? shown[0] ?? null;
 }
 
+/**
+ * Tabs that count toward `RIGHT_PANEL_MAX_TABS`: the ones on the strip (`visibleTabs`), so the limit
+ * matches what the user sees. Pages that come in from the browser side (`mergePanelWebTabs`) are
+ * never dropped, so the strip can go over the limit; then nothing more can be added from the menu.
+ */
+export function panelTabCount(state: RightPanelTabs, gates: RightPanelGates = {}): number {
+  return visibleTabs(state, gates).length;
+}
+
 /** Whether a fixed kind can be added (or focused if it is a singleton already in the strip). */
 export function canAddTab(state: RightPanelTabs, kind: RightPanelKind, gates: RightPanelGates = {}): boolean {
   const info = RIGHT_PANEL_KIND_INFO[kind];
   if (!kindAvailable(kind, gates)) return false;
   if (info.singleton && state.tabs.some((tab) => tab.kind === kind)) return true;
-  return state.tabs.length < RIGHT_PANEL_MAX_TABS;
+  return panelTabCount(state, gates) < RIGHT_PANEL_MAX_TABS;
 }
 
-/** Whether a new web tab can be opened in the strip under the same total-tab limit as `openTab`. */
+/** Whether a new web tab can be opened in the strip under the same limit as `canAddTab`. */
 export function canAddWebTab(state: RightPanelTabs, gates: RightPanelGates = {}): boolean {
-  return pageTabsAllowed(gates) && state.tabs.length < RIGHT_PANEL_MAX_TABS;
+  return pageTabsAllowed(gates) && panelTabCount(state, gates) < RIGHT_PANEL_MAX_TABS;
 }
 
-/** Add a tab, or focus the existing one for single-instance kinds. */
-export function openTab(state: RightPanelTabs, kind: RightPanelKind): RightPanelTabs {
+/** Add a tab, or focus the existing one for single-instance kinds. Counts like `canAddTab`. */
+export function openTab(state: RightPanelTabs, kind: RightPanelKind, gates: RightPanelGates = {}): RightPanelTabs {
   const info = RIGHT_PANEL_KIND_INFO[kind];
   if (info.singleton) {
     const existing = state.tabs.find((tab) => tab.kind === kind);
     if (existing) return { ...state, activeId: existing.id };
   }
-  if (state.tabs.length >= RIGHT_PANEL_MAX_TABS) return state;
+  if (panelTabCount(state, gates) >= RIGHT_PANEL_MAX_TABS) return state;
   const tab = { id: newTabId(kind), kind };
   return { tabs: [...state.tabs, tab], activeId: tab.id };
 }
@@ -228,7 +237,11 @@ export interface PanelPage {
   loading?: boolean;
 }
 
-/** Keep the user's order. Drop pages that left the panel and append pages that arrived. */
+/**
+ * Keep the user's order. Drop pages that left the panel and append pages that arrived.
+ * No tab limit here: the strip mirrors Rust's `panel` host, and a page without a tab could not be
+ * shown or closed. Rust caps all pages at its own `MAX_TABS`.
+ */
 export function mergePanelWebTabs(state: RightPanelTabs, pages: PanelPage[]): RightPanelTabs {
   const pageInfo = new Map(
     pages.map((page) => [page.tabId, { title: page.title.trim() || "ページ", loading: Boolean(page.loading) }]),

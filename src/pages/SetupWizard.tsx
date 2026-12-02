@@ -235,6 +235,7 @@ export function SetupWizard({
   const [storageBusy, setStorageBusy] = useState(false);
   const guideRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
   const titleId = useId();
   const guiding = step === "library" || step === "classify" || step === "manual" || step === "files";
   const modal = !guiding;
@@ -251,8 +252,9 @@ export function SetupWizard({
     if (!modal) return;
     const card = cardRef.current;
     if (!card || card.contains(document.activeElement)) return;
-    const target = card.querySelector<HTMLElement>("button:not([disabled]), input:not([disabled])");
-    (target ?? card).focus();
+    // 最初のフォーカスは見出しに置く。カードの先頭にある閉じるボタンに入れると、
+    // 起動直後の Enter／Space で確認なしにセットアップが終わってしまう。
+    (titleRef.current ?? card).focus();
   }, [modal, step]);
 
   useEffect(() => {
@@ -521,7 +523,7 @@ export function SetupWizard({
             セットアップを閉じる
           </button>
         </div>
-        <h1 id={titleId}>
+        <h1 id={titleId} ref={titleRef} tabIndex={-1}>
           {step === "intro"
             ? "VRCLibMan へようこそ"
             : step === "extension"

@@ -834,7 +834,6 @@ button.account-pill:hover { background: var(--hover); }
 .avatar-add-panel .search { width: 100%; min-width: 0; }
 .avatar-add-panel .picker { margin-top: 8px; }
 .avatar-add-panel .picker .button { width: 100%; text-align: left; }
-.avatar-add-panel .picker-count { margin: 6px 0 0; }
 .avatar-add-panel .picker .picker-more { text-align: center; margin-top: 4px; }
 .panel h2, .section h2 { margin: 0 0 var(--space-2); font-size: 16px; font-weight: 650; }
 .page-head p, .lede { margin: 6px 0 0; color: var(--text-secondary); }
@@ -2057,6 +2056,7 @@ details.generic summary { cursor: pointer; color: var(--text-secondary); }
 .setup-card-head .meta { margin: 0; }
 .setup-dismiss-button { padding: 4px 10px; font-size: 12px; }
 .setup-card h1 { margin: 0 0 var(--space-3); font-size: 28px; letter-spacing: -0.03em; }
+.setup-card h1:focus { outline: none; }
 /* 説明が長い手順でも、進む・戻るを表示域の下端に残す。 */
 .setup-card .setup-actions {
   position: sticky;

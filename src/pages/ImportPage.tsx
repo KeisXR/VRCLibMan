@@ -17,6 +17,7 @@ import type {
 } from "../types";
 import { errorText } from "../ui";
 import { formatBytes } from "../media";
+import { selectMatchedExisting } from "../existingImport";
 import { SettingRow } from "../components/SettingRow";
 import { SettingsLink } from "../components/SettingsLink";
 import { ProductExclusions, type ManagedProductFilter } from "../components/ProductExclusions";
@@ -254,32 +255,17 @@ export function ImportPage({
     });
   }, [existingPreview, existingFilter]);
 
+  // 一括選択は照合で一致した行だけが対象（要確認の行は利用者が候補を選ぶ）。描画していない行にも効くので件数を出す。
+  const bulkSelectedExisting = useMemo(
+    () => selectMatchedExisting(existingPreview?.entries ?? [], filteredExisting, selectedExisting),
+    [existingPreview, filteredExisting, selectedExisting],
+  );
+  const bulkSelectCount = Object.keys(bulkSelectedExisting).length - Object.keys(selectedExisting).length;
+  const filteredSelectedCount = filteredExisting.filter((entry) => selectedExisting[entry.path] != null).length;
+
   function selectAllFilteredExisting() {
     if (!existingPreview) return;
-    setSelectedExisting((prev) => {
-      const next = { ...prev };
-      const targets = new Set<string>();
-      for (const entry of existingPreview.entries) {
-        const idx = next[entry.path];
-        const chosen = idx != null ? entry.choices[idx] : undefined;
-        if (chosen) targets.add(JSON.stringify([chosen.boothId, chosen.variation, chosen.filename]));
-      }
-      for (const entry of filteredExisting) {
-        if (next[entry.path] != null) continue;
-        const choiceIndex = entry.choices.findIndex(
-          (choice) =>
-            !choice.registered &&
-            (choice.sizeBytes == null || choice.sizeBytes === entry.size) &&
-            !targets.has(JSON.stringify([choice.boothId, choice.variation, choice.filename])),
-        );
-        if (choiceIndex >= 0) {
-          const c = entry.choices[choiceIndex]!;
-          next[entry.path] = choiceIndex;
-          targets.add(JSON.stringify([c.boothId, c.variation, c.filename]));
-        }
-      }
-      return next;
-    });
+    setSelectedExisting((prev) => selectMatchedExisting(existingPreview.entries, filteredExisting, prev));
   }
 
   function clearFilteredExisting() {
@@ -601,7 +587,7 @@ export function ImportPage({
             ) : (
               <>
                 <div className="existing-preview-toolbar">
-                  <div className="existing-status-filters" role="group" aria-label="照合状態で絞り込み">
+                  <div className="existing-status-filters" role="group" aria-label="照合結果で絞り込む">
                     {EXISTING_STATUS_FILTERS.map((item) => (
                       <button
                         key={item.value}
@@ -621,26 +607,26 @@ export function ImportPage({
                     <button
                       type="button"
                       className="button secondary"
-                      disabled={busy || filteredExisting.length === 0}
+                      disabled={busy || bulkSelectCount === 0}
                       onClick={selectAllFilteredExisting}
                     >
-                      表示中をすべて選択
+                      一致したファイルを選択（{bulkSelectCount}件）
                     </button>
                     <button
                       type="button"
                       className="button secondary"
-                      disabled={busy || !filteredExisting.some((entry) => selectedExisting[entry.path] != null)}
+                      disabled={busy || filteredSelectedCount === 0}
                       onClick={clearFilteredExisting}
                     >
-                      すべて取り込まない
+                      {existingFilter === "all" ? "選択を解除" : "絞り込んだファイルの選択を解除"}（{filteredSelectedCount}件）
                     </button>
                   </div>
                 </div>
-                {filteredExisting.length === 0 && <p className="meta">この状態のファイルはありません。</p>}
+                {filteredExisting.length === 0 && <p className="meta">該当するファイルはありません。</p>}
                 <ul className="file-list">{filteredExisting.slice(0, existingLimit).map((entry) => <li key={entry.path}>
                   <div>
                     <strong>{entry.filename}</strong> — {entry.status === "matched" ? "一致" : entry.status === "registered" ? "登録済み" : entry.status === "review" ? "要確認" : "候補なし"}
-                    <p className="meta">{entry.path} ・{formatBytes(entry.size)}</p>
+                    <p className="meta">{entry.path} ・<span title={`${entry.size.toLocaleString()} バイト`}>{formatBytes(entry.size)}</span></p>
                     {entry.choices.length > 0 && <select aria-label={`${entry.filename} の商品`} disabled={busy} value={selectedExisting[entry.path] ?? -1} onChange={(event) => setSelectedExisting((prev) => {
                       const next = { ...prev }; const value = Number(event.target.value);
                       if (value < 0) delete next[entry.path]; else next[entry.path] = value;

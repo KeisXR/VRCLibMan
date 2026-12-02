@@ -616,7 +616,7 @@ function UnityOpenDialog({
               disabled={filteredEntries.length === 0 || allFilteredChecked}
               onClick={() => onBulkToggle(filteredEntries, true)}
             >
-              すべて選択
+              {needle ? `絞り込んだ ${filteredEntries.length} 件を選択` : "すべて選択"}
             </button>
             <button
               className="button secondary"
@@ -624,7 +624,7 @@ function UnityOpenDialog({
               disabled={filteredCheckedCount === 0}
               onClick={() => onBulkToggle(filteredEntries, false)}
             >
-              選択を解除
+              {needle ? "絞り込んだ分の選択を解除" : "選択を解除"}
             </button>
           </div>
         </div>
@@ -644,12 +644,17 @@ function UnityOpenDialog({
             </li>
           ))}
         </ul>
-        {filtered.length === 0 && <p className="meta">一致するパッケージがありません。</p>}
+        {filtered.length === 0 && <p className="meta">該当するパッケージはありません。</p>}
+        {chosen.length > filteredCheckedCount && (
+          <p className="meta" role="status">
+            検索で隠れている選択済みのパッケージが {chosen.length - filteredCheckedCount} 件あります。これも Unity に渡します。
+          </p>
+        )}
         {list.truncated && <p className="meta">zip の項目が多いため、先頭の一部だけを表示しています。</p>}
         {mode === "system" && <p className="meta warn-text">{state.missing ? UNITY_MISSING : UNITY_NOT_SET}</p>}
         <div className="row-actions">
           <button className="button primary" type="button" disabled={chosen.length === 0} onClick={() => onImport(chosen, mode)}>
-            インポート{chosen.length ? `（${chosen.length}件）` : ""}
+            Unity に渡す{chosen.length ? `（${chosen.length}件）` : ""}
           </button>
           {mode === "system" && (
             <button className="button" type="button" onClick={onSettings}>

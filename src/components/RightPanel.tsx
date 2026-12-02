@@ -53,6 +53,9 @@ import { ResizeSeparator } from "./ResizeSeparator";
 import { CloseGlyph, FolderGlyph, GlobeGlyph, PictureGlyph, PlusGlyph } from "./glyphs";
 import { RIGHT_PANEL_RENDERERS } from "./rightPanelRegistry";
 
+/** Shown on the add menu when the strip is full. Same count word as Rust's browser limit message. */
+const TAB_LIMIT_MESSAGE = `タブは${RIGHT_PANEL_MAX_TABS}個まで開けます。ほかのタブを閉じてから追加してください`;
+
 /** What the asset or world list currently selects for the preview tab. */
 export interface PreviewSelection {
   item: ItemView | null;
@@ -423,10 +426,10 @@ function useRightPanelTabs(shell: RightPanelShell): RightPanelValue {
 
   const openKind = useCallback(
     (kind: RightPanelKind) => {
-      saveTabs((current) => openTab(current, kind));
+      saveTabs((current) => openTab(current, kind, gates));
       if (!openRef.current) setOpenRef.current(true);
     },
-    [saveTabs],
+    [saveTabs, gates],
   );
 
   const openPage = useCallback(() => {
@@ -629,7 +632,7 @@ function AddTabMenu({ panel }: { panel: RightPanelValue }) {
             type="button"
             role="menuitem"
             disabled={!allowed}
-            title={!allowed ? `タブは最大 ${RIGHT_PANEL_MAX_TABS} 件までです` : undefined}
+            title={!allowed ? TAB_LIMIT_MESSAGE : undefined}
             onClick={() => {
               setOpen(false);
               panel.openKind(kind);
@@ -639,7 +642,7 @@ function AddTabMenu({ panel }: { panel: RightPanelValue }) {
             {info.singleton && exists ? (
               <span className="meta">表示中</span>
             ) : !allowed ? (
-              <span className="meta">上限（{RIGHT_PANEL_MAX_TABS}件）</span>
+              <span className="meta">{RIGHT_PANEL_MAX_TABS}個まで</span>
             ) : null}
           </button>
         );
@@ -651,14 +654,14 @@ function AddTabMenu({ panel }: { panel: RightPanelValue }) {
             type="button"
             role="menuitem"
             disabled={!allowed}
-            title={!allowed ? `タブは最大 ${RIGHT_PANEL_MAX_TABS} 件までです` : undefined}
+            title={!allowed ? TAB_LIMIT_MESSAGE : undefined}
             onClick={() => {
               setOpen(false);
               panel.openPage();
             }}
           >
             ブラウザ
-            {!allowed && <span className="meta">上限（{RIGHT_PANEL_MAX_TABS}件）</span>}
+            {!allowed && <span className="meta">{RIGHT_PANEL_MAX_TABS}個まで</span>}
           </button>
         );
       })()}
@@ -700,6 +703,13 @@ function PanelHeader({
 }) {
   const shown = visibleTabs(panel.tabs, panel.gates);
   const webCount = shown.filter((tab) => tab.kind === "web").length;
+  // 同じ名前のページが並ぶときは、見た目の番号を読み上げの名前にも足して区別できるようにする。
+  const webLabelCounts = new Map<string, number>();
+  for (const tab of shown) {
+    if (tab.kind !== "web") continue;
+    const label = tabLabel(tab);
+    webLabelCounts.set(label, (webLabelCounts.get(label) ?? 0) + 1);
+  }
   const activeId = panel.active?.id ?? null;
   const listRef = useRef<HTMLDivElement>(null);
   // あふれたタブ列のどちら側に続きがあるか。端をぼかして示す。
@@ -940,6 +950,7 @@ function PanelHeader({
             const selected = tab.id === activeId;
             const isWeb = tab.kind === "web";
             const webIndex = isWeb ? ++webOrdinal : 0;
+            const name = isWeb && webCount > 1 && (webLabelCounts.get(label) ?? 0) > 1 ? `${label}（${webIndex}）` : label;
             const isDragging = dragFeedback?.id === tab.id;
             const isDetaching = isDragging && dragFeedback?.mode === "detach";
             const tabClass = [
@@ -957,10 +968,10 @@ function PanelHeader({
                 data-tab-kind={tab.kind}
                 key={tab.id}
                 onMouseDown={(event) => {
-                  if (event.button === 1) event.preventDefault();
+                  if (event.button === 1 && isWeb) event.preventDefault();
                 }}
                 onAuxClick={(event) => {
-                  if (event.button !== 1) return;
+                  if (event.button !== 1 || !isWeb) return;
                   event.preventDefault();
                   event.stopPropagation();
                   panel.closeTabById(tab.id);
@@ -973,6 +984,7 @@ function PanelHeader({
                   aria-selected={selected}
                   aria-controls="right-panel-body"
                   aria-busy={isWeb && tab.loading ? true : undefined}
+                  aria-label={name !== label ? name : undefined}
                   tabIndex={selected ? 0 : -1}
                   title={isWeb && tab.loading ? `${label}（読み込み中）` : label}
                   onClick={() => panel.select(tab.id)}
@@ -1002,7 +1014,7 @@ function PanelHeader({
                 <button
                   className="right-panel-tab-close"
                   type="button"
-                  aria-label={`${label}のタブを閉じる`}
+                  aria-label={`${name}のタブを閉じる`}
                   title="タブを閉じる"
                   onClick={() => panel.closeTabById(tab.id)}
                 >
@@ -1022,8 +1034,8 @@ function PanelHeader({
               aria-live="polite"
             >
               {dragFeedback.mode === "detach"
-                ? `「${dragFeedback.label}」を離すと別ウィンドウで開きます`
-                : "ウィンドウの外へドラッグすると別ウィンドウで開きます"}
+                ? `ここで離すと「${dragFeedback.label}」を別ウィンドウで開きます`
+                : "アプリの窓の外へドラッグすると別ウィンドウで開きます"}
             </div>,
             document.body,
           )
