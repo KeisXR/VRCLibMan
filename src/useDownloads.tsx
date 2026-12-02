@@ -22,6 +22,8 @@ import {
 import type { NoticeAction, NotifyOptions } from "./notice";
 import { invalidateRemoteProbe } from "./remoteProductProbe";
 import { errorText } from "./ui";
+import { isUnityOpenableName } from "./unityOpen";
+import { unityNoticeAction, type UnityOpenTarget } from "./components/UnityOpenDialog";
 
 export interface DownloadsValue {
   board: DownloadBoard;
@@ -30,6 +32,8 @@ export interface DownloadsValue {
   start: (target: DownloadTarget) => void;
   clearFinished: () => void;
   reveal: (path: string) => void;
+  /** ダウンロード済みファイルを Unity へ渡す。App 側の共有ダイアログを開く。 */
+  openInUnity?: (target: UnityOpenTarget) => Promise<void>;
   /** BOOTH に無かったファイル。先頭から「このアセットを更新しますか？」で尋ねる。更新中は空。 */
   vanished: VanishedFile[];
   /** 先頭の 1 件（`all` ならたまっているすべて）を更新する。ライブラリを読み直し、新しいファイルを受け取る。 */
@@ -52,10 +56,12 @@ export function useDownloadBoard({
   notify,
   fail,
   refresh,
+  openInUnity,
 }: {
   notify: (message: string, action?: NoticeAction, options?: NotifyOptions) => void;
   fail: (message: string) => void;
   refresh: () => void;
+  openInUnity?: (target: UnityOpenTarget) => Promise<void>;
 }): DownloadsValue {
   const [board, setBoard] = useState<DownloadBoard>(EMPTY_DOWNLOADS);
   const boardRef = useRef(board);
@@ -73,8 +79,8 @@ export function useDownloadBoard({
   const idleWaiters = useRef<(() => void)[]>([]);
   // 設定を確かめている間の二度押しで、同じファイルを二重に始めないため。
   const checking = useRef(new Set<string>());
-  const handlers = useRef({ notify, fail, refresh });
-  handlers.current = { notify, fail, refresh };
+  const handlers = useRef({ notify, fail, refresh, openInUnity });
+  handlers.current = { notify, fail, refresh, openInUnity };
 
   useEffect(() => {
     let alive = true;
@@ -115,10 +121,19 @@ export function useDownloadBoard({
           fromUpdate.current.delete(key);
           invalidateRemoteProbe(target.boothId);
           setBoard((current) => finishDownload(current, target, { ok: true, path: placed || null }));
-          handlers.current.notify(
-            `${target.filename} をライブラリに移しました`,
-            placed ? { label: "保存先を開く", run: () => reveal(placed) } : undefined,
-          );
+          const unityOpen = handlers.current.openInUnity;
+          if (placed && unityOpen && isUnityOpenableName(placed)) {
+            handlers.current.notify(
+              `${target.filename} をライブラリに移しました`,
+              unityNoticeAction(unityOpen, { path: placed, boothId: target.boothId }),
+              { extraActions: [{ label: "保存先を開く", run: () => reveal(placed) }] },
+            );
+          } else {
+            handlers.current.notify(
+              `${target.filename} をライブラリに移しました`,
+              placed ? { label: "保存先を開く", run: () => reveal(placed) } : undefined,
+            );
+          }
           handlers.current.refresh();
         },
         (err: unknown) => {
@@ -229,11 +244,12 @@ export function useDownloadBoard({
       start,
       clearFinished,
       reveal,
+      openInUnity,
       vanished: shownVanished,
       updateVanished,
       dismissVanished,
     }),
-    [board, start, clearFinished, reveal, shownVanished, updateVanished, dismissVanished],
+    [board, start, clearFinished, reveal, openInUnity, shownVanished, updateVanished, dismissVanished],
   );
 }
 

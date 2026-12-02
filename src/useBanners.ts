@@ -24,7 +24,14 @@ export function useBanners() {
   }, []);
   const notify = useCallback((message: string, action?: NoticeAction | (() => void), options?: NotifyOptions) => {
     setErrorEntry(null);
-    setNotice({ id: ++serial.current, message, action: noticeAction(action), persist: options?.persist === true });
+    const extraActions = options?.extraActions?.length ? options.extraActions : undefined;
+    setNotice({
+      id: ++serial.current,
+      message,
+      action: noticeAction(action),
+      ...(extraActions ? { extraActions } : {}),
+      persist: options?.persist === true,
+    });
   }, []);
   const fail = useCallback((message: string) => {
     setNotice(null);

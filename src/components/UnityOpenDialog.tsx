@@ -14,6 +14,7 @@ import type {
   UnityProject,
   UnityTarget,
 } from "../types";
+import { openProductByBoothId } from "../productNavigation";
 import { errorText } from "../ui";
 import {
   UNITY_MISSING,
@@ -25,6 +26,7 @@ import {
   missingNeedsText,
   needsUnityTarget,
   onlyEntry,
+  preferredUnityInstance,
   selectedEntries,
   unityEditorReady,
   unityInstanceDetail,
@@ -35,9 +37,38 @@ type DialogState =
   | { step: "choose"; list: UnityPackageList; boothId: string | null; checked: Set<string>; mode: UnityLaunchMode; missing: boolean }
   | { step: "setup"; list: UnityPackageList; boothId: string | null; entries: string[]; missing: boolean }
   | { step: "loose"; list: UnityPackageList; boothId: string | null; entries: string[]; mode: UnityLaunchMode; missing: boolean }
-  | { step: "target"; list: UnityPackageList; boothId: string | null; entries: string[]; instances: UnityInstance[]; chosen: string | null }
+  | {
+      step: "target";
+      list: UnityPackageList;
+      boothId: string | null;
+      entries: string[];
+      instances: UnityInstance[];
+      chosen: string | null;
+      preferredWindow: string | null;
+      mode: UnityLaunchMode;
+    }
   | { step: "working"; message: string }
-  | { step: "notRunning"; message: string; projects: UnityProject[] }
+  | {
+      step: "notRunning";
+      message: string;
+      projects: UnityProject[];
+      list: UnityPackageList;
+      entries: string[];
+      boothId: string | null;
+      mode: UnityLaunchMode;
+      openingProjectId?: string | null;
+      launchError?: string | null;
+    }
+  | {
+      step: "launching";
+      project: UnityProject;
+      alreadyOpen: boolean;
+      projects: UnityProject[];
+      list: UnityPackageList;
+      entries: string[];
+      boothId: string | null;
+      mode: UnityLaunchMode;
+    }
   | {
       step: "review";
       list: UnityPackageList;
@@ -47,6 +78,7 @@ type DialogState =
       check: PackageCheck;
       /** 渡すもの。同梱版は外して始める。 */
       keep: Set<string>;
+      mode: UnityLaunchMode;
     }
   | { step: "waiting"; prepared: PreparedUnityPackage[]; next: number; mode: UnityLaunchMode; target: UnityTarget | null };
 
@@ -122,7 +154,20 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string) => vo
           // Unity が 2 つ以上開いていると、-openfile ではどれに届くかを選べない。先に渡す先を選んでもらう。
           const instances = await api.unityInstances().catch(() => []);
           if (needsUnityTarget(instances)) {
-            setDialog({ step: "target", list, boothId, entries, instances, chosen: null });
+            const linkedProjects = boothId
+              ? (await api.productUnityProjects(boothId).catch(() => [])).filter((project) => project.state === "ok")
+              : [];
+            const preferredWindow = preferredUnityInstance(instances, linkedProjects);
+            setDialog({
+              step: "target",
+              list,
+              boothId,
+              entries,
+              instances,
+              chosen: preferredWindow,
+              preferredWindow,
+              mode,
+            });
             return;
           }
         }
@@ -133,7 +178,7 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string) => vo
           if (check) {
             const bundled = new Set(check.bundled.map((item) => item.entry));
             const keep = new Set(entries.filter((entry) => !bundled.has(entry)));
-            setDialog({ step: "review", list, boothId, entries, target, check, keep });
+            setDialog({ step: "review", list, boothId, entries, target, check, keep, mode });
             return;
           }
         }
@@ -158,7 +203,7 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string) => vo
             ? (await api.productUnityProjects(boothId).catch(() => [])).filter((project) => project.state === "ok")
             : [];
         if (projects.length > 0) {
-          setDialog({ step: "notRunning", message, projects });
+          setDialog({ step: "notRunning", message, projects, list, entries, boothId, mode, openingProjectId: null, launchError: null });
         } else {
           setDialog(null);
           fail(message);
@@ -276,16 +321,57 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string) => vo
         const entries = dialog.entries.filter((entry) => dialog.keep.has(entry));
         void run(dialog.list, entries, dialog.boothId, "unity", dialog.target, true, true);
       }}
-      onOpenProject={(project) => {
+      onBackToChoose={() => {
+        if (
+          dialog.step !== "target" &&
+          dialog.step !== "review" &&
+          dialog.step !== "notRunning" &&
+          dialog.step !== "launching"
+        ) {
+          return;
+        }
+        if (dialog.list.packages.length < 2) return;
+        setDialog({
+          step: "choose",
+          list: dialog.list,
+          boothId: dialog.boothId,
+          checked: new Set(dialog.entries),
+          mode: dialog.mode,
+          missing: false,
+        });
+      }}
+      onOpenNeedProduct={(boothId) => {
         setDialog(null);
+        void openProductByBoothId(boothId, fail);
+      }}
+      onSendAfterLaunch={() => {
+        if (dialog.step !== "launching") return;
+        void run(dialog.list, dialog.entries, dialog.boothId, dialog.mode);
+      }}
+      onOpenProject={(project) => {
+        if (dialog.step !== "notRunning") return;
+        const { list, entries, boothId, mode, projects } = dialog;
+        setDialog({ ...dialog, openingProjectId: project.id, launchError: null });
         void api.openUnityProject(project.id).then(
-          (result) =>
-            notify(
-              result.alreadyOpen
-                ? `${project.name} はすでに Unity で開いています。開き終えたら、もう一度「Unityで開く」を押してください`
-                : `${project.name} を Unity で開いています。開き終えたら、もう一度「Unityで開く」を押してください`,
-            ),
-          (err: unknown) => fail(errorText(err)),
+          (result) => {
+            setDialog({
+              step: "launching",
+              project,
+              alreadyOpen: result.alreadyOpen,
+              projects,
+              list,
+              entries,
+              boothId,
+              mode,
+            });
+          },
+          (err: unknown) => {
+            setDialog((current) =>
+              current?.step === "notRunning"
+                ? { ...current, openingProjectId: null, launchError: errorText(err) }
+                : current,
+            );
+          },
         );
       }}
     />
@@ -304,6 +390,9 @@ function UnityOpenDialog({
   onResume,
   onSettings,
   onOpenProject,
+  onSendAfterLaunch,
+  onBackToChoose,
+  onOpenNeedProduct,
   onSendReviewed,
 }: {
   state: DialogState;
@@ -315,6 +404,9 @@ function UnityOpenDialog({
   onResume: () => void;
   onSettings: () => void;
   onOpenProject: (project: UnityProject) => void;
+  onSendAfterLaunch: () => void;
+  onBackToChoose: () => void;
+  onOpenNeedProduct: (boothId: string) => void;
   onSendReviewed: () => void;
 }) {
   const panel = useRef<HTMLElement>(null);
@@ -351,6 +443,8 @@ function UnityOpenDialog({
     const bundled = new Map(check.bundled.map((item) => [item.entry, item.name]));
     const chosen = entries.filter((entry) => keep.has(entry));
     const needs = missingNeedsText(check.missing);
+    const productNeeds = check.missing.filter((need) => need.kind === "product");
+    const canBack = list.packages.length >= 2;
     body = (
       <>
         <h2 id="unity-open-title">{check.projectName} に渡す前に</h2>
@@ -369,9 +463,25 @@ function UnityOpenDialog({
             このプロジェクトの {needs.versions} には、このパッケージが使っているファイルがありません。入っている版が違う可能性があります。ALCOM で版を確かめてください。
           </p>
         )}
-        {needs.products && (
+        {productNeeds.length > 0 && (
           <p className="note note-strong unity-open-needs">
-            {needs.products} のファイルを使っています。このプロジェクトには入っていないので、先に取り込んでください。
+            {productNeeds.map((need, index) => (
+              <span key={`${need.boothId ?? need.name}:${index}`}>
+                {index > 0 && "、"}
+                {need.boothId ? (
+                  <button
+                    className="text-link unity-open-need-link"
+                    type="button"
+                    onClick={() => onOpenNeedProduct(need.boothId!)}
+                  >
+                    「{need.name}」
+                  </button>
+                ) : (
+                  `「${need.name}」`
+                )}
+              </span>
+            ))}{" "}
+            のファイルを使っています。このプロジェクトには入っていないので、先に取り込んでください。
           </p>
         )}
         {bundled.size > 0 && (
@@ -401,6 +511,11 @@ function UnityOpenDialog({
             {check.installed ? "もう一度渡す" : "渡す"}
             {entries.length > 1 && chosen.length > 0 ? `（${chosen.length}件）` : ""}
           </button>
+          {canBack && (
+            <button className="button" type="button" onClick={onBackToChoose}>
+              戻る
+            </button>
+          )}
           <button className="button" type="button" onClick={onClose}>
             やめる
           </button>
@@ -408,23 +523,63 @@ function UnityOpenDialog({
       </>
     );
   } else if (state.step === "notRunning") {
+    const canBack = state.list.packages.length >= 2;
     body = (
       <>
         <h2 id="unity-open-title">Unity が起動していません</h2>
         <p className="meta">
-          Unity でプロジェクトを開いてから渡します。この商品を入れられそうなプロジェクト（アバターに結び付けたもの、ワールドの商品ならワールドのプロジェクト）を、ここから開けます。開き終えたら、もう一度「Unityで開く」を押してください。
+          Unity でプロジェクトを開いてから渡します。この商品を入れられそうなプロジェクト（アバターに結び付けたもの、ワールドの商品ならワールドのプロジェクト）を、ここから開けます。選んだパッケージはそのまま保持されます。
         </p>
+        {state.launchError && <p className="meta warn-text" role="alert">{state.launchError}</p>}
         <ul className="file-list unity-open-list">
           {state.projects.map((project) => (
             <li key={project.id}>
               <span className="download-name" title={project.path}>{project.name}</span>
-              <button className="button primary" type="button" onClick={() => onOpenProject(project)}>
-                {project.running === "open" ? "開いています" : "開く"}
+              <button
+                className="button primary"
+                type="button"
+                disabled={state.openingProjectId != null}
+                onClick={() => onOpenProject(project)}
+              >
+                {state.openingProjectId === project.id ? "開いています…" : project.running === "open" ? "開いています" : "開く"}
               </button>
             </li>
           ))}
         </ul>
         <div className="row-actions">
+          {canBack && (
+            <button className="button" type="button" disabled={state.openingProjectId != null} onClick={onBackToChoose}>
+              戻る
+            </button>
+          )}
+          <button className="button" type="button" onClick={onClose}>
+            閉じる
+          </button>
+        </div>
+      </>
+    );
+  } else if (state.step === "launching") {
+    const canBack = state.list.packages.length >= 2;
+    body = (
+      <>
+        <h2 id="unity-open-title">Unity の起動を待っています</h2>
+        <p className="meta">
+          {state.alreadyOpen
+            ? `${state.project.name} はすでに Unity で開いています。準備ができたら「渡す」を押してください。`
+            : `${state.project.name} を Unity で開いています。起動したら「渡す」を押してください。`}
+        </p>
+        {state.entries.length > 1 && (
+          <p className="meta">選択中のパッケージ: {state.entries.length} 件</p>
+        )}
+        <div className="row-actions">
+          <button className="button primary" type="button" onClick={onSendAfterLaunch}>
+            渡す{state.entries.length > 1 ? `（${state.entries.length}件）` : ""}
+          </button>
+          {canBack && (
+            <button className="button" type="button" onClick={onBackToChoose}>
+              戻る
+            </button>
+          )}
           <button className="button" type="button" onClick={onClose}>
             閉じる
           </button>
@@ -432,7 +587,8 @@ function UnityOpenDialog({
       </>
     );
   } else if (state.step === "target") {
-    const { instances, chosen, entries } = state;
+    const { instances, chosen, entries, preferredWindow, list } = state;
+    const canBack = list.packages.length >= 2;
     body = (
       <>
         <h2 id="unity-open-title">どの Unity に渡しますか</h2>
@@ -443,6 +599,7 @@ function UnityOpenDialog({
         <ul className="file-list unity-open-list" role="radiogroup" aria-label="渡す先の Unity">
           {instances.map((instance) => {
             const detail = unityInstanceDetail(instance);
+            const isPreferred = preferredWindow === instance.window;
             return (
               <li key={instance.window}>
                 <label className="unity-open-choice">
@@ -455,6 +612,7 @@ function UnityOpenDialog({
                   <span className="download-name" title={instance.editorPath || undefined}>
                     {instance.project}
                   </span>
+                  {isPreferred && <span className="badge">対応プロジェクト</span>}
                 </label>
                 {detail && <span className="meta">{detail}</span>}
               </li>
@@ -465,6 +623,11 @@ function UnityOpenDialog({
           <button className="button primary" type="button" disabled={chosen == null} onClick={onSendToTarget}>
             この Unity に渡す
           </button>
+          {canBack && (
+            <button className="button" type="button" onClick={onBackToChoose}>
+              戻る
+            </button>
+          )}
           <button className="button" type="button" onClick={onClose}>
             キャンセル
           </button>

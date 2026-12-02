@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { api, revealInFolder } from "../api";
+import { api, chooseFolder, revealInFolder } from "../api";
 import {
   FILE_KIND_LABEL,
   UNITY_OPEN_AVAILABLE,
@@ -9,14 +9,18 @@ import {
   isZipPath,
   joinPath,
   parentOf,
+  pathBreadcrumbs,
   zipChildren,
   zipParent,
   zipUnityPackages,
 } from "../fileBrowser";
 import { useShell } from "../App";
+import { openProductByBoothId } from "../productNavigation";
+import { matchesSearch } from "../searchUtils";
 import { UnityOpenButton } from "./UnityOpenDialog";
 import { boothIdFromPath, isInsideRoot, isUnityLooseName } from "../unityOpen";
 import type { FileKind } from "../fileBrowser";
+import type { RightPanelValue } from "./RightPanel";
 import { formatBytes } from "../media";
 import type { DirListing, FileLabel, ZipListing } from "../types";
 import { errorText } from "../ui";
@@ -31,6 +35,13 @@ interface UnityHooks {
 
 /** Where the tab was, for this session only. Paths are never written to settings. */
 let remembered: Location | null = null;
+/** 外部（商品カード等）から要求された `filesRequest.nonce` のうち処理済みの番号。再マウント時の二重読込を防ぐ。 */
+let handledFilesNonce = 0;
+
+function sameLocation(a: Location | null, b: Location | null): boolean {
+  if (!a || !b || a.kind !== b.kind || a.path !== b.path) return false;
+  return a.kind === "dir" || (b.kind === "zip" && a.inner === b.inner);
+}
 
 function KindGlyph({ kind }: { kind: FileKind }) {
   switch (kind) {
@@ -75,14 +86,42 @@ function UpGlyph() {
   );
 }
 
+function BackGlyph() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+      <path d="M10 6H2M5.5 2.5 2 6l3.5 3.5" />
+    </svg>
+  );
+}
+
+function ForwardGlyph() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+      <path d="M2 6h8M6.5 2.5 10 6l-3.5 3.5" />
+    </svg>
+  );
+}
+
 /** `（商品名）` after a folder or file name. Display only; the name on disk is unchanged. */
-function NameNote({ label }: { label?: FileLabel }) {
+function NameNote({ label, onOpenProduct }: { label?: FileLabel; onOpenProduct?: (boothId: string) => void }) {
   if (!label) return null;
+  const clickable = Boolean(onOpenProduct && label.boothId);
   return (
     <>
-      <span className="meta files-note" title={label.title}>
-        （{label.title}）
-      </span>
+      {clickable ? (
+        <button
+          type="button"
+          className="text-link files-note files-note-link"
+          title={`${label.title} の商品画面を開く`}
+          onClick={() => onOpenProduct?.(label.boothId!)}
+        >
+          （{label.title}）
+        </button>
+      ) : (
+        <span className="meta files-note" title={label.title}>
+          （{label.title}）
+        </span>
+      )}
       {label.adult && <span className="badge adult">R-18</span>}
     </>
   );
@@ -114,51 +153,106 @@ function sizeText(kind: FileKind, size: number | null): string {
  * Right panel file tab: a small read-only explorer. Opens the library folder by default; the
  * path box can point anywhere, still read only. Zip files show their index without extracting.
  */
-export function FilesTab() {
+export function FilesTab({ panel }: { panel?: RightPanelValue } = {}) {
   const [location, setLocation] = useState<Location | null>(remembered);
   const [dir, setDir] = useState<DirListing | null>(null);
   const [zip, setZip] = useState<ZipListing | null>(null);
   const [roots, setRoots] = useState<{ library: string | null; remote: string | null }>({ library: null, remote: null });
   const [draft, setDraft] = useState(remembered?.path ?? "");
+  const [filter, setFilter] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [history, setHistory] = useState<{ items: Location[]; index: number }>(() =>
+    remembered ? { items: [remembered], index: 0 } : { items: [], index: -1 },
+  );
   const request = useRef(0);
 
-  const load = useCallback(async (target: Location) => {
-    const ticket = ++request.current;
-    setBusy(true);
-    try {
-      if (target.kind === "dir") {
-        const listing = await api.listDirectory(target.path);
-        if (ticket !== request.current) return;
-        const next: Location = { kind: "dir", path: listing.path };
-        remembered = next;
-        setLocation(next);
-        setDir(listing);
-        setZip(null);
-        setRoots({ library: listing.library, remote: listing.remote });
-        setDraft(listing.path);
-      } else {
-        const listing = await api.listZipEntries(target.path);
-        if (ticket !== request.current) return;
-        const next: Location = { kind: "zip", path: listing.path, inner: target.inner };
-        remembered = next;
-        setLocation(next);
-        setZip(listing);
-        setRoots({ library: listing.library, remote: listing.remote });
-        setDraft(listing.path);
+  const recordHistory = useCallback((next: Location, mode: "push" | "replace" | "none") => {
+    if (mode === "none") return;
+    setHistory((current) => {
+      if (mode === "replace" || current.index < 0) {
+        return { items: [next], index: 0 };
       }
-      setError("");
-    } catch (err) {
-      if (ticket === request.current) setError(errorText(err));
-    } finally {
-      if (ticket === request.current) setBusy(false);
-    }
+      if (sameLocation(current.items[current.index] ?? null, next)) return current;
+      const head = current.items.slice(0, current.index + 1);
+      const items = [...head, next].slice(-50);
+      return { items, index: items.length - 1 };
+    });
   }, []);
 
+  const load = useCallback(
+    async (target: Location, historyMode: "push" | "replace" | "none" = "push") => {
+      const ticket = ++request.current;
+      setBusy(true);
+      try {
+        if (target.kind === "dir") {
+          const listing = await api.listDirectory(target.path);
+          if (ticket !== request.current) return;
+          const next: Location = { kind: "dir", path: listing.path };
+          remembered = next;
+          setLocation(next);
+          setDir(listing);
+          setZip(null);
+          setRoots({ library: listing.library, remote: listing.remote });
+          setDraft(listing.path);
+          setFilter("");
+          recordHistory(next, historyMode);
+        } else {
+          const listing = await api.listZipEntries(target.path);
+          if (ticket !== request.current) return;
+          const next: Location = { kind: "zip", path: listing.path, inner: target.inner };
+          remembered = next;
+          setLocation(next);
+          setZip(listing);
+          setRoots({ library: listing.library, remote: listing.remote });
+          setDraft(listing.path);
+          setFilter("");
+          recordHistory(next, historyMode);
+        }
+        setError("");
+      } catch (err) {
+        if (ticket === request.current) setError(errorText(err));
+      } finally {
+        if (ticket === request.current) setBusy(false);
+      }
+    },
+    [recordHistory],
+  );
+
+  const openZipInner = useCallback(
+    (inner: string, historyMode: "push" | "none" = "push") => {
+      setLocation((current) => {
+        if (!current || current.kind !== "zip") return current;
+        const next: Location = { ...current, inner };
+        remembered = next;
+        recordHistory(next, historyMode);
+        return next;
+      });
+      setFilter("");
+      setError("");
+    },
+    [recordHistory],
+  );
+
   useEffect(() => {
-    void load(remembered ?? { kind: "dir", path: "" });
+    const requested = panel?.filesRequest;
+    if (requested && requested.nonce > handledFilesNonce) {
+      handledFilesNonce = requested.nonce;
+      const typed = requested.path.trim();
+      void load(isZipPath(typed) ? { kind: "zip", path: typed, inner: "" } : { kind: "dir", path: typed }, "push");
+      return;
+    }
+    void load(remembered ?? { kind: "dir", path: "" }, "replace");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [load]);
+
+  useEffect(() => {
+    const requested = panel?.filesRequest;
+    if (!requested || requested.nonce <= handledFilesNonce) return;
+    handledFilesNonce = requested.nonce;
+    const typed = requested.path.trim();
+    void load(isZipPath(typed) ? { kind: "zip", path: typed, inner: "" } : { kind: "dir", path: typed }, "push");
+  }, [panel?.filesRequest, load]);
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -166,15 +260,27 @@ export function FilesTab() {
     void load(isZipPath(typed) ? { kind: "zip", path: typed, inner: "" } : { kind: "dir", path: typed });
   };
 
+  const navigateHistory = (delta: -1 | 1) => {
+    const nextIndex = history.index + delta;
+    const target = history.items[nextIndex];
+    if (!target) return;
+    setHistory((current) => ({ ...current, index: nextIndex }));
+    if (target.kind === "zip" && location?.kind === "zip" && target.path === location.path && zip) {
+      remembered = target;
+      setLocation(target);
+      setFilter("");
+      setError("");
+      return;
+    }
+    void load(target, "none");
+  };
+
   const goUp = () => {
     if (!location) return;
     if (location.kind === "zip") {
       const inner = zipParent(location.inner);
       if (inner != null) {
-        const next: Location = { ...location, inner };
-        remembered = next;
-        setLocation(next);
-        setError("");
+        openZipInner(inner, "push");
         return;
       }
       const folder = parentOf(location.path);
@@ -184,10 +290,25 @@ export function FilesTab() {
     if (dir?.parent) void load({ kind: "dir", path: dir.parent });
   };
 
+  const pickFolder = () => {
+    void chooseFolder().then(
+      (path) => {
+        if (path) void load({ kind: "dir", path });
+      },
+      (err: unknown) => setError(errorText(err)),
+    );
+  };
+
   const reveal = (path: string) => {
     void revealInFolder(path).catch((err: unknown) => setError(errorText(err)));
   };
 
+  const openProduct = useCallback((boothId: string) => {
+    void openProductByBoothId(boothId, (message) => setError(message));
+  }, []);
+
+  const canGoBack = history.index > 0;
+  const canGoForward = history.index >= 0 && history.index < history.items.length - 1;
   const canGoUp = location?.kind === "zip" || Boolean(dir?.parent);
   const inZip = location?.kind === "zip" && zip != null;
   const insideLibrary = dir?.insideLibrary ?? false;
@@ -198,9 +319,45 @@ export function FilesTab() {
     UNITY_OPEN_AVAILABLE && (isInsideRoot(path, roots.library) || isInsideRoot(path, roots.remote));
   const unity = { canUnity, notify, fail: unityFail };
 
+  const dirCrumbs = useMemo(() => (dir ? pathBreadcrumbs(dir.path) : []), [dir]);
+  const zipParentCrumbs = useMemo(() => {
+    if (!inZip || !zip) return [];
+    const folder = parentOf(zip.path);
+    return folder ? pathBreadcrumbs(folder) : [];
+  }, [inZip, zip]);
+  const zipInnerCrumbs = useMemo(() => {
+    if (!inZip || location?.kind !== "zip" || !location.inner) return [];
+    const parts = location.inner.split("/").filter(Boolean);
+    let current = "";
+    return parts.map((part) => {
+      current = current ? `${current}/${part}` : part;
+      return { label: part, inner: current };
+    });
+  }, [inZip, location]);
+
   return (
     <div className="files-tab" aria-busy={busy}>
       <form className="files-path" onSubmit={submit}>
+        <button
+          className="right-panel-icon"
+          type="button"
+          aria-label="戻る"
+          title="戻る"
+          disabled={!canGoBack || busy}
+          onClick={() => navigateHistory(-1)}
+        >
+          <BackGlyph />
+        </button>
+        <button
+          className="right-panel-icon"
+          type="button"
+          aria-label="進む"
+          title="進む"
+          disabled={!canGoForward || busy}
+          onClick={() => navigateHistory(1)}
+        >
+          <ForwardGlyph />
+        </button>
         <button
           className="right-panel-icon"
           type="button"
@@ -234,24 +391,112 @@ export function FilesTab() {
             リモート
           </button>
         )}
+        <button className="button" type="button" disabled={busy} onClick={pickFolder}>
+          フォルダを選ぶ…
+        </button>
+        {dir && !inZip && (
+          <button className="button" type="button" disabled={busy} onClick={() => reveal(dir.path)}>
+            OS で開く
+          </button>
+        )}
         {location && (
-          <button className="button" type="button" disabled={busy} onClick={() => void load(location)}>
+          <button className="button" type="button" disabled={busy} onClick={() => void load(location, "none")}>
             再読み込み
           </button>
         )}
       </div>
+      {(dirCrumbs.length > 0 || (inZip && zip)) && (
+        <nav className="files-breadcrumbs" aria-label="現在地のパンくず">
+          {inZip && zip ? (
+            <>
+              {zipParentCrumbs.map((crumb, index) => (
+                <span key={crumb.path} className="files-crumb-item">
+                  {index > 0 && <span className="files-crumb-sep" aria-hidden="true">›</span>}
+                  <button
+                    type="button"
+                    className="files-crumb"
+                    disabled={busy}
+                    onClick={() => void load({ kind: "dir", path: crumb.path })}
+                  >
+                    {crumb.label}
+                  </button>
+                </span>
+              ))}
+              <span className="files-crumb-item">
+                {zipParentCrumbs.length > 0 && <span className="files-crumb-sep" aria-hidden="true">›</span>}
+                <button
+                  type="button"
+                  className={zipInnerCrumbs.length === 0 ? "files-crumb active" : "files-crumb"}
+                  aria-current={zipInnerCrumbs.length === 0 ? "location" : undefined}
+                  disabled={busy}
+                  onClick={() => openZipInner("")}
+                >
+                  {baseName(zip.path)}
+                </button>
+              </span>
+              {zipInnerCrumbs.map((crumb, index) => {
+                const isLast = index === zipInnerCrumbs.length - 1;
+                return (
+                  <span key={crumb.inner} className="files-crumb-item">
+                    <span className="files-crumb-sep" aria-hidden="true">›</span>
+                    <button
+                      type="button"
+                      className={isLast ? "files-crumb active" : "files-crumb"}
+                      aria-current={isLast ? "location" : undefined}
+                      disabled={busy}
+                      onClick={() => openZipInner(crumb.inner)}
+                    >
+                      {crumb.label}
+                    </button>
+                  </span>
+                );
+              })}
+            </>
+          ) : (
+            dirCrumbs.map((crumb, index) => {
+              const isLast = index === dirCrumbs.length - 1;
+              return (
+                <span key={crumb.path} className="files-crumb-item">
+                  {index > 0 && <span className="files-crumb-sep" aria-hidden="true">›</span>}
+                  <button
+                    type="button"
+                    className={isLast ? "files-crumb active" : "files-crumb"}
+                    aria-current={isLast ? "location" : undefined}
+                    disabled={busy}
+                    onClick={() => void load({ kind: "dir", path: crumb.path })}
+                  >
+                    {crumb.label}
+                  </button>
+                </span>
+              );
+            })
+          )}
+        </nav>
+      )}
+      {(dir || inZip) && (
+        <input
+          className="search files-filter"
+          type="search"
+          value={filter}
+          aria-label="フォルダ内を絞り込む"
+          placeholder="この中を絞り込む"
+          onChange={(event) => setFilter(event.target.value)}
+        />
+      )}
       {error && (
         <p className="meta warn-text files-error" role="alert">
           {error}
         </p>
       )}
       {inZip && location.kind === "zip" ? (
-        <ZipView zip={zip} inner={location.inner} onOpen={(inner) => {
-          const next: Location = { ...location, inner };
-          remembered = next;
-          setLocation(next);
-          setError("");
-        }} onReveal={() => reveal(zip.path)} unity={unity} />
+        <ZipView
+          zip={zip}
+          inner={location.inner}
+          filter={filter}
+          onOpen={(inner) => openZipInner(inner, "push")}
+          onReveal={() => reveal(zip.path)}
+          unity={unity}
+        />
       ) : dir ? (
         <>
           <p className="meta files-where">
@@ -260,10 +505,18 @@ export function FilesTab() {
           {dir.label && (
             <p className="files-where files-name-line">
               <span className="files-name">{baseName(dir.path)}</span>
-              <NameNote label={dir.label} />
+              <NameNote label={dir.label} onOpenProduct={openProduct} />
             </p>
           )}
-          <DirView listing={dir} busy={busy} onOpen={(target) => void load(target)} onReveal={reveal} unity={unity} />
+          <DirView
+            listing={dir}
+            filter={filter}
+            busy={busy}
+            onOpen={(target) => void load(target)}
+            onReveal={reveal}
+            onOpenProduct={openProduct}
+            unity={unity}
+          />
         </>
       ) : !error && busy ? (
         <p className="meta">読み込み中…</p>
@@ -274,22 +527,34 @@ export function FilesTab() {
 
 function DirView({
   listing,
+  filter,
   busy,
   onOpen,
   onReveal,
+  onOpenProduct,
   unity,
 }: {
   listing: DirListing;
+  filter: string;
   busy: boolean;
   onOpen: (target: Location) => void;
   onReveal: (path: string) => void;
+  onOpenProduct: (boothId: string) => void;
   unity: UnityHooks;
 }) {
+  const entries = useMemo(() => {
+    if (!filter.trim()) return listing.entries;
+    return listing.entries.filter((entry) =>
+      matchesSearch([entry.name, entry.label?.title ?? ""].join("\n"), filter),
+    );
+  }, [listing.entries, filter]);
+
   if (listing.entries.length === 0) return <p className="meta">このフォルダは空です。</p>;
+  if (entries.length === 0) return <p className="meta">条件に合う項目はありません。</p>;
   return (
     <>
       <ul className="file-list files-list" aria-label="フォルダの中身">
-        {listing.entries.map((entry) => {
+        {entries.map((entry) => {
           const kind = fileKind(entry.name, entry.kind);
           const path = joinPath(listing.path, entry.name);
           const detail = kind === "link" ? "リンク（たどりません）" : sizeText(kind, entry.size);
@@ -311,8 +576,13 @@ function DirView({
                   <EntryLabel kind={kind} name={entry.name} detail={detail} label={entry.label} />
                 </div>
               )}
-              {kind !== "dir" && kind !== "link" && (
+              {kind !== "link" && (
                 <div className="row-actions">
+                  {entry.label?.boothId && (
+                    <button type="button" onClick={() => onOpenProduct(entry.label!.boothId!)}>
+                      商品を開く
+                    </button>
+                  )}
                   {(kind === "unitypackage" || kind === "zip" || (kind === "file" && isUnityLooseName(entry.name))) &&
                     unity.canUnity(path) && (
                     <UnityOpenButton
@@ -338,17 +608,23 @@ function DirView({
 function ZipView({
   zip,
   inner,
+  filter,
   onOpen,
   onReveal,
   unity,
 }: {
   zip: ZipListing;
   inner: string;
+  filter: string;
   onOpen: (inner: string) => void;
   onReveal: () => void;
   unity: UnityHooks;
 }) {
-  const children = zipChildren(zip.entries, inner);
+  const allChildren = useMemo(() => zipChildren(zip.entries, inner), [zip.entries, inner]);
+  const children = useMemo(() => {
+    if (!filter.trim()) return allChildren;
+    return allChildren.filter((child) => matchesSearch(child.name, filter));
+  }, [allChildren, filter]);
   const canUnity = unity.canUnity(zip.path) && zipUnityPackages(zip.entries).length > 0;
   const boothId = boothIdFromPath(zip.path);
   return (
@@ -367,8 +643,10 @@ function ZipView({
           </button>
         </div>
       </div>
-      {children.length === 0 ? (
+      {allChildren.length === 0 ? (
         <p className="meta">中身がありません。</p>
+      ) : children.length === 0 ? (
+        <p className="meta">条件に合う項目はありません。</p>
       ) : (
         <ul className="file-list files-list" aria-label="zip の中身">
           {children.map((child) => {

@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "react";
+import { useShell } from "../App";
 import { downloadDetail, downloadPercent, downloadsLabel, isDownloadActive, overallDownload } from "../downloads";
+import { openProductByBoothId } from "../productNavigation";
 import { useDownloads } from "../useDownloads";
+import { isUnityOpenableName } from "../unityOpen";
 import { ProgressTrack } from "../ui";
 import { DownloadIcon } from "./navIcons";
 
@@ -9,7 +12,8 @@ import { DownloadIcon } from "./navIcons";
  * 一覧はアプリを閉じるまで残り、「完了した項目を消す」で片付ける。
  */
 export function SidebarDownloads({ compact }: { compact: boolean }) {
-  const { board, active, clearFinished, reveal } = useDownloads();
+  const { fail } = useShell();
+  const { board, active, clearFinished, reveal, openInUnity } = useDownloads();
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -80,11 +84,39 @@ export function SidebarDownloads({ compact }: { compact: boolean }) {
                     label={`${entry.filename}: ${downloadDetail(entry)}`}
                   />
                 )}
-                {entry.phase === "done" && entry.path && (
-                  <button type="button" className="download-popover-reveal" onClick={() => reveal(entry.path!)}>
-                    保存先を開く
-                  </button>
-                )}
+                {(entry.phase === "done" && entry.path) || entry.boothId ? (
+                  <div className="download-popover-actions">
+                    {entry.phase === "done" && entry.path && openInUnity && isUnityOpenableName(entry.path) && (
+                      <button
+                        type="button"
+                        className="download-popover-reveal download-popover-unity"
+                        onClick={() => {
+                          setOpen(false);
+                          void openInUnity({ path: entry.path!, boothId: entry.boothId });
+                        }}
+                      >
+                        Unityで開く
+                      </button>
+                    )}
+                    {entry.phase === "done" && entry.path && (
+                      <button type="button" className="download-popover-reveal" onClick={() => reveal(entry.path!)}>
+                        保存先を開く
+                      </button>
+                    )}
+                    {entry.boothId && (
+                      <button
+                        type="button"
+                        className="download-popover-reveal"
+                        onClick={() => {
+                          setOpen(false);
+                          void openProductByBoothId(entry.boothId, fail);
+                        }}
+                      >
+                        商品を開く
+                      </button>
+                    )}
+                  </div>
+                ) : null}
               </li>
             ))}
           </ul>

@@ -39,9 +39,10 @@ export function giftValue(choice: GiftChoice): boolean | null {
 
 export type PurchaseView = "history" | "summary";
 
-export function purchasesHref(view: PurchaseView, group?: string): string {
+export function purchasesHref(view: PurchaseView, group?: string, year?: number | null): string {
   if (view === "summary") return "#/purchases/summary";
-  return group ? `#/purchases/group/${encodeURIComponent(group)}` : "#/purchases";
+  const base = group ? `#/purchases/group/${encodeURIComponent(group)}` : "#/purchases";
+  return year != null ? `${base}?year=${encodeURIComponent(String(year))}` : base;
 }
 
 export function walkSummary(report: PurchaseWalkReport): string {

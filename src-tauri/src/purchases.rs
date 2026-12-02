@@ -777,6 +777,8 @@ pub struct PurchaseItemView {
     pub amount_yen: Option<i64>,
     pub quantity: i64,
     pub in_library: bool,
+    pub excluded: bool,
+    pub uncategorized: bool,
     pub library_link: Option<LibraryLink>,
     pub thumbnail_path: Option<String>,
     pub thumbnail_url: Option<String>,
@@ -934,6 +936,9 @@ fn item_view(library: &Library, item: &StoredItem) -> PurchaseItemView {
         amount_yen: amount(item),
         quantity: item.quantity,
         in_library: product.is_some(),
+        excluded: product.is_some_and(|product| product.excluded),
+        uncategorized: product
+            .is_some_and(|product| !product.excluded && product.category.is_none()),
         library_link: library_link(library, &item.booth_id),
         thumbnail_path: product.and_then(|product| product.thumbnail_path.clone()),
         thumbnail_url: product.and_then(|product| product.thumbnail_url.clone()),

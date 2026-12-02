@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, chooseProjectThumbnail, onUnityIndexChanged } from "../api";
+import { api, chooseProjectThumbnail, onUnityIndexChanged, revealInFolder } from "../api";
 import { useShell } from "../App";
+import { useRightPanelPreviewOptional } from "../components/RightPanel";
 import { UnityBridgePrompt, useOpenUnityProject, useUnityProjects } from "../components/UnityProjects";
 import { mediaSrc } from "../media";
 import { useRemoteProductProbe } from "../remoteProductProbe";
+import { matchesSearch } from "../searchUtils";
+import { GENRE_LABEL } from "../types";
 import type { AvatarCard, ItemView, ProjectContents, ProjectProduct } from "../types";
 import { errorText } from "../ui";
 import { ItemCard } from "./AvatarDetailPage";
@@ -35,7 +38,9 @@ export function ProjectDetailPage({ id }: { id: string }) {
   const { open, opening } = useOpenUnityProject();
   const project = list?.projects.find((item) => item.id === id) ?? null;
   const [contents, setContents] = useState<ProjectContents | null>(null);
+  const [allAvatars, setAllAvatars] = useState<AvatarCard[]>([]);
   const [avatarsById, setAvatarsById] = useState<Map<string, AvatarCard>>(new Map());
+  const [linkBusy, setLinkBusy] = useState(false);
   const [thumbBusy, setThumbBusy] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -45,7 +50,10 @@ export function ProjectDetailPage({ id }: { id: string }) {
     let live = true;
     api.avatars().then(
       (cards) => {
-        if (live) setAvatarsById(new Map(cards.map((card) => [card.id, card])));
+        if (live) {
+          setAllAvatars(cards);
+          setAvatarsById(new Map(cards.map((card) => [card.id, card])));
+        }
       },
       () => undefined,
     );
@@ -107,17 +115,60 @@ export function ProjectDetailPage({ id }: { id: string }) {
 
   const sections = useMemo(() => (contents ? projectSections(contents) : null), [contents]);
   const bodies = useMemo(() => bodySuggestions(contents, project), [contents, project]);
+  const [installedQuery, setInstalledQuery] = useState("");
+  const [suggestionsQuery, setSuggestionsQuery] = useState("");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const rightPanel = useRightPanelPreviewOptional();
+  const previewOpen = rightPanel?.previewActive ?? false;
+  const publishPreview = rightPanel?.publishPreview;
+
+  useEffect(() => {
+    setInstalledQuery("");
+    setSuggestionsQuery("");
+    setSelectedId(null);
+  }, [id]);
 
   // 結び付けたアバターに対応していて、入っていないと分かった商品。結果が変わるたびに読み直す。
   const [suggestions, setSuggestions] = useState<ItemView[]>([]);
   const [shownSuggestions, setShownSuggestions] = useState(SUGGESTION_PAGE);
+  const filteredInstalled = useMemo(() => {
+    const items = sections?.installed ?? [];
+    if (!installedQuery.trim()) return items;
+    return items.filter((product) =>
+      matchesSearch(
+        [product.title, product.boothId, ...product.packages.map((pkg) => pkg.name)].join("\n"),
+        installedQuery,
+      ),
+    );
+  }, [sections, installedQuery]);
+  const filteredSuggestions = useMemo(() => {
+    if (!suggestionsQuery.trim()) return suggestions;
+    return suggestions.filter((item) =>
+      matchesSearch(
+        [item.title, item.shop, item.boothId, item.genre ? (GENRE_LABEL[item.genre] ?? item.genre) : ""].join("\n"),
+        suggestionsQuery,
+      ),
+    );
+  }, [suggestions, suggestionsQuery]);
   // 見せている分だけ、リモートにあるファイルを確かめる（アバター詳細と同じ）。
-  const shownSuggestionItems = useMemo(() => suggestions.slice(0, shownSuggestions), [suggestions, shownSuggestions]);
+  const shownSuggestionItems = useMemo(
+    () => filteredSuggestions.slice(0, shownSuggestions),
+    [filteredSuggestions, shownSuggestions],
+  );
   const suggestionProbe = useRemoteProductProbe(shownSuggestionItems);
   const probedSuggestions = useMemo(
     () => new Map(suggestionProbe.items.map((item) => [item.boothId, item])),
     [suggestionProbe.items],
   );
+  const selectedSuggestion = selectedId
+    ? probedSuggestions.get(selectedId) ?? suggestions.find((item) => item.boothId === selectedId) ?? null
+    : null;
+  const clearSelection = useCallback(() => setSelectedId(null), []);
+  const publishedSuggestion = previewOpen ? selectedSuggestion : null;
+  useEffect(() => {
+    publishPreview?.({ item: publishedSuggestion, clear: clearSelection });
+  }, [publishPreview, publishedSuggestion, clearSelection]);
+  useEffect(() => () => publishPreview?.(null), [publishPreview]);
   const avatarKey = project?.avatars.map((avatar) => avatar.id).join(",") ?? "";
   useEffect(() => {
     setSuggestions([]);
@@ -135,13 +186,17 @@ export function ProjectDetailPage({ id }: { id: string }) {
     };
   }, [id, contents, avatarKey]);
 
-  const linkBody = async (avatarId: string) => {
+  const setAvatarLink = async (avatarId: string, linked: boolean) => {
+    setLinkBusy(true);
     try {
-      apply(await api.linkUnityProjectAvatar(id, avatarId, true));
+      apply(await api.linkUnityProjectAvatar(id, avatarId, linked));
     } catch (err) {
       fail(errorText(err));
+    } finally {
+      setLinkBusy(false);
     }
   };
+  const linkBody = (avatarId: string) => setAvatarLink(avatarId, true);
 
   const pickThumbnail = async () => {
     if (!project) return;
@@ -181,6 +236,11 @@ export function ProjectDetailPage({ id }: { id: string }) {
   }
   const note = project ? projectStateNote(project) : null;
   const thumb = project ? resolveProjectThumb(project, avatarsById) : null;
+  const linkedAvatarIds = new Set(project?.avatars.map((avatar) => avatar.id) ?? []);
+  const linkableAvatars =
+    project && project.kind !== "world" ? allAvatars.filter((avatar) => !linkedAvatarIds.has(avatar.id)) : [];
+  const ownedLinkable = linkableAvatars.filter((avatar) => avatar.owned);
+  const unownedLinkable = linkableAvatars.filter((avatar) => !avatar.owned);
 
   return (
     <section className="project-detail">
@@ -215,10 +275,59 @@ export function ProjectDetailPage({ id }: { id: string }) {
             {project && (
               <p>
                 {[PROJECT_KIND_LABEL[project.kind], project.version && `Unity ${project.version}`, note].filter(Boolean).join("・")}
-                {project.avatars.length > 0 && <>・{project.avatars.map((avatar, index) => (
-                  <span key={avatar.id}>{index > 0 && "、"}<a href={`#/avatar/${encodeURIComponent(avatar.id)}`}>{avatar.name}</a></span>
-                ))}</>}
               </p>
+            )}
+            {project && project.kind !== "world" && (
+              <div className="project-detail-avatars">
+                {project.avatars.map((avatar) => (
+                  <span className="chip project-avatar" key={avatar.id}>
+                    <a href={`#/avatar/${encodeURIComponent(avatar.id)}`}>{avatar.name}</a>
+                    <button
+                      className="chip-remove"
+                      type="button"
+                      aria-label={`${avatar.name} の結び付けを外す`}
+                      title="結び付けを外す"
+                      disabled={linkBusy}
+                      onClick={() => void setAvatarLink(avatar.id, false)}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+                {linkableAvatars.length > 0 && (
+                  <select
+                    className="project-avatar-add"
+                    aria-label={`${project.name} にアバターを結び付ける`}
+                    value=""
+                    disabled={linkBusy}
+                    onChange={(event) => {
+                      if (event.target.value) void setAvatarLink(event.target.value, true);
+                    }}
+                  >
+                    <option value="">
+                      {project.avatars.length === 0 ? "アバターを結び付ける…" : "ほかのアバターも結び付ける…"}
+                    </option>
+                    {ownedLinkable.length > 0 && (
+                      <optgroup label="所持アバター">
+                        {ownedLinkable.map((avatar) => (
+                          <option key={avatar.id} value={avatar.id}>
+                            {avatar.displayName}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {unownedLinkable.length > 0 && (
+                      <optgroup label="未所持のアバター">
+                        {unownedLinkable.map((avatar) => (
+                          <option key={avatar.id} value={avatar.id}>
+                            {avatar.displayName}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </select>
+                )}
+              </div>
             )}
           </div>
         </div>
@@ -229,6 +338,14 @@ export function ProjectDetailPage({ id }: { id: string }) {
             </button>
             <button className="button secondary" type="button" disabled={scanning || project.state !== "ok"} onClick={() => void scan(true)}>
               {scanning ? "調べています…" : "調べ直す"}
+            </button>
+            <button
+              className="button secondary"
+              type="button"
+              disabled={project.state === "missing"}
+              onClick={() => void revealInFolder(project.path).catch((err: unknown) => fail(errorText(err)))}
+            >
+              フォルダを表示
             </button>
             <button className="button secondary" type="button" disabled={thumbBusy} onClick={() => void pickThumbnail()}>
               サムネイルを設定…
@@ -279,24 +396,61 @@ export function ProjectDetailPage({ id }: { id: string }) {
       {/* 古い結果からは何も言わない（入っている・入っていないのどちらも）。調べ直すと出る。 */}
       {sections && contents?.scannedAt != null && !contents.stale && (
         <>
-          <ProductSection title="入っている商品" products={sections.installed} empty="ライブラリの商品で、このプロジェクトに入っていると分かったものはありません。" />
+          <ProductSection
+            title="入っている商品"
+            products={filteredInstalled}
+            totalCount={sections.installed.length}
+            searchQuery={installedQuery}
+            onSearchChange={setInstalledQuery}
+            searchPlaceholder="入っている商品を絞り込む"
+            empty={
+              installedQuery.trim()
+                ? "条件に合う商品はありません。"
+                : "ライブラリの商品で、このプロジェクトに入っていると分かったものはありません。"
+            }
+          />
           {suggestions.length > 0 && (
             <details className="generic project-section project-suggestions">
               <summary>まだ入っていない対応アセット（{suggestions.length}）</summary>
               <p className="meta">
-                結び付けたアバターに対応していて、このプロジェクトに入っていないと分かった商品です。ライブラリかリモートにファイルがあるので、「Unityで開く」で取り込めます（リモートにだけあるものは「ローカルへコピー」のあと）。
+                結び付けたアバターに対応していて、このプロジェクトに入っていないと分かった商品です。ライブラリかリモートにファイルがあるので、「Unityで開く」で取り込めます（リモートにだけあるファイルもそのまま渡せます）。
               </p>
-              {shownSuggestionItems.map((item) => (
-                <ItemCard
-                  key={item.boothId}
-                  item={probedSuggestions.get(item.boothId) ?? item}
-                  remoteProbeStatus={suggestionProbe.statusFor(item.boothId)}
-                  onRetryRemoteProbe={() => suggestionProbe.retryProbe([item.boothId])}
+              <div className="toolbar project-section-filter">
+                <input
+                  className="search"
+                  type="search"
+                  aria-label="まだ入っていない対応アセットを絞り込む"
+                  placeholder="商品名・ショップ名で絞り込み"
+                  value={suggestionsQuery}
+                  onChange={(event) => {
+                    setSuggestionsQuery(event.target.value);
+                    setShownSuggestions(SUGGESTION_PAGE);
+                  }}
                 />
-              ))}
-              {suggestions.length > shownSuggestions && (
+                {suggestionsQuery.trim() && (
+                  <button className="button secondary" type="button" onClick={() => setSuggestionsQuery("")}>
+                    条件を外す
+                  </button>
+                )}
+              </div>
+              {filteredSuggestions.length === 0 ? (
+                <p className="meta">条件に合うアセットはありません。</p>
+              ) : (
+                shownSuggestionItems.map((item) => (
+                  <ItemCard
+                    key={item.boothId}
+                    item={probedSuggestions.get(item.boothId) ?? item}
+                    remoteProbeStatus={suggestionProbe.statusFor(item.boothId)}
+                    onRetryRemoteProbe={() => suggestionProbe.retryProbe([item.boothId])}
+                    selectable={previewOpen}
+                    selected={previewOpen && item.boothId === selectedId}
+                    onSelect={previewOpen ? () => setSelectedId(item.boothId) : undefined}
+                  />
+                ))
+              )}
+              {filteredSuggestions.length > shownSuggestions && (
                 <button className="button secondary" type="button" onClick={() => setShownSuggestions((count) => count + SUGGESTION_PAGE)}>
-                  さらに表示（残り {suggestions.length - shownSuggestions} 件）
+                  さらに表示（残り {filteredSuggestions.length - shownSuggestions} 件）
                 </button>
               )}
             </details>
@@ -345,14 +499,50 @@ export function ProjectDetailPage({ id }: { id: string }) {
   );
 }
 
-function ProductSection({ title, products, empty, lede }: { title: string; products: ProjectProduct[]; empty?: string; lede?: string }) {
+function ProductSection({
+  title,
+  products,
+  totalCount,
+  searchQuery,
+  onSearchChange,
+  searchPlaceholder,
+  empty,
+  lede,
+}: {
+  title: string;
+  products: ProjectProduct[];
+  totalCount?: number;
+  searchQuery?: string;
+  onSearchChange?: (value: string) => void;
+  searchPlaceholder?: string;
+  empty?: string;
+  lede?: string;
+}) {
+  const count = totalCount ?? products.length;
   return (
     <div className="project-section">
       <h2>
         {title}
-        <span className="tab-count">{products.length}</span>
+        <span className="tab-count">{searchQuery?.trim() ? `${products.length} / ${count}` : count}</span>
       </h2>
       {lede && <p className="meta">{lede}</p>}
+      {onSearchChange && count > 0 && (
+        <div className="toolbar project-section-filter">
+          <input
+            className="search"
+            type="search"
+            aria-label={`${title}を絞り込む`}
+            placeholder={searchPlaceholder ?? "商品名で絞り込み"}
+            value={searchQuery ?? ""}
+            onChange={(event) => onSearchChange(event.target.value)}
+          />
+          {searchQuery?.trim() && (
+            <button className="button secondary" type="button" onClick={() => onSearchChange("")}>
+              条件を外す
+            </button>
+          )}
+        </div>
+      )}
       {products.length === 0 && empty ? <p className="meta">{empty}</p> : <ProductList products={products} />}
     </div>
   );
@@ -381,7 +571,7 @@ function ProductList({ products }: { products: ProjectProduct[] }) {
                       : item.uniqueTotal > 0
                         ? `${VERDICT_LABEL[item.verdict]}（${item.uniqueMatched} / ${item.uniqueTotal} ファイル${item.loose ? "、名前と大きさで照合" : ""}）`
                         : VERDICT_LABEL[item.verdict]}
-                    {item.closest && <span className="badge project-closest">入っている版の見込み</span>}
+                    {item.closest && <span className="badge project-closest">現在の版（推定）</span>}
                   </li>
                 ))}
               </ul>

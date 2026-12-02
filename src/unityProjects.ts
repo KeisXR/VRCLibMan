@@ -1,5 +1,6 @@
 import { mediaSrc } from "./media";
 import type { ProgressBoard, ProgressEntry } from "./progress";
+import { matchesSearchTokens, searchTokens } from "./searchUtils";
 import type { AvatarCard, InstallVerdict, ProjectContents, ProjectProduct, UnityProject } from "./types";
 
 /** 判断だけの補助。業務の判定（開けるか、どの Unity か）は Rust の `unity_projects.rs` が持つ。 */
@@ -33,13 +34,13 @@ export function filterProjects(
   showHidden: boolean,
   kind: ProjectKindFilter = "all",
 ): UnityProject[] {
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = searchTokens(query);
   return projects.filter((project) => {
     if (project.hidden && !showHidden) return false;
     if (kind !== "all" && project.kind !== kind) return false;
     if (words.length === 0) return true;
-    const text = [project.name, project.path, ...project.avatars.map((avatar) => avatar.name)].join("\n").toLowerCase();
-    return words.every((word) => text.includes(word));
+    const text = [project.name, project.path, ...project.avatars.map((avatar) => avatar.name)].join("\n");
+    return matchesSearchTokens(text, words);
   });
 }
 

@@ -9,7 +9,7 @@ import { SETTINGS_NAV_ITEMS } from "./settingsNav";
  */
 
 /** その項目が画面に出る条件。満たさないときも結果には出し、注記を付けて `fallback` へ移る。 */
-export type AppSearchRequirement = "builtinBrowser" | "extension";
+export type AppSearchRequirement = "builtinBrowser" | "extension" | "unityBridge" | "mcpEnabled";
 
 export interface AppSearchEntry {
   /** 一意な鍵。 */
@@ -25,12 +25,16 @@ export interface AppSearchEntry {
   /** `target` が出ていないとき（条件を満たさない・まだ無い）に見せる親の id。 */
   fallback?: string;
   requires?: AppSearchRequirement;
+  /** 右パネルのタブを開く項目（画面遷移ではなく右パネルを開く）。 */
+  panelTab?: "files" | "preview" | "browser";
 }
 
-/** 今の状態。`extension` は読み込み方が分からないとき null（注記を出さない）。 */
+/** 今の状態。分からないときは null（注記を出さない）。 */
 export interface AppSearchContext {
   builtinBrowser: boolean;
   extension: boolean | null;
+  unityBridge?: boolean | null;
+  mcpEnabled?: boolean | null;
 }
 
 const SIDEBAR = "サイドバー";
@@ -87,6 +91,7 @@ const NAV_ENTRIES: AppSearchEntry[] = [
 ];
 
 const PAGE_ENTRIES: AppSearchEntry[] = [
+  { key: "panel:files", title: "ファイル（右パネル）", path: ["右パネル"], keywords: ["ファイルブラウザ", "ファイルタブ", "zip", "フォルダ", "手元のファイルを見る"], href: "#/", panelTab: "files" },
   { key: "import:booth", title: "1. BOOTH から読み込む", path: [IMPORT], keywords: ["BOOTH", "読み込み", "取り込み", "受信"], href: "#/import", target: "import-booth" },
   { key: "import:exclusions", title: "商品を管理・除外", path: [IMPORT, "商品の管理"], keywords: ["除外", "除外を解除", "非表示", "未分類の商品"], href: "#/import", target: "import-exclusions", fallback: "import-manage" },
   { key: "import:pairing", title: "ペアリングコード（インポート）", path: [IMPORT, "1. BOOTH から読み込む"], keywords: ["ペアリング", "拡張機能", "コードをコピー"], href: "#/import", target: "import-pairing-code", fallback: "import-booth", requires: "extension" },
@@ -97,8 +102,10 @@ const PAGE_ENTRIES: AppSearchEntry[] = [
   { key: "import:reclassify", title: "すべて再分類", path: [IMPORT, "2. 分類"], keywords: ["再分類", "分類し直す"], href: "#/import", target: "import-reclassify-all", fallback: "import-classification" },
   { key: "import:files", title: "3. 手元のファイル", path: [IMPORT], keywords: ["フォルダを調べる", "スキャン", "照合", "商品未設定のファイル"], href: "#/import", target: "import-existing-files" },
   { key: "import:existing", title: "ダウンロード済みファイルを登録", path: [IMPORT, "3. 手元のファイル"], keywords: ["取り込み元を選ぶ", "Downloads", "zip", "unitypackage"], href: "#/import", target: "import-register-existing", fallback: "import-existing-files" },
+  { key: "import:unlinked", title: "商品未設定のファイル", path: [IMPORT, "3. 手元のファイル"], keywords: ["未紐付け", "未設定ファイル", "結び付ける"], href: "#/import", target: "import-unlinked-files", fallback: "import-existing-files" },
   { key: "import:json", title: "JSON ファイルから読み込む", path: [IMPORT, "その他"], keywords: ["JSON", "書き出したファイル"], href: "#/import", target: "import-json", fallback: "import-other" },
   { key: "import:free", title: "ライブラリにない無料商品を追加", path: [IMPORT, "その他"], keywords: ["無料商品", "URL"], href: "#/import", target: "import-free-product", fallback: "import-other" },
+  { key: "import:thumbnails", title: "サムネイルを保存", path: [IMPORT, "その他"], keywords: ["サムネイル", "キャッシュ", "画像保存"], href: "#/import", target: "import-thumbnails", fallback: "import-other" },
 
   { key: "purchases:history", title: "履歴", path: [PURCHASES], keywords: ["注文一覧", "購入履歴"], href: "#/purchases" },
   { key: "purchases:summary", title: "アバター別", path: [PURCHASES], keywords: ["集計", "アバターごと", "購入履歴"], href: "#/purchases/summary" },
@@ -144,10 +151,15 @@ const SETTING_ENTRIES: AppSearchEntry[] = [
   setting("settings-unity", "settings-unity-editor", "既定の Unity", ["Unity のバージョン", "エディタ", "Unityで開く"]),
   setting("settings-unity", "settings-unity-detect", "Unity を探す", ["Unity Hub", "参照", "検出"]),
   setting("settings-unity", "settings-unity-bridge", "Unity の中から使う", ["エディタ拡張", "Tools", "ALCOM", "ユーザーパッケージ"]),
-  setting("settings-unity", "settings-unity-bridge-auto-thumb", "アップロード時にサムネイルを自動取得", ["サムネイル", "サムネ", "エディタ拡張", "アップロード", "プロジェクト"]),
+  setting("settings-unity", "settings-unity-bridge-folder", "エディタ拡張のフォルダ", ["ALCOM", "ユーザーパッケージ", "Unity 拡張", "フォルダを表示"], { requires: "unityBridge", fallback: "settings-unity-bridge" }),
+  setting("settings-unity", "settings-unity-bridge-auto-thumb", "アップロード時にサムネイルを自動取得", ["サムネイル", "サムネ", "エディタ拡張", "アップロード", "プロジェクト"], { requires: "unityBridge", fallback: "settings-unity-bridge" }),
+  setting("settings-unity", "settings-unity-bridge-code", "Unity 接続用のコード", ["接続用のコード", "作り直す", "トークン", "Unity 拡張"], { requires: "unityBridge", fallback: "settings-unity-bridge" }),
+  setting("settings-unity", "settings-unity-bridge-about", "Unity の窓でできること", ["エディタ拡張", "サムネを撮影", "Tools"], { requires: "unityBridge", fallback: "settings-unity-bridge" }),
   setting("settings-unity", "settings-ai-agent", "AI エージェント連携", ["MCP", "Claude Code", "Cursor", "エージェント"]),
-  setting("settings-unity", "settings-ai-agent-permissions", "AI エージェントの権限", ["MCP", "権限", "許可", "制限"]),
-  setting("settings-unity", "settings-ai-agent-clients", "AI エージェントへの登録", ["MCP の設定", "SKILL", "Codex", "Claude Desktop", "Gemini", "Copilot"]),
+  setting("settings-unity", "settings-ai-agent-permissions", "AI エージェントの権限", ["MCP", "権限", "許可", "制限"], { requires: "mcpEnabled", fallback: "settings-ai-agent" }),
+  setting("settings-unity", "settings-ai-agent-clients", "AI エージェントへの登録", ["MCP の設定", "SKILL", "Codex", "Claude Desktop", "Gemini", "Copilot"], { requires: "mcpEnabled", fallback: "settings-ai-agent" }),
+  setting("settings-unity", "settings-ai-agent-config", "AI エージェント接続用のコード", ["MCP", "接続用のコード", "作り直す", "トークン"], { requires: "mcpEnabled", fallback: "settings-ai-agent" }),
+  setting("settings-unity", "settings-ai-agent-about", "AI エージェントに渡すもの", ["MCP", "プライバシー", "渡す範囲"], { requires: "mcpEnabled", fallback: "settings-ai-agent" }),
   { key: "agent-perm:page", title: "AI エージェントの権限を管理", path: [SETTINGS, "Unity", "AI エージェントの権限"], keywords: ["MCP", "権限管理", "許可", "制限"], href: "#/settings/agent-permissions" },
   { key: "agent-perm:library", title: "ライブラリの閲覧（AI エージェント）", path: [SETTINGS, "AI エージェントの権限"], keywords: ["MCP", "検索", "アバター", "search_library"], href: "#/settings/agent-permissions", target: "agent-perm-library", fallback: "agent-perm-read" },
   { key: "agent-perm:files", title: "手元ファイル・パスの閲覧（AI エージェント）", path: [SETTINGS, "AI エージェントの権限"], keywords: ["MCP", "パス", "product_files"], href: "#/settings/agent-permissions", target: "agent-perm-files", fallback: "agent-perm-read" },
@@ -155,6 +167,8 @@ const SETTING_ENTRIES: AppSearchEntry[] = [
   { key: "agent-perm:download", title: "BOOTH からのダウンロード（AI エージェント）", path: [SETTINGS, "AI エージェントの権限"], keywords: ["MCP", "download_file", "自動ダウンロード", "確認なし"], href: "#/settings/agent-permissions", target: "agent-perm-download", fallback: "agent-perm-actions" },
   { key: "agent-perm:unity-import", title: "Unity へのインポート（AI エージェント）", path: [SETTINGS, "AI エージェントの権限"], keywords: ["MCP", "import_to_unity", "取り込み", "Unityで開く"], href: "#/settings/agent-permissions", target: "agent-perm-unity-import", fallback: "agent-perm-actions" },
   { key: "agent-perm:adult", title: "R-18 の商品を含める（AI エージェント）", path: [SETTINGS, "AI エージェントの権限"], keywords: ["MCP", "R18", "年齢制限", "成人向け"], href: "#/settings/agent-permissions", target: "agent-perm-adult", fallback: "agent-perm-scope" },
+  { key: "agent-perm:presets", title: "まとめて変更（AI エージェントの権限）", path: [SETTINGS, "AI エージェントの権限"], keywords: ["MCP", "既定に戻す", "すべて制限する", "プリセット"], href: "#/settings/agent-permissions", target: "agent-perm-presets", fallback: "agent-perm-scope" },
+  { key: "agent-perm:about", title: "常に渡さないもの（AI エージェントの権限）", path: [SETTINGS, "AI エージェントの権限"], keywords: ["MCP", "プライバシー", "除外", "購入金額"], href: "#/settings/agent-permissions", target: "agent-perm-about", fallback: "agent-perm-scope" },
   setting("settings-startup", "settings-background", "バックグラウンドで動作", ["常駐", "トレイ", "メニューバー", "閉じても動かす"]),
   setting("settings-startup", "settings-launch-at-login", "ログイン時に起動", ["自動起動", "スタートアップ"]),
   setting("settings-design", "settings-avatar-hero", "アバター詳細の見出し画像", ["ヒーロー", "ヒーロー画像", "見出し", "画像なし", "旧デザイン"]),
@@ -230,6 +244,8 @@ export function filterAppEntries(entries: readonly AppSearchEntry[], query: stri
 export function appEntryNote(entry: AppSearchEntry, context: AppSearchContext): string | null {
   if (entry.requires === "builtinBrowser" && !context.builtinBrowser) return "内蔵ブラウザを有効にすると表示されます";
   if (entry.requires === "extension" && context.extension === false) return "読み込み方で拡張機能を選ぶと表示されます";
+  if (entry.requires === "unityBridge" && context.unityBridge === false) return "「Unity の中から使う」をオンにすると表示されます";
+  if (entry.requires === "mcpEnabled" && context.mcpEnabled === false) return "「AI エージェント連携」をオンにすると表示されます";
   return null;
 }
 

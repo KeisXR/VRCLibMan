@@ -1,4 +1,4 @@
-import type { PackageNeed, UnityInstance, UnityPackageList, UnityStatus } from "./types";
+import type { PackageNeed, UnityInstance, UnityPackageList, UnityProject, UnityStatus } from "./types";
 
 /**
  * 「Unityで開く」の純粋な判断。zip は展開せずに一覧し、選んだものだけを取り出して
@@ -129,4 +129,28 @@ export function needsUnityTarget(instances: readonly unknown[]): boolean {
 /** 渡す先の一覧で、同じプロジェクト名が並ぶときに見分ける補足。 */
 export function unityInstanceDetail(instance: Pick<UnityInstance, "scene" | "version">): string {
   return [instance.scene, instance.version && `Unity ${instance.version}`].filter(Boolean).join(" ・ ");
+}
+
+/**
+ * 複数 Unity 起動時の初期選択候補。商品に対応するプロジェクト（`productUnityProjects`）のうち
+ * いま起動中のものに一致するインスタンスを返す。同名で複数版がある場合は版も一致するものを優先する。
+ */
+export function preferredUnityInstance(
+  instances: readonly Pick<UnityInstance, "window" | "project" | "version">[],
+  projects: readonly Pick<UnityProject, "name" | "version" | "state">[],
+): string | null {
+  const usable = projects.filter((project) => project.state === "ok");
+  if (usable.length === 0 || instances.length === 0) return null;
+  for (const project of usable) {
+    const targetName = project.name.trim().toLowerCase();
+    if (!targetName) continue;
+    const matches = instances.filter((instance) => instance.project.trim().toLowerCase() === targetName);
+    if (matches.length === 0) continue;
+    if (project.version) {
+      const exactVersion = matches.find((instance) => instance.version === project.version);
+      if (exactVersion) return exactVersion.window;
+    }
+    return matches[0]!.window;
+  }
+  return null;
 }

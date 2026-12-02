@@ -86,7 +86,7 @@ test("the import screen keeps product management on its own and shows the pairin
 test("row actions read as buttons on product cards and purchase orders", () => {
   const detail = readFileSync("src/pages/AvatarDetailPage.tsx", "utf8");
   const row = detail.slice(detail.indexOf("function DownloadRow({"), detail.indexOf("\n}\n", detail.indexOf("function DownloadRow({")));
-  assert.equal((row.match(/className="button secondary"/g) ?? []).length, 5, "every file-row action is a secondary button");
+  assert.equal((row.match(/className="button secondary"/g) ?? []).length, 6, "every file-row action is a secondary button");
   const purchases = readFileSync("src/pages/PurchasesPage.tsx", "utf8");
   const menu = purchases.slice(purchases.indexOf('<details className="purchase-order-menu">'), purchases.indexOf("</details>", purchases.indexOf('<details className="purchase-order-menu">')));
   assert.match(menu, /purchase-gift-select/, "the gift choice is folded into the order menu");

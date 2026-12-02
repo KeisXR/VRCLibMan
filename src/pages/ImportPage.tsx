@@ -91,7 +91,7 @@ export function ImportPage({
 
   useEffect(() => {
     if (!focusBoothId) return;
-    setManageFilter("active");
+    setManageFilter("all");
     setManageOpen(true);
     scrollToAnchor("import-exclusions", { smooth: true });
   }, [focusBoothId, focusRequest]);
@@ -227,9 +227,9 @@ export function ImportPage({
     } catch (err) { fail(errorText(err)); } finally { setBusy(false); }
   }
 
-  async function scan() {
+  async function scan(forcePick = false) {
     try {
-      const path = libraryFolder || (await chooseFolder());
+      const path = (!forcePick && libraryFolder) || (await chooseFolder());
       if (!path) return;
       setBusy(true);
       const result = await saveLibraryAndScan(path);
@@ -328,6 +328,7 @@ export function ImportPage({
         </p>
       )}
       <div className="settings-sections">
+        <p className="import-group-head">初回・取り込みの手順</p>
         <section className="settings-section">
           <header>
             <h2 id="import-booth">1. BOOTH から読み込む</h2>
@@ -397,28 +398,6 @@ export function ImportPage({
             </p></details>
           )}
           </>}
-          {report && (
-            <div className="section-body">
-              <strong>直前の JSON インポート結果</strong>
-              <p>{report.inserted} 件追加、{report.updated} 件更新しました。</p>
-              {report.warnings.length > 0 && <p className="warn-text">{report.warnings.slice(0, 3).join(" ")}</p>}
-              <details className="settings-details"><summary>読み込み結果の詳細</summary><p
-                className={
-                  report.variations === 0 && report.downloads === 0
-                    ? "meta warn-text"
-                    : "meta"
-                }
-              >
-                追加 {report.inserted} / 更新 {report.updated} / 変化なし{" "}
-                {report.unchanged} / スキップ {report.skipped}
-                {" / "}バリエーション {report.variations} / ファイル情報{" "}
-                {report.downloads}
-                {report.unnamedDownloads > 0
-                  ? `（名前なし ${report.unnamedDownloads}）`
-                  : ""}
-              </p></details>
-            </div>
-          )}
         </section>
         <section className="settings-section">
           <header>
@@ -501,20 +480,37 @@ export function ImportPage({
               "ファイルを保存しているフォルダを選んでください。"
             }
           >
-            <button
-              className="button secondary"
-              type="button"
-              disabled={busy}
-              onClick={() => void scan()}
-            >
-              フォルダを調べる
-            </button>
+            <div className="row-actions">
+              <button
+                className="button secondary"
+                type="button"
+                disabled={busy}
+                onClick={() => void scan(false)}
+              >
+                フォルダを調べる
+              </button>
+              {libraryFolder && (
+                <button
+                  className="button"
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void scan(true)}
+                >
+                  フォルダを変更
+                </button>
+              )}
+            </div>
           </SettingRow>
           <SettingRow id="import-register-existing" label="ダウンロード済みファイルを登録" help="Downloads や別のフォルダを選び、ZIP・Unitypackage を BOOTH の配布ファイル名と照合します。取り込むときに、元の場所のまま登録するか、ライブラリへコピーするかを選べます。" note="選んだだけではファイルは移動しません。">
             <button className="button secondary" type="button" disabled={busy} onClick={() => void findExisting()}>取り込み元を選ぶ</button>
           </SettingRow>
           {existingPreview && <div className="panel">
-            <h3>照合結果</h3>
+            <div className="import-preview-head">
+              <h3>照合結果</h3>
+              <button className="button" type="button" disabled={busy} onClick={() => setExistingPreview(null)}>
+                閉じる
+              </button>
+            </div>
             <p className="meta">{existingRoot} ・{existingPreview.entries.length} 件 {existingPreview.truncated && "（上限に達したため途中です）"}</p>
             <p>配布ファイル名・サイズで照合しました。要確認のファイルは商品を選択してください。バージョン表記は保持し、ブラウザの連番だけを補助的に除いています。</p>
             {existingPreview.entries.length === 0 && <p>対象ファイルはありません。商品・ファイル情報を先にBOOTHから読み込んでください。</p>}
@@ -538,8 +534,14 @@ export function ImportPage({
             <label className="field"><span>取り込み方法</span><select value={existingCopy ? "copy" : "register"} disabled={busy} onChange={(e) => setExistingCopy(e.target.value === "copy")}>
               <option value="register">元の場所のまま登録</option><option value="copy" disabled={!libraryFolder}>ライブラリへコピー（元のファイルを残す）</option>
             </select></label>
+            {!libraryFolder && (
+              <p className="meta">「ライブラリへコピー」を選ぶには、上の「ライブラリのフォルダ」を設定してください。</p>
+            )}
             {existingCopy && <p className="note-strong">コピー先: {libraryFolder}。同名ファイルは上書きしません。</p>}
-            <button className="button primary" type="button" disabled={busy || Object.keys(selectedExisting).length === 0} onClick={() => void registerExisting()}>{busy ? "取り込み中…" : `選択した ${Object.keys(selectedExisting).length} 件を取り込む`}</button>
+            <div className="row-actions">
+              <button className="button primary" type="button" disabled={busy || Object.keys(selectedExisting).length === 0} onClick={() => void registerExisting()}>{busy ? "取り込み中…" : `選択した ${Object.keys(selectedExisting).length} 件を取り込む`}</button>
+              <button className="button" type="button" disabled={busy} onClick={() => setExistingPreview(null)}>閉じる</button>
+            </div>
           </div>}
           {staged.length > 0 && (
             <div className="panel">
@@ -568,6 +570,7 @@ export function ImportPage({
           )}
           <UnlinkedFiles />
         </section>
+        <p className="import-group-head">日常の管理・メンテナンス</p>
         <section className="settings-section">
           <header>
             <h2 id="import-manage">商品の管理</h2>
@@ -625,6 +628,28 @@ export function ImportPage({
                 読み込み後に未分類の商品を分類する
               </span>
             </label>
+            {report && (
+              <div className="section-body">
+                <strong>直前の JSON インポート結果</strong>
+                <p>{report.inserted} 件追加、{report.updated} 件更新しました。</p>
+                {report.warnings.length > 0 && <p className="warn-text">{report.warnings.slice(0, 3).join(" ")}</p>}
+                <details className="settings-details"><summary>読み込み結果の詳細</summary><p
+                  className={
+                    report.variations === 0 && report.downloads === 0
+                      ? "meta warn-text"
+                      : "meta"
+                  }
+                >
+                  追加 {report.inserted} / 更新 {report.updated} / 変化なし{" "}
+                  {report.unchanged} / スキップ {report.skipped}
+                  {" / "}バリエーション {report.variations} / ファイル情報{" "}
+                  {report.downloads}
+                  {report.unnamedDownloads > 0
+                    ? `（名前なし ${report.unnamedDownloads}）`
+                    : ""}
+                </p></details>
+              </div>
+            )}
           </details>
           <details className="settings-details" id="import-free-product">
             <summary>ライブラリにない無料商品を追加</summary>{" "}
@@ -672,6 +697,7 @@ export function ImportPage({
             </form>
           </details>
           <SettingRow
+            id="import-thumbnails"
             label="サムネイル"
             help="登録済み商品のサムネイルを手元に保存します。"
           >

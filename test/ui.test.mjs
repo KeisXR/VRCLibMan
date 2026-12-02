@@ -154,7 +154,8 @@ test("setup, import and version flows with synthetic local data", async (t) => {
         await wait(() => !setup().textContent.includes("ペアリングコード"));
         assert.equal((await api.integrationStatus()).mode, "browser");
         assert.ok((await api.settings()).builtinBrowser);
-        assert.ok(document.querySelector('.setup-screen a[href="#/import"]'));
+        assert.equal(document.querySelector('.setup-screen a[href="#/import"]'), null, "no duplicate import link next to 次へ in setup");
+        assert.match(setup().textContent, /「次へ」を押すとインポート画面が開きます/);
         assert.equal(setup().querySelector(".import-current strong").textContent, "内蔵ブラウザ");
         // 今の読み込み方は選び直しても次へ進めない。内蔵ブラウザが有効なら、両方へは確認なしで拡張の手順だけを出す。
         await click(button("変更", setup()));
@@ -198,25 +199,27 @@ test("setup, import and version flows with synthetic local data", async (t) => {
         await click(primary());
         assert.equal(document.querySelector(".setup-guide .state-chip"), null, "the optional manual step has no status");
         await click(primary());
-        assert.equal(button("スキップ", document.querySelector(".setup-guide")), undefined);
-        await wait(() => document.querySelector(".setup-guide .state-chip"));
-        checkPrimary();
-        await click(primary());
-        // ダウンロードしたファイルの置き場所。自動整理を選ぶまで「次へ」は押せず、「あとで設定する」は何も変えずに進む。
+        // 5 / 7: ダウンロードしたファイルの置き場所（ファイル登録より先）。自動整理を選ぶまで「次へ」は押せず、「あとで設定する」は何も変えずに進む。
         const screen = () => document.querySelector(".setup-screen");
         await wait(() => screen()?.textContent.includes("ダウンロードしたファイルの置き場所"));
         assert.ok(button("次へ", screen()).disabled, "next waits for an organizing choice");
         const routedBefore = (await api.settings()).routeDownloads;
         await click(button("あとで設定する", screen()));
         assert.equal((await api.settings()).routeDownloads, routedBefore, "skipping changes nothing");
-        await wait(() => screen()?.textContent.includes("終了と起動の設定"));
-        await click(button("戻る", screen()));
+        // 6 / 7: ダウンロード済みファイルを登録する
+        await wait(() => document.querySelector(".setup-guide"));
+        assert.equal(button("スキップ", document.querySelector(".setup-guide")), undefined);
+        await wait(() => document.querySelector(".setup-guide .state-chip"));
+        checkPrimary();
+        await click(button("戻る", document.querySelector(".setup-guide")));
         await wait(() => screen()?.textContent.includes("ダウンロードしたファイルの置き場所"));
         await wait(() => screen().querySelector('input[aria-label="ライブラリのフォルダ"]').value !== "");
         await click(button("ライブラリへ自動整理する", screen()));
         await click(button("次へ", screen()));
-        await wait(() => screen()?.textContent.includes("終了と起動の設定"));
+        await wait(() => document.querySelector(".setup-guide"));
         assert.equal((await api.settings()).routeDownloads, true, "the chosen organizing is saved");
+        await click(primary());
+        await wait(() => screen()?.textContent.includes("終了と起動の設定"));
         await click(button("あとで設定する", screen()));
         await wait(() => !document.querySelector(".setup-screen"));
         // 終えたら、未分類が残っているので分類の節へ移り、その旨を伝える。

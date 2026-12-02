@@ -299,7 +299,7 @@ export function BoothImportSettings({
       {state && chosen && state.mode !== "browser" && (
         <div className="import-guidance" id={pairingId}>
           <h3>拡張機能をつなぐ</h3>
-          <ExtensionInstructions collapsible={requireChoice} />
+          <ExtensionInstructions collapsible={false} />
           {link && (
             <>
               <label className="field">
@@ -353,15 +353,19 @@ export function BoothImportSettings({
         <div className="import-guidance">
           <h3>内蔵ブラウザで読み込む</h3>
           <p>
-            インポート画面の「1. BOOTH から読み込む」で BOOTH を開き、ログインして商品情報を取得します。
+            {requireChoice
+              ? "「次へ」を押すとインポート画面が開きます。「1. BOOTH から読み込む」で BOOTH にログインして商品情報を取得できます。"
+              : "インポート画面の「1. BOOTH から読み込む」で BOOTH を開き、ログインして商品情報を取得します。"}
           </p>
-          <a
-            className="button secondary"
-            href="#/import"
-            onClick={() => navigateBrowser?.()}
-          >
-            インポート画面へ
-          </a>
+          {!requireChoice && (
+            <a
+              className="button secondary"
+              href="#/import"
+              onClick={() => navigateBrowser?.()}
+            >
+              インポート画面へ
+            </a>
+          )}
         </div>
       )}
     </div>

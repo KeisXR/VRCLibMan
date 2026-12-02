@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { api } from "../api";
+import { KNOWLEDGE_JUMP_EVENT, consumePendingKnowledgeJump, type KnowledgeJumpRequest } from "../knowledgeJump";
+import { matchesSearch } from "../searchUtils";
 import type { AvatarRecord, BaseBody, Knowledge } from "../types";
 import { errorText } from "../ui";
 import { confirmAction } from "../confirm";
@@ -60,8 +62,7 @@ function splitAliases(text: string) {
 }
 
 function matches(needle: string, ...values: (string | null | undefined)[]) {
-  if (!needle) return true;
-  return values.join(" ").toLowerCase().includes(needle);
+  return matchesSearch(values.join(" "), needle);
 }
 
 interface Props {
@@ -117,6 +118,40 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [knowledge]);
+
+  const applyJump = useCallback(
+    (jump: KnowledgeJumpRequest) => {
+      setMode("avatars");
+      setAvatarFilter("all");
+      if (jump.avatarId) {
+        const record = knowledge.avatars.find((item) => item.id === jump.avatarId);
+        if (record) {
+          const next = avatarDraft(record);
+          setAvatar(next);
+          setAvatarBase(next);
+          setAliasInput("");
+          setFilter("");
+          return;
+        }
+      }
+      if (jump.query !== undefined) {
+        setFilter(jump.query);
+      }
+    },
+    [knowledge.avatars],
+  );
+
+  useEffect(() => {
+    const pending = consumePendingKnowledgeJump();
+    if (pending) applyJump(pending);
+    const onJump = (event: Event) => {
+      consumePendingKnowledgeJump();
+      const detail = (event as CustomEvent<KnowledgeJumpRequest>).detail;
+      if (detail) applyJump(detail);
+    };
+    window.addEventListener(KNOWLEDGE_JUMP_EVENT, onJump);
+    return () => window.removeEventListener(KNOWLEDGE_JUMP_EVENT, onJump);
+  }, [applyJump]);
 
   async function leaveAllowed() {
     return !dirty || await confirmAction("保存していない変更があります。破棄して移動しますか？");
@@ -247,7 +282,7 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
     });
   }
 
-  const needle = filter.trim().toLowerCase();
+  const needle = filter.trim();
   const matchedAvatars = knowledge.avatars
     .filter((record) => {
       if (avatarFilter === "owned" && !record.owned) return false;
@@ -264,7 +299,7 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
 
   const siblings = avatar.baseBody ? (membersOf.get(avatar.baseBody) ?? []).filter((item) => item.id !== avatar.id) : [];
   const members = body.id ? (membersOf.get(body.id) ?? []) : [];
-  const memberNeedle = memberQuery.trim().toLowerCase();
+  const memberNeedle = memberQuery.trim();
   const candidates = memberNeedle
     ? knowledge.avatars
       .filter((record) => record.baseBody !== body.id && matches(memberNeedle, record.displayName, ...record.aliases))

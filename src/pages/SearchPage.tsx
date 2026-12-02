@@ -1,8 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { useShell } from "../App";
 import { readWithTimeout } from "../ipcRecovery";
-import type { AvatarCard, GenreProducts } from "../types";
+import { RIGHT_PANEL_OPEN_EVENT, useRightPanelPreviewOptional } from "../components/RightPanel";
+import { useRemoteProductProbe } from "../remoteProductProbe";
+import { PROJECT_KIND_LABEL, filterProjects, projectDetailHref } from "../unityProjects";
+import type { AvatarCard, GenreProducts, UnityProjectList } from "../types";
 import { errorText } from "../ui";
 import { ItemCard } from "./AvatarDetailPage";
 import { AvatarCardLink } from "./AvatarsPage";
@@ -30,15 +33,22 @@ export const APP_RESULTS_SHOWN = 8;
  * (cards carry only its first 500 characters).
  */
 export function SearchPage() {
-  const { revision, searchQuery, setSearchQuery, builtinBrowser } = useShell();
-  // 拡張機能の欄（ペアリングコードなど）が今の読み込み方で出るか。分からなければ注記を出さない。
+  const { revision, searchQuery, setSearchQuery, builtinBrowser, sidebarSearchVisible } = useShell();
+  // 拡張機能や Unity / MCP 連携の欄が出るか。分からなければ注記を出さない。
   const [extension, setExtension] = useState<boolean | null>(null);
+  const [unityBridge, setUnityBridge] = useState<boolean | null>(null);
+  const [mcpEnabled, setMcpEnabled] = useState<boolean | null>(null);
   const [expandedQuery, setExpandedQuery] = useState<string | null>(null);
   const [avatars, setAvatars] = useState<Load<AvatarCard[]>>(LOADING);
   const [assets, setAssets] = useState<Load<GenreProducts>>(LOADING);
   const [worlds, setWorlds] = useState<Load<GenreProducts>>(LOADING);
+  const [projects, setProjects] = useState<UnityProjectList | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [fullText, setFullText] = useState<FullText | null>(null);
+  const rightPanel = useRightPanelPreviewOptional();
+  const previewOpen = rightPanel?.previewActive ?? false;
+  const publishPreview = rightPanel?.publishPreview;
 
   useEffect(() => {
     let cancelled = false;
@@ -53,6 +63,10 @@ export function SearchPage() {
     load("アバター", api.avatars, setAvatars, avatars.status === "error");
     load("アセット", () => api.productsByGenre("asset", null), setAssets, assets.status === "error");
     load("ワールド", () => api.productsByGenre("world", null), setWorlds, worlds.status === "error");
+    void api.unityProjects().then(
+      (value) => { if (!cancelled) setProjects(value); },
+      () => { if (!cancelled) setProjects(null); },
+    );
     return () => {
       cancelled = true;
     };
@@ -65,6 +79,14 @@ export function SearchPage() {
       (status) => { if (!cancelled) setExtension(status.mode !== "browser"); },
       () => { if (!cancelled) setExtension(null); },
     );
+    api.unityBridgeStatus().then(
+      (status) => { if (!cancelled) setUnityBridge(status.enabled); },
+      () => { if (!cancelled) setUnityBridge(null); },
+    );
+    api.mcpStatus().then(
+      (status) => { if (!cancelled) setMcpEnabled(status.enabled); },
+      () => { if (!cancelled) setMcpEnabled(null); },
+    );
     return () => {
       cancelled = true;
     };
@@ -73,7 +95,7 @@ export function SearchPage() {
   const query = searchQuery ?? "";
   const tokens = searchTokens(query);
   const hasQuery = tokens.length > 0;
-  const appContext: AppSearchContext = { builtinBrowser, extension };
+  const appContext: AppSearchContext = { builtinBrowser, extension, unityBridge, mcpEnabled };
 
   useEffect(() => {
     if (!hasQuery) {
@@ -108,10 +130,33 @@ export function SearchPage() {
     () => (worlds.status === "ok" && hasQuery ? filterProductsByQuery(worlds.value.items, query, fullIds) : []),
     [worlds, hasQuery, query, fullIds],
   );
+  const foundProjects = useMemo(
+    () => (projects && hasQuery ? filterProjects(projects.projects, query, false, "all") : []),
+    [projects, hasQuery, query],
+  );
+  const combinedProducts = useMemo(() => [...foundAssets, ...foundWorlds], [foundAssets, foundWorlds]);
+  const { items: probedProducts, statusFor, retryProbe } = useRemoteProductProbe(combinedProducts);
+  const probedMap = useMemo(
+    () => new Map(probedProducts.map((item) => [item.boothId, item])),
+    [probedProducts],
+  );
+  const selectedProduct = useMemo(
+    () => (selectedId ? probedMap.get(selectedId) ?? combinedProducts.find((item) => item.boothId === selectedId) ?? null : null),
+    [selectedId, probedMap, combinedProducts],
+  );
+  const clearSelection = useCallback(() => setSelectedId(null), []);
+  const publishedItem = previewOpen ? selectedProduct : null;
+
+  useEffect(() => {
+    publishPreview?.({ item: publishedItem, clear: clearSelection });
+  }, [publishPreview, publishedItem, clearSelection]);
+
+  useEffect(() => () => publishPreview?.(null), [publishPreview]);
+
   const foundApp = useMemo(() => (hasQuery ? filterAppEntries(APP_SEARCH_ENTRIES, query) : []), [hasQuery, query]);
   const appExpanded = expandedQuery === query;
   const shownApp = appExpanded ? foundApp : foundApp.slice(0, APP_RESULTS_SHOWN);
-  const total = foundApp.length + foundAvatars.length + foundAssets.length + foundWorlds.length;
+  const total = foundApp.length + foundAvatars.length + foundProjects.length + foundAssets.length + foundWorlds.length;
 
   const kinds = [
     { label: "アバター", load: avatars, count: avatars.status === "ok" ? avatars.value.length : 0 },
@@ -129,15 +174,17 @@ export function SearchPage() {
           <h1>検索</h1>
         </div>
       </div>
-      <input
-        className="search search-page-input"
-        type="search"
-        aria-label="ライブラリ・設定を検索"
-        placeholder="名前・ショップ名・説明・設定項目で検索"
-        value={query}
-        autoFocus
-        onChange={(event) => setSearchQuery(event.target.value)}
-      />
+      {!sidebarSearchVisible && (
+        <input
+          className="search search-page-input"
+          type="search"
+          aria-label="ライブラリ・設定を検索"
+          placeholder="名前・ショップ名・説明・設定項目で検索"
+          value={query}
+          autoFocus
+          onChange={(event) => setSearchQuery(event.target.value)}
+        />
+      )}
       {failed.length > 0 && (
         <div className="panel search-load-error" role="alert">
           <p className="note-strong">
@@ -160,7 +207,9 @@ export function SearchPage() {
           <p className="meta">
             {ready.map((kind) => `${kind.label} ${kind.count} 件`).join("、")}から探せます。
             {loading.length > 0 && `${loading.map((kind) => kind.label).join("・")}は読み込み中です。`}
-            画面や設定の項目も探せます。
+            {projects && projects.projects.length > 0
+              ? `Unity プロジェクト ${projects.projects.length} 件や画面・設定の項目も探せます。`
+              : "画面や設定の項目も探せます。"}
           </p>
         )
       ) : total === 0 ? (
@@ -203,13 +252,52 @@ export function SearchPage() {
               </div>
             </div>
           )}
+          {foundProjects.length > 0 && (
+            <div className="search-group">
+              <h2>プロジェクト（{foundProjects.length}）</h2>
+              <ul className="search-project-list">
+                {foundProjects.map((project) => (
+                  <li key={project.id}>
+                    <a
+                      className="search-project-link"
+                      href={projectDetailHref(project.id)}
+                    >
+                      <span className="search-project-head">
+                        <strong>{project.name}</strong>
+                        <span className="badge">{PROJECT_KIND_LABEL[project.kind]}</span>
+                        {project.running === "open" && <span className="badge recommend">起動中</span>}
+                      </span>
+                      <span className="meta">
+                        {project.avatars.length > 0
+                          ? `${project.avatars.map((avatar) => avatar.name).join("・")} ・ `
+                          : ""}
+                        {project.path}
+                      </span>
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           {foundAssets.length > 0 && (
             <div className="search-group">
               <h2>アセット（{foundAssets.length}）</h2>
               <div className="stack">
-                {foundAssets.map((item) => (
-                  <ItemCard key={item.boothId} item={item} />
-                ))}
+                {foundAssets.map((item) => {
+                  const view = probedMap.get(item.boothId) ?? item;
+                  return (
+                    <ItemCard
+                      key={item.boothId}
+                      item={view}
+                      showAvatars
+                      selectable={previewOpen}
+                      selected={previewOpen && selectedId === item.boothId}
+                      onSelect={previewOpen ? () => setSelectedId(item.boothId) : undefined}
+                      remoteProbeStatus={statusFor(item.boothId)}
+                      onRetryRemoteProbe={() => retryProbe([item.boothId])}
+                    />
+                  );
+                })}
               </div>
             </div>
           )}
@@ -217,9 +305,21 @@ export function SearchPage() {
             <div className="search-group">
               <h2>ワールド（{foundWorlds.length}）</h2>
               <div className="stack">
-                {foundWorlds.map((item) => (
-                  <ItemCard key={item.boothId} item={item} />
-                ))}
+                {foundWorlds.map((item) => {
+                  const view = probedMap.get(item.boothId) ?? item;
+                  return (
+                    <ItemCard
+                      key={item.boothId}
+                      item={view}
+                      showAvatars
+                      selectable={previewOpen}
+                      selected={previewOpen && selectedId === item.boothId}
+                      onSelect={previewOpen ? () => setSelectedId(item.boothId) : undefined}
+                      remoteProbeStatus={statusFor(item.boothId)}
+                      onRetryRemoteProbe={() => retryProbe([item.boothId])}
+                    />
+                  );
+                })}
               </div>
             </div>
           )}
@@ -241,6 +341,10 @@ function AppEntryLink({ entry, context }: { entry: AppSearchEntry; context: AppS
       href={entry.href}
       onClick={(event) => {
         event.preventDefault();
+        if (entry.panelTab) {
+          window.dispatchEvent(new CustomEvent(RIGHT_PANEL_OPEN_EVENT, { detail: { tab: entry.panelTab } }));
+          return;
+        }
         jumpToAppLocation(entry.href, target, fallback);
       }}
     >

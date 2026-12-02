@@ -28,6 +28,7 @@ import type {
 } from "../types";
 import { Pager, Thumb, errorText } from "../ui";
 import { confirmAction } from "../confirm";
+import { readViewState, writeViewState } from "../viewState";
 
 const JOB = "browser-purchases";
 const GIFT_PRICE_JOB = "gift-prices";
@@ -228,6 +229,8 @@ function PurchaseItemRow({
         <div className="meta">
           {item.shop}
           {!item.inLibrary && <span>・ライブラリに無い商品</span>}
+          {item.inLibrary && item.excluded && <span className="badge">除外中</span>}
+          {item.inLibrary && !item.excluded && item.uncategorized && <span className="badge">未分類</span>}
         </div>
         <div className="pills">
           {editionLabel && (
@@ -256,6 +259,15 @@ function PurchaseItemRow({
           {libraryTarget && item.libraryLink && (
             <a className="purchase-open" href={libraryTarget} title="ライブラリの商品を開く">
               {libraryLinkLabel(item.libraryLink)}
+            </a>
+          )}
+          {!libraryTarget && item.inLibrary && (item.excluded || item.uncategorized) && (
+            <a
+              className="purchase-open"
+              href={`#/import/item/${encodeURIComponent(item.boothId)}`}
+              title="インポートの商品管理で開く"
+            >
+              商品管理
             </a>
           )}
           <LabelPicker item={item} labels={labels} onChanged={onChanged} />
@@ -416,33 +428,66 @@ function LabelManager({ labels, onChanged }: { labels: PurchaseLabel[]; onChange
 
 function PurchaseHistoryView({
   initialGroup,
+  initialYear,
   changes,
   onChanged,
 }: {
   initialGroup?: string;
+  initialYear?: number | null;
   changes: number;
   onChanged: () => void;
 }) {
   const { fail } = useShell();
-  const [text, setText] = useState("");
+  const saved = useRef(
+    readViewState("purchases.history", {
+      text: "",
+      labelFilter: "",
+      group: "",
+      year: "",
+      offset: 0,
+      filtersOpen: false,
+    }),
+  ).current;
+  const hasExplicitRouteFilter = initialGroup !== undefined || initialYear !== undefined;
+  const [text, setText] = useState(hasExplicitRouteFilter ? "" : saved.text);
   const query = useDeferredValue(text.trim());
-  const [labelFilter, setLabelFilter] = useState("");
-  const [group, setGroup] = useState(initialGroup ?? "");
-  const [year, setYear] = useState("");
-  const [offset, setOffset] = useState(0);
+  const [labelFilter, setLabelFilter] = useState(hasExplicitRouteFilter ? "" : saved.labelFilter);
+  const [group, setGroup] = useState(initialGroup ?? (hasExplicitRouteFilter ? "" : saved.group));
+  const [year, setYear] = useState(
+    initialYear != null ? String(initialYear) : hasExplicitRouteFilter ? "" : saved.year,
+  );
+  const [offset, setOffset] = useState(hasExplicitRouteFilter ? 0 : saved.offset);
   const [page, setPage] = useState<PurchasePage | null>(null);
   // 検索だけを常に出し、ラベル・アバター・年は開いたときだけ出す。アバター別から来たときは開いておく。
-  const [filtersOpen, setFiltersOpen] = useState(Boolean(initialGroup));
+  const [filtersOpen, setFiltersOpen] = useState(
+    Boolean(initialGroup || initialYear != null) || (!hasExplicitRouteFilter && saved.filtersOpen),
+  );
   const top = useRef<HTMLDivElement>(null);
+  const prevQuery = useRef(query);
+  const mountedRoute = useRef(true);
 
   useEffect(() => {
+    if (mountedRoute.current) {
+      mountedRoute.current = false;
+      return;
+    }
     setGroup(initialGroup ?? "");
+    if (initialYear !== undefined) {
+      setYear(initialYear != null ? String(initialYear) : "");
+    }
+    if (initialGroup || initialYear != null) setFiltersOpen(true);
     setOffset(0);
-  }, [initialGroup]);
+  }, [initialGroup, initialYear]);
 
   useEffect(() => {
+    if (prevQuery.current === query) return;
+    prevQuery.current = query;
     setOffset(0);
   }, [query]);
+
+  useEffect(() => {
+    writeViewState("purchases.history", { text, labelFilter, group, year, offset, filtersOpen });
+  }, [text, labelFilter, group, year, offset, filtersOpen]);
 
   useEffect(() => {
     let alive = true;
@@ -474,9 +519,10 @@ function PurchaseHistoryView({
   }
 
   // アバター別から開いた絞り込みはアドレスに入っている。変えるときはアドレスも合わせ、戻る操作と食い違わないようにする。
-  function chooseGroup(next: string) {
-    if (initialGroup !== undefined) {
-      window.location.hash = purchasesHref("history", next || undefined);
+  function chooseGroup(next: string, nextYear: string = year) {
+    if (initialGroup !== undefined || initialYear != null) {
+      const parsedYear = nextYear ? Number(nextYear) : null;
+      window.location.hash = purchasesHref("history", next || undefined, Number.isFinite(parsedYear) ? parsedYear : null);
       return;
     }
     setGroup(next);
@@ -554,7 +600,7 @@ function PurchaseHistoryView({
               setText("");
               setLabelFilter("");
               setYear("");
-              chooseGroup("");
+              chooseGroup("", "");
             }}
           >
             条件を外す
@@ -578,9 +624,14 @@ function PurchaseHistoryView({
 
 function PurchaseSummaryView({ changes }: { changes: number }) {
   const { fail, notify } = useShell();
-  const [year, setYear] = useState<number | null>(null);
+  const saved = useRef(readViewState("purchases.summary", { year: null as number | null, includeUnowned: false })).current;
+  const [year, setYear] = useState<number | null>(saved.year);
   const [summary, setSummary] = useState<PurchaseSummary | null>(null);
-  const [includeUnowned, setIncludeUnowned] = useState(false);
+  const [includeUnowned, setIncludeUnowned] = useState(saved.includeUnowned);
+
+  useEffect(() => {
+    writeViewState("purchases.summary", { year, includeUnowned });
+  }, [year, includeUnowned]);
   const [reload, setReload] = useState(0);
   const [fetching, setFetching] = useState(false);
   const [fetchMessage, setFetchMessage] = useState("");
@@ -728,11 +779,20 @@ function PurchaseSummaryView({ changes }: { changes: number }) {
                 <tr key={group.key}>
                   <th scope="row">
                     {group.items > 0 ? (
-                      <a href={purchasesHref("history", group.key)} title="この枠の購入を履歴で見る">
+                      <a href={purchasesHref("history", group.key, year)} title="この枠の購入を履歴で見る">
                         {group.label}
                       </a>
                     ) : (
                       group.label
+                    )}
+                    {group.kind === "avatar" && group.avatarId && (
+                      <a
+                        className="purchase-avatar-detail-link"
+                        href={`#/avatar/${encodeURIComponent(group.avatarId)}`}
+                        title={`${group.label} のアバター詳細を開く`}
+                      >
+                        詳細
+                      </a>
                     )}
                     {group.kind === "avatar" && !group.owned && <span className="meta">（未所持）</span>}
                     {group.bodyItems > 0 && <span className="meta">（本体を含む）</span>}
@@ -770,7 +830,7 @@ function PurchaseSummaryView({ changes }: { changes: number }) {
   );
 }
 
-export function PurchasesPage({ view, group }: { view: PurchaseView; group?: string }) {
+export function PurchasesPage({ view, group, year }: { view: PurchaseView; group?: string; year?: number | null }) {
   const { notify, fail, builtinBrowser, refresh } = useShell();
   const [changes, bump] = useChanges();
   const [status, setStatus] = useState<PurchaseStatus | null>(null);
@@ -893,7 +953,7 @@ export function PurchasesPage({ view, group }: { view: PurchaseView; group?: str
           {view === "summary" ? (
             <PurchaseSummaryView changes={changes} />
           ) : (
-            <PurchaseHistoryView initialGroup={group} changes={changes} onChanged={bump} />
+            <PurchaseHistoryView initialGroup={group} initialYear={year} changes={changes} onChanged={bump} />
           )}
         </>
       )}

@@ -26,8 +26,8 @@ const FOLDERS: Record<string, FileEntry[]> = {
 
 /** Dummy titles for the sample product folders. 1000003 has none, to show the plain name. */
 const LABELS: Record<string, FileLabel> = {
-  "1000001": { title: "サンプル衣装（架空）", adult: false },
-  "1000002": { title: "サンプルヘア（架空）", adult: true },
+  "1000001": { title: "サンプル衣装（架空）", adult: false, boothId: "8800101" },
+  "1000002": { title: "サンプルヘア（架空）", adult: true, boothId: "8800102" },
 };
 
 /** Dummy titles used only for where a wrapped file lands in Unity. */

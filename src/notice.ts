@@ -14,6 +14,8 @@ export interface NoticeEntry {
   id: number;
   message: string;
   action?: NoticeAction;
+  /** 2 つ目以降の操作（例: ダウンロード完了通知の「保存先を開く」）。 */
+  extraActions?: NoticeAction[];
   /** 失敗や注意を含む通知。時間では消さず、×で閉じるまで残す。 */
   persist?: boolean;
   /** 閉じる動きの途中。動きが終わったら取り除く。 */
@@ -31,6 +33,8 @@ export interface ErrorEntry {
 export interface NotifyOptions {
   /** true のときは時間で消さない（失敗件数や途中打ち切りを含む結果など）。 */
   persist?: boolean;
+  /** 主操作の横に並べる補助操作。 */
+  extraActions?: NoticeAction[];
 }
 
 /** 通知を出しておく時間（ミリ秒）。文字数や操作ボタンの有無によらず同じ。 */

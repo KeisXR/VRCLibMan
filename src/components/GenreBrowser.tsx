@@ -50,6 +50,7 @@ const CardGroup = memo(function CardGroup({ items, context }: { items: ItemView[
           focused={item.boothId === focusId}
           tabStop={previewOpen && item.boothId === tabStopId}
           onSelect={previewOpen ? () => select(item.boothId) : undefined}
+          showAvatars
         />
       ))}
     </>
@@ -71,6 +72,14 @@ export function GenreBrowser({ title, lede }: { title: string; lede?: string }) 
     setDraggingId,
   } = useGenreBrowse();
   const [filter, setFilter] = useState("");
+  const lastRouteKey = useRef(`${kind}\u0000${routeGenre ?? ""}`);
+  useEffect(() => {
+    const nextKey = `${kind}\u0000${routeGenre ?? ""}`;
+    if (lastRouteKey.current !== nextKey) {
+      lastRouteKey.current = nextKey;
+      setFilter("");
+    }
+  }, [kind, routeGenre]);
   // Only the preview part of the panel: selecting a row or changing tabs does not draw the list again.
   const panel = useRightPanelPreview();
   const { publishPreview } = panel;
