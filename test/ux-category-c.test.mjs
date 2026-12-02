@@ -58,7 +58,7 @@ test("C1 & C3-2: controls, switches, segment controls, and status classes are un
   assert.match(styles, /\.error-text[^{]*\{[^}]*color:\s*var\(--danger\)/, "error-text uses danger color");
 
   const importPage = readFileSync("src/pages/ImportPage.tsx", "utf8");
-  assert.match(importPage, /className="button secondary"[\s\S]{0,240}さらに50件表示/, "load-more button uses button secondary");
+  assert.match(importPage, /className="button secondary"[\s\S]{0,240}さらに表示（残り/, "load-more button uses button secondary");
   assert.match(importPage, /className="button secondary"[\s\S]{0,240}このファイルを移す/, "move-file button uses button secondary");
   assert.match(importPage, /<select className="select-control"/, "existing-file select has bordered class");
 

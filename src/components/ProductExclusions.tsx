@@ -332,21 +332,27 @@ export function ExcludeProductButton({
 
 export type ManagedProductFilter = "all" | "active" | "uncategorized" | "excluded";
 
+const EXCLUSION_PAGE_SIZE = 100;
+
 /**
  * 商品の管理（除外と、カードの無い未分類の商品の編集）。`filter` を渡すと表示する商品を外から決められる
  * （インポート画面の「未分類の商品を見る」）。渡さなければ自分で持つ。
+ * `active` が false の間（閉じた `<details>` の中）は全商品の取得を遅らせる。
  */
 export function ProductExclusions({
   filter: controlledFilter,
   onFilterChange,
   focusBoothId,
   focusRequest = 0,
+  active = true,
 }: {
   filter?: ManagedProductFilter;
   onFilterChange?: (filter: ManagedProductFilter) => void;
   focusBoothId?: string;
   /** 同じ商品をもう一度開くよう頼まれるたびに変わる値。閉じた分類編集を開き直す。 */
   focusRequest?: number;
+  /** 表示中または対象商品指定ありのときだけ全商品を取得する。 */
+  active?: boolean;
 } = {}) {
   const { revision, refresh, notify, fail } = useShell();
   const [products, setProducts] = useState<ManagedProduct[] | null>(null);
@@ -359,10 +365,15 @@ export function ProductExclusions({
     setOwnFilter(next);
     onFilterChange?.(next);
   };
+  const [limit, setLimit] = useState(EXCLUSION_PAGE_SIZE);
   const [pending, setPending] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<string | null>(null);
   const closeEditor = useCallback(() => setEditing(null), []);
   const needle = useDeferredValue(query.trim().toLocaleLowerCase("ja"));
+
+  useEffect(() => {
+    setLimit(EXCLUSION_PAGE_SIZE);
+  }, [filter, needle]);
 
   useEffect(() => {
     if (!focusBoothId) return;
@@ -371,6 +382,7 @@ export function ProductExclusions({
   }, [focusBoothId, focusRequest]);
 
   useEffect(() => {
+    if (!active && !focusBoothId) return;
     let alive = true;
     setLoadError(null);
     void api.managedProducts().then(
@@ -391,7 +403,7 @@ export function ProductExclusions({
     return () => {
       alive = false;
     };
-  }, [revision, reloadCount, fail]);
+  }, [active, focusBoothId, revision, reloadCount, fail]);
 
   const matches = useMemo(
     () =>
@@ -405,6 +417,12 @@ export function ProductExclusions({
       }),
     [products, filter, needle],
   );
+  const excludedCount = useMemo(
+    () => (products ?? []).filter((product) => product.excluded).length,
+    [products],
+  );
+  const shown = matches.slice(0, limit);
+  const remaining = matches.length - shown.length;
 
   async function toggle(product: ManagedProduct) {
     setPending((current) => new Set(current).add(product.boothId));
@@ -468,17 +486,17 @@ export function ProductExclusions({
       ) : (
         <>
           <p className="meta">
-            合計 {products.length} 件・除外中{" "}
-            {products.filter((product) => product.excluded).length} 件
-            {matches.length > 100
-              ? `・検索結果 ${matches.length} 件のうち先頭 100 件を表示`
-              : ""}
+            {/* 描画を区切った分は「さらに表示（残り N 件）」が示すので、ここは絞り込みの結果だけを言う。 */}
+            {matches.length < products.length
+              ? `${products.length} 件中 ${matches.length} 件を表示`
+              : `合計 ${products.length} 件`}
+            ・除外中 {excludedCount} 件
           </p>
           {matches.length === 0 && (
             <p className="meta">該当する商品はありません</p>
           )}
           <ul className="exclusion-list">
-            {matches.slice(0, 100).map((product) => (
+            {shown.map((product) => (
               <li key={product.boothId}>
                 <div>
                   <strong>{product.title}</strong>
@@ -489,28 +507,41 @@ export function ProductExclusions({
                       : CATEGORY_LABEL[product.category ?? "uncategorized"]}
                   </span>
                 </div>
-                {!product.excluded && (
+                <div className="exclusion-actions">
+                  {!product.excluded && (
+                    <button
+                      className="button secondary"
+                      type="button"
+                      aria-label={`${product.title}の分類を編集`}
+                      onClick={() => setEditing(product.boothId)}
+                    >
+                      編集
+                    </button>
+                  )}
                   <button
                     className="button secondary"
                     type="button"
-                    aria-label={`${product.title}の分類を編集`}
-                    onClick={() => setEditing(product.boothId)}
+                    disabled={pending.has(product.boothId)}
+                    onClick={() => void toggle(product)}
+                    aria-label={`${product.title}を${product.excluded ? "元に戻す" : "除外"}`}
                   >
-                    編集
+                    {product.excluded ? "元に戻す" : "除外"}
                   </button>
-                )}
-                <button
-                  className="button secondary"
-                  type="button"
-                  disabled={pending.has(product.boothId)}
-                  onClick={() => void toggle(product)}
-                  aria-label={`${product.title}を${product.excluded ? "元に戻す" : "除外"}`}
-                >
-                  {product.excluded ? "元に戻す" : "除外"}
-                </button>
+                </div>
               </li>
             ))}
           </ul>
+          {remaining > 0 && (
+            <div className="exclusion-more">
+              <button
+                className="button secondary"
+                type="button"
+                onClick={() => setLimit((value) => value + EXCLUSION_PAGE_SIZE)}
+              >
+                さらに表示（残り {remaining} 件）
+              </button>
+            </div>
+          )}
           {editing && <ProductEditDialog boothId={editing} onClose={closeEditor} />}
         </>
       )}

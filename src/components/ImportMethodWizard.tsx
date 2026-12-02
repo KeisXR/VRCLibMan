@@ -7,6 +7,7 @@ import {
   switchNotes,
 } from "../importMethods";
 import { useModalFocus } from "../keyboard";
+import { overflowEdges } from "../scrollEdges";
 import { CheckGlyph, CrossGlyph } from "./glyphs";
 import type { BoothImportMode } from "../types";
 import { errorText } from "../ui";
@@ -28,11 +29,35 @@ export function ImportMethodWizard({
   const name = useId();
   const titleId = useId();
   const box = useRef<HTMLElement>(null);
+  const compareScrollRef = useRef<HTMLDivElement>(null);
   const [picked, setPicked] = useState<BoothImportMode | null>(current);
   const [step, setStep] = useState<1 | 2>(1);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [compareEdges, setCompareEdges] = useState({ start: false, end: false });
   useModalFocus(box);
+
+  useEffect(() => {
+    if (step !== 1) return;
+    const node = compareScrollRef.current;
+    if (!node) return;
+    const measure = () => {
+      const next = overflowEdges(true, node);
+      setCompareEdges((current) =>
+        current.start === next.start && current.end === next.end ? current : next,
+      );
+    };
+    measure();
+    node.addEventListener("scroll", measure, { passive: true });
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
+    observer?.observe(node);
+    window.addEventListener("resize", measure);
+    return () => {
+      node.removeEventListener("scroll", measure);
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [step]);
 
   useEffect(() => {
     const target =
@@ -84,8 +109,13 @@ export function ImportMethodWizard({
             <p className="meta import-wizard-step">1 / 2 · 比べて選ぶ</p>
             <h2 id={titleId}>読み込み方を選ぶ</h2>
             <p>できること（✓）とできないこと（×）を比べて、表の上の名前で選んでください。</p>
-            <div className="import-compare-scroll">
-              <table className="import-compare">
+            <div
+              className="import-compare-wrap"
+              data-more-start={compareEdges.start ? "" : undefined}
+              data-more-end={compareEdges.end ? "" : undefined}
+            >
+              <div className="import-compare-scroll" ref={compareScrollRef}>
+                <table className="import-compare">
                 <thead>
                   <tr>
                     <th scope="col">できること</th>
@@ -138,6 +168,7 @@ export function ImportMethodWizard({
                   ))}
                 </tbody>
               </table>
+              </div>
             </div>
             {/* 選んだものの説明は、表が長くても見えるよう、下端に残る操作の行に入れる。 */}
             <div className="import-wizard-actions">

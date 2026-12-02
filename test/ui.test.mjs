@@ -662,6 +662,13 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       "irrelevant products can be excluded, remain excluded on reimport, and be restored",
       async () => {
         await route("#/import");
+        await wait(() => document.getElementById("import-exclusions"));
+        const exclusions = document.getElementById("import-exclusions");
+        await act(async () => {
+          exclusions.open = true;
+          exclusions.dispatchEvent(new window.Event("toggle"));
+          await delay();
+        });
         await wait(() => document.querySelector(".exclusion-list"));
         const row = () =>
           [...document.querySelectorAll(".exclusion-list li")].find((node) =>
@@ -1092,6 +1099,12 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       try {
         await route("#/import");
         await wait(() => document.querySelector("main h1")?.textContent === "インポート");
+        const exclusions = document.getElementById("import-exclusions");
+        await act(async () => {
+          exclusions.open = true;
+          exclusions.dispatchEvent(new window.Event("toggle"));
+          await delay();
+        });
         const editButton = () => document.querySelector('button[aria-label="しなの・ライム・マヌカ対応 ワンピースの分類を編集"]');
         await wait(editButton);
         await wait(() => [...document.querySelectorAll("summary")].some((node) => /商品未設定のファイル \d+ 件/.test(node.textContent)));

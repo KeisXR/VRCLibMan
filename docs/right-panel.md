@@ -235,7 +235,7 @@ interface RightPanelTab { id: string; kind: RightPanelKind | "web"; tabId?: stri
 
 | 定数 | 値 | 意味 |
 | --- | --- | --- |
-| `RIGHT_PANEL_MAX_TABS` | 12 | 固定タブを含めて追加できる上限 |
+| `RIGHT_PANEL_MAX_TABS` | 12 | ＋メニューから追加できる上限。タブ列に見えているタブ（`visibleTabs`、固定タブとページの合計）で数えます。設定で隠れているタブは数えません |
 | `RIGHT_PANEL_LIST_MIN` | 360 | パネル幅を決めるとき、一覧に残す最小幅 |
 | `RIGHT_PANEL_SEPARATOR` | 6 | 区切りの幅 |
 | `RIGHT_PANEL_SHORTCUT_LABEL` | `"Ctrl+Shift+B"` | 閉じるボタンの title に出す文字（Mac でも同じ文字） |
@@ -254,13 +254,19 @@ interface RightPanelTab { id: string; kind: RightPanelKind | "web"; tabId?: stri
 | `serializeRightPanelTabs` | 固定タブの種類の並びと `active` の位置だけを書きます。Web タブを選んでいるときは、その左にある最後の固定タブの位置を書きます |
 | `pageTabsAllowed` | `builtinBrowser === true` のときだけページのタブを出します |
 | `visibleTabs` / `activeTab` | このビルドで使える種類（`available`）とゲートで絞ります。隠したタブも設定には残ります |
-| `openTab` / `canAddTab` | singleton がすでにあれば、そのタブを選びます。上限なら追加しません |
+| `panelTabCount` | 上限と比べる数です。`visibleTabs` の数で、`canAddTab`・`canAddWebTab`・`openTab` のすべてがこれで数えます |
+| `openTab` / `canAddTab` / `canAddWebTab` | singleton がすでにあれば、そのタブを選びます。見えているタブが上限なら追加しません。＋メニューは追加できない項目を無効にし、「12個まで」と title「タブは12個まで開けます。ほかのタブを閉じてから追加してください」を出します（Rust の「タブは20個まで開けます」と同じく「個」で数えます） |
 | `closeTab` | 閉じたタブの右隣、なければ左隣を選びます |
 | `moveTab` / `placeTab` | 並べ替えです。`placeTab` の index は、取り除く前の位置で数えた「すき間」の番号です |
-| `mergePanelWebTabs` | Rust の `panel` のページ一覧と合わせます。ユーザーの並びを保ち、出て行ったページは除き、来たページは末尾に足します。選択中が消えたら同じ位置か左隣を選びます |
+| `mergePanelWebTabs` | Rust の `panel` のページ一覧と合わせます。ユーザーの並びを保ち、出て行ったページは除き、来たページは末尾に足します。選択中が消えたら同じ位置か左隣を選びます。読み込み中かどうか（`loading`）も写します。**上限では止めません**（下の注） |
 | `focusWebTab` | 指定のページを選びます。タブがなければ末尾に足します |
 | `webTabIds` | タブ列に並んでいる順のページ id。Rust の `reorderTabs` に使います |
 | `rightPanelMaxWidth` / `fitRightPanelWidth` | [§6.1](#61-幅) を参照 |
+
+- **ブラウザ側からパネルへ入るページと上限**
+  - ＋メニューを通らずにページがパネルへ入る経路があります。別窓の操作バーの「パネルに戻す」（`browser_surface::dock`、窓のページをまとめて移す）、別窓のタブを右パネルへドラッグして戻す（`dock_tab`）、パネルのページから新しいタブで開く（`new_tab_on` の表示先が `panel`）です。
+  - どちらも Rust の `panel` にページができてから届くので、`mergePanelWebTabs` で捨てるとタブの無いページが残り、表示も × で閉じることもできなくなります。そのため、入ってきたページはすべてタブにします。上限を超えた間は ＋メニューから足せず、閉じて 12 個未満になると足せます。
+  - ページの数そのものは、Rust の `browser_tabs::MAX_TABS`（右パネルと別窓の合計で 20）で抑えます。
 
 ### 3.3 保存されるもの・されないもの
 
@@ -496,7 +502,10 @@ interface RightPanelTab { id: string; kind: RightPanelKind | "web"; tabId?: stri
 
 ### 6.2 全面表示
 
-- ヘッダーの「全面表示」「全面表示をやめる」で切り替えます。浮かぶパネルでは出しません。浮かせると全面表示は解除します。
+- ヘッダーの「全面表示」「全面表示をやめる」で切り替えます。浮かぶパネル（狭い窓を含む）でも出します。
+  - 浮かんでいるパネルを全面表示にすると、パネルは列に入り（`computeAppLayout` の `panelDocked = open && (!narrow || maximized)`、`useAppLayout` は全面表示なら浮かせていても列に数える）、`.main` を隠して中央の列を使います。窓幅が 1000px 未満でも同じです。
+  - 全面表示をやめると元の浮かぶパネルに戻ります（浮かせた選択はそのまま）。
+  - 「ウィンドウとして浮かせる」を押すと全面表示は解除します。全面表示中のこのボタンは、列に戻せる広い窓（`dockable`）でだけ出します。
 - `.main` を `hidden` にし（`App.tsx`）、パネルが中央の `1fr` 列を使います。
 - `.right-panel.maximized` は本文のカードの左にも余白を付け、本文の子要素を `max-width: 960px` で中央に寄せます。
   - プレビュー画像は `max-height: min(720px, 64vh)` です。
@@ -504,7 +513,7 @@ interface RightPanelTab { id: string; kind: RightPanelKind | "web"; tabId?: stri
 
 ### 6.3 浮かぶパネル（狭い窓）
 
-- 窓幅が 1000px 未満（`src/uiLayout.ts` の `UI_PANEL_OVERLAY_PX`）なら `narrow` です。このとき `panelDocked = open && !narrow` は false になり、パネルは浮かびます。
+- 窓幅が 1000px 未満（`src/uiLayout.ts` の `UI_PANEL_OVERLAY_PX`）なら `narrow` です。このとき全面表示でなければ `panelDocked = open && (!narrow || maximized)` は false になり、パネルは浮かびます。全面表示にすると列に入ります（[§6.2](#62-全面表示)）。
 - 広い窓でも、ヘッダーの「ウィンドウとして浮かせる」で浮かせられます（`panel.floating`）。`useAppLayout` は浮かせたパネルを列に数えないので、一覧とジャンル列が幅を取り戻します。浮かせている間、広い窓ではヘッダーに「右側に戻す」を出します。狭い窓では列に戻せないので出しません。この選択は全面表示と同じくその場限りで、保存しません。狭い窓を経由して広げても浮いたままです。
 - 列の幅は `computeAppLayout`（`src/uiLayout.ts`）がまとめて決めます。パネルの幅を先に決め、一覧が 480px を切るならジャンル列をやめてチップ帯にし、パネルの幅をもう一度決めます（[デザインガイドの狭い窓](design/README.md#狭い窓)）。860px 以下でサイドバーがアイコンだけになるのはパネルが浮いているときだけなので、列のパネルと同時には起きません。
 - 左サイドバーの開閉は、右パネルが開いていても幅を動かします（`data-rail-motion="slide"`）。ドッキングしたページ（ネイティブビュー）は `useDockedArea` の rAF / ResizeObserver で矩形に追従します。パネルの矩形が変わらなければ `sameReport` で送信は起きません。
@@ -514,7 +523,9 @@ interface RightPanelTab { id: string; kind: RightPanelKind | "web"; tabId?: stri
   - 背景幕はなく、`aria-modal` も付けません。どのタブでも一覧を操作でき、一覧で選んだ商品はそのままプレビューに出ます。Escape や外側のクリックでは閉じません。閉じるのは × と Ctrl+Shift+B です。
   - 一覧のポップオーバー（z-index 10〜12）より上、モーダルの重ね表示（z-index 30 以上）より下です。モーダルが重なると、中のページは `BROWSER_PANEL_COVER_SELECTORS` で隠れます。
 - プレビューのタブを選んでいて商品が未選択のときは、右上（窓の端から 16px）に 320×136px の小さな案内（`.right-panel-float.compact`、`compactFloatRect`）として出します。これから選ぶ一覧を覆わないためです。以前は 420px 幅の空のパネルが 920×640 の窓で最初の商品カードをほぼ覆い、カードを押してもパネルが受けていました。
-  - この間はつまみ、辺、移動、ダブルクリックを無効にします。商品を選ぶか別のタブを選ぶと、置いた位置と大きさ（最初は右上の既定）に戻るので、同じ角から広がります。
+  - 右上のボタンなどに重なったときによけられるように、この案内も動かせます。タブ列の空いたところかつまみのドラッグ、つまみの矢印キーで動かし（`moveCompactFloatRect`）、大きさは 320×136px のまま窓の内側に収めます（`clampCompactFloatRect`）。辺のつまみは出さず、Shift+矢印キーの大きさ変更も効きません。ダブルクリックか Home で右上の既定に戻します。
+  - 動かした位置は、通常のパネルの位置とは別にアプリを開いている間だけ持ちます（モジュール変数 `compactFloatPlacement`、保存しません）。次に案内になったときはその位置に出ます（`placeCompactFloatRect`）。
+  - 商品を選ぶか別のタブを選ぶと、通常のパネルの置いた位置と大きさ（最初は右上の既定）に戻ります。
 - 位置と大きさは `src/floatingPanel.ts` の純粋関数で決めます。
   - 最初は右上（窓の端から 16px）に、幅 420px・高さ 720px を上限として出します。
   - 動かす：タブ列の空いたところか、左端のつまみ（`.right-panel-float-grip`、「右パネルを移動」）をドラッグします。タブ、＋、×などのボタンの上では動かしません。
@@ -768,6 +779,9 @@ ChatGPT アプリのサイドパネルにならい、タブ列はアプリの地
 - すべての `:focus-visible` は、2px の `var(--text)` の輪郭で、offset は 2px です。
 - タブ列は `role="tablist"`（aria-label「右パネルのタブ」）、各タブは `role="tab"` と `aria-selected` です。←/→ で選択、Alt+←/→ で並べ替えます。
 - 各タブの × は、「〇〇のタブを閉じる」という aria-label です。
+- ページのタブが 2 つ以上あると、タブに見た目の番号（`.right-panel-tab-index`、`aria-hidden`）を付けます。同じ名前のページが並ぶときは、タブと × の読み上げの名前にも「〇〇（2）」のように番号を足します。
+- ページのタブは中クリックでも閉じます。プレビューとファイルのタブは中クリックでは閉じません。
+- ドラッグでタブを窓の外へ出すときは「アプリの窓の外へドラッグすると別ウィンドウで開きます」「ここで離すと「〇〇」を別ウィンドウで開きます」を出します。
 - 別窓のタブ列（`BrowserChrome`）も、選択中のタブだけを Tab の止まる場所にし（roving tabindex）、←/→・Home・End で選択とフォーカスを一緒に移します。× は選択中のタブのものだけが Tab で止まります（`src/keyboard.ts` の `tabKeyTarget`）。
   - 選択の反映でタブ列が描き直されても、矢印キーで選んだタブにフォーカスを戻します。選択の処理中もタブを `disabled` にせず `aria-disabled` にします。`disabled` にするとブラウザがフォーカスを外し、続けて押した矢印キーが届かず、2 回目の → で 3 番目へ進めませんでした。
 - 区切りは `role="separator"` と aria の値を持ち、矢印と Home で操作します。

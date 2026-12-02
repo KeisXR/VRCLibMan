@@ -169,8 +169,8 @@ export function AgentClients({ onNotify, onFail }: { onNotify: (message: string,
           {agents?.map((item) => <option key={item.id} value={item.id}>{optionLabel(item)}</option>)}
         </select>
       </SettingRow>
-      {agent && <div className="agent-client" aria-live="polite">
-        <p className={`agent-state ${agent.config === "current" ? "ok" : agent.config === "otherPath" || agent.config === "unreadable" ? "warn" : ""}`}>
+      {agent && <div className="agent-client">
+        <p className={`agent-state ${agent.config === "current" ? "ok" : agent.config === "otherPath" || agent.config === "unreadable" ? "warn" : ""}`} role="status" aria-live="polite">
           <span className="agent-dot" aria-hidden="true" />
           <span>{CONFIG_TEXT[agent.config]}{agent.skill !== "unsupported" && <span className="meta">・{SKILL_TEXT[agent.skill]}</span>}</span>
         </p>

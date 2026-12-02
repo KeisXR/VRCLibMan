@@ -59,7 +59,7 @@ export function useAppLayout(browseGenre: boolean, panel: PanelLayoutInput = { o
       genreWidth,
       genreCollapsed,
       browseGenre,
-      panelOpen: panel.open && panel.floating !== true,
+      panelOpen: panel.open && (panel.floating !== true || panel.maximized),
       panelMaximized: panel.maximized,
       panelStoredWidth: panel.width,
     }),

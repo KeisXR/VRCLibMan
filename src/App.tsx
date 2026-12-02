@@ -187,6 +187,9 @@ export default function App() {
   const accountReload = useRef<() => void>(() => {});
   const accountGeneration = useRef(0);
   const [setupComplete, setSetupComplete] = useState<boolean | null>(null);
+  const [setupGuided, setSetupGuided] = useState(false);
+  const handleSetupModalChange = useCallback((modal: boolean) => setSetupGuided(!modal), []);
+  const setupBlocking = setupComplete === false && !setupGuided;
   const [checkUpdateOnStartup, setCheckUpdateOnStartup] = useState(false);
   const route = useMemo(() => parseRoute(hash), [hash]);
   // 拡張の「アプリで開く」で、表示中と同じ行き先がもう一度届いた回数。同じ商品の分類編集を開き直すのに使う。
@@ -508,12 +511,18 @@ export default function App() {
           onRefresh={refresh}
           onDone={finishSetup}
           onDismiss={dismissSetup}
+          onModalChange={handleSetupModalChange}
           stats={stats}
           progress={progressBoard}
           railInset={railInset}
         />
       )}
-      <div className="app app-shell" style={layout.gridStyle} {...layout.railMotionAttrs}>
+      <div
+        className="app app-shell"
+        style={layout.gridStyle}
+        inert={setupBlocking || undefined}
+        {...layout.railMotionAttrs}
+      >
         <aside
           className={collapsed ? "rail collapsed" : "rail"}
           data-collapsed={collapsed ? "true" : "false"}
