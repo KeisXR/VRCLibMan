@@ -42,6 +42,8 @@ export interface RightPanelTab {
   tabId?: string;
   /** Page title shown on a web tab. Not stored. */
   title?: string;
+  /** Whether a web tab is currently loading. Not stored. */
+  loading?: boolean;
 }
 
 export interface RightPanelTabs {
@@ -141,13 +143,17 @@ export function activeTab(state: RightPanelTabs, gates: RightPanelGates = {}): R
   return shown.find((tab) => tab.id === state.activeId) ?? shown[0] ?? null;
 }
 
-/** The closed panel's launcher badge: the tabs the panel would show, at most "99+". */
+/** Whether a fixed kind can be added (or focused if it is a singleton already in the strip). */
 export function canAddTab(state: RightPanelTabs, kind: RightPanelKind, gates: RightPanelGates = {}): boolean {
   const info = RIGHT_PANEL_KIND_INFO[kind];
   if (!kindAvailable(kind, gates)) return false;
   if (info.singleton && state.tabs.some((tab) => tab.kind === kind)) return true;
-  const fixed = state.tabs.filter((tab) => tab.kind !== "web").length;
-  return fixed < RIGHT_PANEL_MAX_TABS;
+  return state.tabs.length < RIGHT_PANEL_MAX_TABS;
+}
+
+/** Whether a new web tab can be opened in the strip under the same total-tab limit as `openTab`. */
+export function canAddWebTab(state: RightPanelTabs, gates: RightPanelGates = {}): boolean {
+  return pageTabsAllowed(gates) && state.tabs.length < RIGHT_PANEL_MAX_TABS;
 }
 
 /** Add a tab, or focus the existing one for single-instance kinds. */
@@ -219,11 +225,14 @@ export function fitRightPanelWidth(stored: number, windowWidth: number, leftColu
 export interface PanelPage {
   tabId: string;
   title: string;
+  loading?: boolean;
 }
 
 /** Keep the user's order. Drop pages that left the panel and append pages that arrived. */
 export function mergePanelWebTabs(state: RightPanelTabs, pages: PanelPage[]): RightPanelTabs {
-  const titles = new Map(pages.map((page) => [page.tabId, page.title.trim() || "ページ"]));
+  const pageInfo = new Map(
+    pages.map((page) => [page.tabId, { title: page.title.trim() || "ページ", loading: Boolean(page.loading) }]),
+  );
   let changed = false;
   const tabs: RightPanelTab[] = [];
   for (const tab of state.tabs) {
@@ -231,22 +240,23 @@ export function mergePanelWebTabs(state: RightPanelTabs, pages: PanelPage[]): Ri
       tabs.push(tab);
       continue;
     }
-    const title = titles.get(tab.tabId);
-    if (title == null) {
+    const info = pageInfo.get(tab.tabId);
+    if (info == null) {
       changed = true;
       continue;
     }
-    if (tab.title !== title) {
+    if (tab.title !== info.title || Boolean(tab.loading) !== info.loading) {
       changed = true;
-      tabs.push({ ...tab, title });
+      tabs.push({ ...tab, title: info.title, loading: info.loading });
     } else {
       tabs.push(tab);
     }
   }
   for (const page of pages) {
     if (tabs.some((tab) => tab.kind === "web" && tab.tabId === page.tabId)) continue;
+    const info = pageInfo.get(page.tabId)!;
     changed = true;
-    tabs.push({ id: `web-${page.tabId}`, kind: "web", tabId: page.tabId, title: titles.get(page.tabId) });
+    tabs.push({ id: `web-${page.tabId}`, kind: "web", tabId: page.tabId, title: info.title, loading: info.loading });
   }
   let activeId = state.activeId;
   if (activeId && !tabs.some((tab) => tab.id === activeId)) {

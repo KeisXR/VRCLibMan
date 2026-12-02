@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { useShell } from "../App";
 import { readWithTimeout } from "../ipcRecovery";
-import type { AvatarCard, GenreProducts } from "../types";
+import type { AvatarCard, GenreProducts, ItemView } from "../types";
 import { errorText } from "../ui";
 import { ItemCard } from "./AvatarDetailPage";
 import { AvatarCardLink } from "./AvatarsPage";
@@ -10,6 +10,27 @@ import { filterAvatarsByQuery, filterProductsByQuery, searchTokens } from "../se
 import { APP_SEARCH_ENTRIES, appEntryNote, appEntryTargets, filterAppEntries } from "../appSearchIndex";
 import type { AppSearchContext, AppSearchEntry } from "../appSearchIndex";
 import { jumpToAppLocation } from "../appSearchJump";
+import { chunked, chunksFor, useProgressiveCount } from "../progressiveList";
+
+const AvatarSearchChunk = memo(function AvatarSearchChunk({ items }: { items: AvatarCard[] }) {
+  return (
+    <>
+      {items.map((card) => (
+        <AvatarCardLink key={card.id} card={card} />
+      ))}
+    </>
+  );
+});
+
+const ProductSearchChunk = memo(function ProductSearchChunk({ items }: { items: ItemView[] }) {
+  return (
+    <>
+      {items.map((item) => (
+        <ItemCard key={item.boothId} item={item} />
+      ))}
+    </>
+  );
+});
 
 /** 1 種類ずつの読み込み状態。失敗した種類があっても、読めた種類は検索できる。 */
 type Load<T> = { status: "loading" } | { status: "ok"; value: T } | { status: "error"; message: string };
@@ -112,6 +133,12 @@ export function SearchPage() {
   const appExpanded = expandedQuery === query;
   const shownApp = appExpanded ? foundApp : foundApp.slice(0, APP_RESULTS_SHOWN);
   const total = foundApp.length + foundAvatars.length + foundAssets.length + foundWorlds.length;
+  const { count: drawnAvatars } = useProgressiveCount(`search-avatars:${query}`, foundAvatars.length);
+  const { count: drawnAssets } = useProgressiveCount(`search-assets:${query}`, foundAssets.length);
+  const { count: drawnWorlds } = useProgressiveCount(`search-worlds:${query}`, foundWorlds.length);
+  const avatarGroups = useMemo(() => chunked(foundAvatars), [foundAvatars]);
+  const assetGroups = useMemo(() => chunked(foundAssets), [foundAssets]);
+  const worldGroups = useMemo(() => chunked(foundWorlds), [foundWorlds]);
 
   const kinds = [
     { label: "アバター", load: avatars, count: avatars.status === "ok" ? avatars.value.length : 0 },
@@ -197,8 +224,8 @@ export function SearchPage() {
             <div className="search-group">
               <h2>アバター（{foundAvatars.length}）</h2>
               <div className="cards">
-                {foundAvatars.map((card) => (
-                  <AvatarCardLink key={card.id} card={card} />
+                {avatarGroups.slice(0, chunksFor(drawnAvatars)).map((items, index) => (
+                  <AvatarSearchChunk key={index} items={items} />
                 ))}
               </div>
             </div>
@@ -207,8 +234,8 @@ export function SearchPage() {
             <div className="search-group">
               <h2>アセット（{foundAssets.length}）</h2>
               <div className="stack">
-                {foundAssets.map((item) => (
-                  <ItemCard key={item.boothId} item={item} />
+                {assetGroups.slice(0, chunksFor(drawnAssets)).map((items, index) => (
+                  <ProductSearchChunk key={index} items={items} />
                 ))}
               </div>
             </div>
@@ -217,8 +244,8 @@ export function SearchPage() {
             <div className="search-group">
               <h2>ワールド（{foundWorlds.length}）</h2>
               <div className="stack">
-                {foundWorlds.map((item) => (
-                  <ItemCard key={item.boothId} item={item} />
+                {worldGroups.slice(0, chunksFor(drawnWorlds)).map((items, index) => (
+                  <ProductSearchChunk key={index} items={items} />
                 ))}
               </div>
             </div>

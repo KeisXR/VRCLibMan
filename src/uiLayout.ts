@@ -117,8 +117,8 @@ export function computeAppLayout(input: AppLayoutInput): AppLayout {
   const railCollapsed = input.railCollapsed || railAuto;
   const genreCollapsed = input.genreCollapsed === true;
   const narrow = windowWidth < UI_PANEL_OVERLAY_PX;
-  const panelDocked = input.panelOpen && !narrow;
-  const panelMaximized = panelDocked && input.panelMaximized;
+  const panelMaximized = input.panelOpen && input.panelMaximized;
+  const panelDocked = input.panelOpen && (!narrow || panelMaximized);
   const railColumn = (railCollapsed ? UI_RAIL_COLLAPSED_WIDTH : clampRailWidth(input.railWidth)) + UI_SEPARATOR_PX;
 
   /** `genre` is null without the genre column, else whether it is the icon-only one. */

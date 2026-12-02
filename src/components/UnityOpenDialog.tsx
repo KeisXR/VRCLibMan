@@ -251,6 +251,17 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string) => vo
           return current;
         })
       }
+      onBulkToggle={(entries, select) =>
+        setDialog((current) => {
+          if (current?.step !== "choose") return current;
+          const checked = new Set(current.checked);
+          for (const entry of entries) {
+            if (select) checked.add(entry);
+            else checked.delete(entry);
+          }
+          return { ...current, checked };
+        })
+      }
       onImport={(entries, mode) => {
         if (dialog.step === "choose" || dialog.step === "setup" || dialog.step === "loose")
           void run(dialog.list, entries, dialog.boothId, mode);
@@ -298,6 +309,7 @@ function UnityOpenDialog({
   state,
   onClose,
   onToggle,
+  onBulkToggle,
   onImport,
   onPickTarget,
   onSendToTarget,
@@ -309,6 +321,7 @@ function UnityOpenDialog({
   state: DialogState;
   onClose: () => void;
   onToggle: (entry: string) => void;
+  onBulkToggle: (entries: string[], select: boolean) => void;
   onImport: (entries: string[], mode: UnityLaunchMode) => void;
   onPickTarget: (window: string) => void;
   onSendToTarget: () => void;
@@ -318,7 +331,12 @@ function UnityOpenDialog({
   onSendReviewed: () => void;
 }) {
   const panel = useRef<HTMLElement>(null);
+  const [packageQuery, setPackageQuery] = useState("");
   const working = state.step === "working";
+  const choosePath = state.step === "choose" ? state.list.path : "";
+  useEffect(() => {
+    setPackageQuery("");
+  }, [state.step, choosePath]);
   // Tab で背後の画面へ出ない。閉じたら押したボタンへフォーカスを戻す。
   useModalFocus(panel);
   useEffect(() => {
@@ -565,15 +583,58 @@ function UnityOpenDialog({
   } else {
     const { list, checked, mode } = state;
     const chosen = selectedEntries(list, checked);
-    const all = list.packages.map((item) => item.entry);
+    const needle = packageQuery.trim().toLowerCase();
+    const filtered = needle
+      ? list.packages.filter(
+          (item) =>
+            item.name.toLowerCase().includes(needle) ||
+            item.entry.toLowerCase().includes(needle),
+        )
+      : list.packages;
+    const filteredEntries = filtered.map((item) => item.entry);
+    const filteredCheckedCount = filteredEntries.filter((entry) => checked.has(entry)).length;
+    const allFilteredChecked = filteredEntries.length > 0 && filteredCheckedCount === filteredEntries.length;
     body = (
       <>
         <h2 id="unity-open-title">インポートする Unity パッケージ</h2>
         <p className="meta">
           zip の中に {list.packages.length} 件あります。選んだものを順に 1 件ずつ Unity に渡します。Unity の Import 画面でそれぞれ確認してください。
         </p>
+        <div className="unity-open-toolbar">
+          <input
+            className="search unity-open-search"
+            type="search"
+            aria-label="パッケージ名で検索"
+            placeholder="パッケージ名で検索"
+            value={packageQuery}
+            onChange={(event) => setPackageQuery(event.target.value)}
+          />
+          <div className="unity-open-bulk">
+            <button
+              className="button secondary"
+              type="button"
+              disabled={filteredEntries.length === 0 || allFilteredChecked}
+              onClick={() => onBulkToggle(filteredEntries, true)}
+            >
+              すべて選択
+            </button>
+            <button
+              className="button secondary"
+              type="button"
+              disabled={filteredCheckedCount === 0}
+              onClick={() => onBulkToggle(filteredEntries, false)}
+            >
+              選択を解除
+            </button>
+          </div>
+        </div>
+        {needle && (
+          <p className="meta">
+            {list.packages.length} 件中 {filtered.length} 件を表示
+          </p>
+        )}
         <ul className="file-list unity-open-list" aria-label="Unity パッケージ">
-          {list.packages.map((item) => (
+          {filtered.map((item) => (
             <li key={item.entry}>
               <label className="unity-open-choice">
                 <input type="checkbox" checked={checked.has(item.entry)} onChange={() => onToggle(item.entry)} />
@@ -583,14 +644,12 @@ function UnityOpenDialog({
             </li>
           ))}
         </ul>
+        {filtered.length === 0 && <p className="meta">一致するパッケージがありません。</p>}
         {list.truncated && <p className="meta">zip の項目が多いため、先頭の一部だけを表示しています。</p>}
         {mode === "system" && <p className="meta warn-text">{state.missing ? UNITY_MISSING : UNITY_NOT_SET}</p>}
         <div className="row-actions">
           <button className="button primary" type="button" disabled={chosen.length === 0} onClick={() => onImport(chosen, mode)}>
-            選んだものをインポート{chosen.length ? `（${chosen.length}件）` : ""}
-          </button>
-          <button className="button" type="button" onClick={() => onImport(all, mode)}>
-            すべてインポート
+            インポート{chosen.length ? `（${chosen.length}件）` : ""}
           </button>
           {mode === "system" && (
             <button className="button" type="button" onClick={onSettings}>

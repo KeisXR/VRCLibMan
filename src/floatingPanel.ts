@@ -80,8 +80,8 @@ export const FLOAT_PANEL_COMPACT = { width: 320, height: 136 } as const;
 /**
  * The preview with no product selected: a small note in the top-right corner, where the panel first
  * opens, so it does not cover the list the user is about to pick from and grows from the same
- * corner once a product is selected. Not movable or resizable; the user's own placement comes back
- * as soon as a product is selected.
+ * corner once a product is selected. Movable by drag or grip so it can be tucked away if it sits
+ * over a top-right control; not resizable.
  */
 export function compactFloatRect(viewWidth: number, viewHeight: number): FloatRect {
   const max = room(viewWidth, viewHeight);
@@ -91,6 +91,26 @@ export function compactFloatRect(viewWidth: number, viewHeight: number): FloatRe
   const inset = (span: number, size: number) =>
     Math.max(FLOAT_PANEL_MARGIN, Math.min(FLOAT_PANEL_INSET, Math.floor((Math.floor(span) - size) / 2)));
   return { left: Math.floor(viewWidth) - inset(viewWidth, width) - width, top: inset(viewHeight, height), width, height };
+}
+
+/** Keeps a moved compact note at its compact size and inside the viewport margin. */
+export function clampCompactFloatRect(rect: FloatRect, viewWidth: number, viewHeight: number): FloatRect {
+  const max = room(viewWidth, viewHeight);
+  const width = Math.min(max.width, FLOAT_PANEL_COMPACT.width);
+  const height = Math.min(max.height, FLOAT_PANEL_COMPACT.height);
+  const maxLeft = FLOAT_PANEL_MARGIN + max.width - width;
+  const maxTop = FLOAT_PANEL_MARGIN + max.height - height;
+  const left = Math.min(maxLeft, Math.max(FLOAT_PANEL_MARGIN, Math.round(finite(rect.left, maxLeft))));
+  const top = Math.min(maxTop, Math.max(FLOAT_PANEL_MARGIN, Math.round(finite(rect.top, FLOAT_PANEL_MARGIN))));
+  return { left, top, width, height };
+}
+
+export function placeCompactFloatRect(placed: FloatRect | null, viewWidth: number, viewHeight: number): FloatRect {
+  return placed ? clampCompactFloatRect(placed, viewWidth, viewHeight) : compactFloatRect(viewWidth, viewHeight);
+}
+
+export function moveCompactFloatRect(start: FloatRect, dx: number, dy: number, viewWidth: number, viewHeight: number): FloatRect {
+  return clampCompactFloatRect({ ...start, left: start.left + dx, top: start.top + dy }, viewWidth, viewHeight);
 }
 
 /** Moves the panel by the pointer's offset from where the drag started. */

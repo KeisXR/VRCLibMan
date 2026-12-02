@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { api } from "../api";
 import type { AvatarRecord, BaseBody, Knowledge } from "../types";
 import { errorText } from "../ui";
 import { confirmAction } from "../confirm";
+import { tabKeyTarget } from "../keyboard";
 
-/** 一覧に一度に並べる上限。同梱の対応表は 900 件を超えるので、残りは検索で絞って出す。 */
+/** 一覧に一度に並べる件数。同梱の対応表は 900 件を超えるので、段階的に追加表示する。 */
 const LIST_LIMIT = 200;
+const KNOWLEDGE_MODES: readonly Mode[] = ["avatars", "bodies"];
 
 type Mode = "avatars" | "bodies";
 type AvatarFilter = "all" | "owned" | "custom" | "nobody";
@@ -82,7 +84,11 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
   const [bodyBase, setBodyBase] = useState<BodyDraft>(NEW_BODY);
   const [body, setBody] = useState<BodyDraft>(NEW_BODY);
   const [memberQuery, setMemberQuery] = useState("");
+  const [avatarLimit, setAvatarLimit] = useState(LIST_LIMIT);
+  const [bodyLimit, setBodyLimit] = useState(LIST_LIMIT);
   const [busy, setBusy] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const editorRef = useRef<HTMLDivElement>(null);
 
   const bodies = knowledge.baseBodies;
   const bodyName = useMemo(() => new Map(bodies.map((record) => [record.id, record.displayName])), [bodies]);
@@ -118,6 +124,27 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [knowledge]);
 
+  useEffect(() => {
+    setAvatarLimit(LIST_LIMIT);
+    setBodyLimit(LIST_LIMIT);
+  }, [filter, avatarFilter, mode]);
+
+  /** コンテナ幅 800px 以下の 1 列縦積み時は、選択後に下の編集欄が見える位置へ送る。 */
+  function scrollToEditorIfStacked() {
+    const root = rootRef.current;
+    const editor = editorRef.current;
+    if (!root || !editor) return;
+    const width = root.getBoundingClientRect().width;
+    if (width > 0 && width <= 800) {
+      const reduced =
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      window.requestAnimationFrame(() => {
+        editor.scrollIntoView?.({ behavior: reduced ? "auto" : "smooth", block: "start" });
+      });
+    }
+  }
+
   async function leaveAllowed() {
     return !dirty || await confirmAction("保存していない変更があります。破棄して移動しますか？");
   }
@@ -128,6 +155,7 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
     setAvatar(next);
     setAvatarBase(next);
     setAliasInput("");
+    scrollToEditorIfStacked();
   }
 
   async function openBody(next: BodyDraft) {
@@ -136,13 +164,37 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
     setBody(next);
     setBodyBase(next);
     setMemberQuery("");
+    scrollToEditorIfStacked();
   }
 
-  async function switchMode(next: Mode) {
-    if (next === mode || !await leaveAllowed()) return;
+  async function switchMode(next: Mode): Promise<boolean> {
+    if (next === mode || !await leaveAllowed()) return false;
     if (mode === "avatars") { setAvatar(avatarBase); setAliasInput(""); } else setBody(bodyBase);
     setMode(next);
     setFilter("");
+    return true;
+  }
+
+  function onTabKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    const target = tabKeyTarget(event.key, index, KNOWLEDGE_MODES.length);
+    if (target === null) return;
+    event.preventDefault();
+    const nextMode = KNOWLEDGE_MODES[target]!;
+    void switchMode(nextMode).then((switched) => {
+      if (switched) document.getElementById(`knowledge-tab-${nextMode}`)?.focus();
+    });
+  }
+
+  function onEditorKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+    if (event.key.toLowerCase() !== "s") return;
+    event.preventDefault();
+    if (busy) return;
+    if (mode === "avatars") {
+      if (avatar.displayName.trim() && (!avatar.id || avatarDirty)) saveAvatar();
+    } else if (body.displayName.trim() && (!body.id || bodyDirty)) {
+      saveBody();
+    }
   }
 
   function addAliases(text: string) {
@@ -247,39 +299,76 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
     });
   }
 
-  const needle = filter.trim().toLowerCase();
-  const matchedAvatars = knowledge.avatars
-    .filter((record) => {
-      if (avatarFilter === "owned" && !record.owned) return false;
-      if (avatarFilter === "custom" && record.isBuiltin) return false;
-      if (avatarFilter === "nobody" && record.baseBody) return false;
-      return matches(needle, record.displayName, ...record.aliases, record.baseBody ? bodyName.get(record.baseBody) : "");
-    })
-    .sort((a, b) => Number(b.owned) - Number(a.owned));
-  const shownAvatars = matchedAvatars.slice(0, LIST_LIMIT);
-  const matchedBodies = bodies.filter((record) =>
-    matches(needle, record.displayName, record.note, ...(membersOf.get(record.id) ?? []).map((item) => item.displayName)));
-  const shown = mode === "avatars" ? shownAvatars.length : matchedBodies.length;
+  const deferredFilter = useDeferredValue(filter);
+  const deferredMemberQuery = useDeferredValue(memberQuery);
+  const needle = deferredFilter.trim().toLowerCase();
+  const matchedAvatars = useMemo(
+    () =>
+      knowledge.avatars
+        .filter((record) => {
+          if (avatarFilter === "owned" && !record.owned) return false;
+          if (avatarFilter === "custom" && record.isBuiltin) return false;
+          if (avatarFilter === "nobody" && record.baseBody) return false;
+          return matches(needle, record.displayName, ...record.aliases, record.baseBody ? bodyName.get(record.baseBody) : "");
+        })
+        .sort((a, b) => Number(b.owned) - Number(a.owned)),
+    [knowledge.avatars, avatarFilter, needle, bodyName],
+  );
+  const shownAvatars = matchedAvatars.slice(0, avatarLimit);
+  const matchedBodies = useMemo(
+    () =>
+      bodies.filter((record) =>
+        matches(needle, record.displayName, record.note, ...(membersOf.get(record.id) ?? []).map((item) => item.displayName)),
+      ),
+    [bodies, needle, membersOf],
+  );
+  const shownBodies = matchedBodies.slice(0, bodyLimit);
+  const shown = mode === "avatars" ? shownAvatars.length : shownBodies.length;
+  const matchedCount = mode === "avatars" ? matchedAvatars.length : matchedBodies.length;
   const total = mode === "avatars" ? knowledge.avatars.length : bodies.length;
 
   const siblings = avatar.baseBody ? (membersOf.get(avatar.baseBody) ?? []).filter((item) => item.id !== avatar.id) : [];
   const members = body.id ? (membersOf.get(body.id) ?? []) : [];
-  const memberNeedle = memberQuery.trim().toLowerCase();
-  const candidates = memberNeedle
-    ? knowledge.avatars
-      .filter((record) => record.baseBody !== body.id && matches(memberNeedle, record.displayName, ...record.aliases))
-      .sort((a, b) => Number(b.owned) - Number(a.owned))
-      .slice(0, 8)
-    : [];
+  const memberNeedle = deferredMemberQuery.trim().toLowerCase();
+  const candidates = useMemo(
+    () =>
+      memberNeedle
+        ? knowledge.avatars
+            .filter((record) => record.baseBody !== body.id && matches(memberNeedle, record.displayName, ...record.aliases))
+            .sort((a, b) => Number(b.owned) - Number(a.owned))
+            .slice(0, 8)
+        : [],
+    [knowledge.avatars, body.id, memberNeedle],
+  );
 
   return (
-    <div className="knowledge">
+    <div className="knowledge" ref={rootRef} onKeyDown={onEditorKeyDown}>
       <div className="knowledge-browser">
         <div className="tabs knowledge-tabs" role="tablist" aria-label="編集する対象">
-          <button type="button" role="tab" aria-selected={mode === "avatars"} className={"tab" + (mode === "avatars" ? " active" : "")} onClick={() => switchMode("avatars")}>
+          <button
+            id="knowledge-tab-avatars"
+            type="button"
+            role="tab"
+            aria-selected={mode === "avatars"}
+            aria-controls="knowledge-editor-panel"
+            tabIndex={mode === "avatars" ? 0 : -1}
+            className={"tab" + (mode === "avatars" ? " active" : "")}
+            onClick={() => void switchMode("avatars")}
+            onKeyDown={(event) => onTabKeyDown(event, 0)}
+          >
             アバター <span className="tab-count">{knowledge.avatars.length}</span>
           </button>
-          <button type="button" role="tab" aria-selected={mode === "bodies"} className={"tab" + (mode === "bodies" ? " active" : "")} onClick={() => switchMode("bodies")}>
+          <button
+            id="knowledge-tab-bodies"
+            type="button"
+            role="tab"
+            aria-selected={mode === "bodies"}
+            aria-controls="knowledge-editor-panel"
+            tabIndex={mode === "bodies" ? 0 : -1}
+            className={"tab" + (mode === "bodies" ? " active" : "")}
+            onClick={() => void switchMode("bodies")}
+            onKeyDown={(event) => onTabKeyDown(event, 1)}
+          >
             素体 <span className="tab-count">{bodies.length}</span>
           </button>
         </div>
@@ -300,7 +389,11 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
           </select>
         )}
         <div className="knowledge-list-head">
-          <p className="meta">{total} 件中 {shown} 件を表示</p>
+          <p className="meta">
+            {matchedCount < total
+              ? `${total} 件中 ${matchedCount} 件一致（${shown} 件表示）`
+              : `${total} 件中 ${shown} 件を表示`}
+          </p>
           <button className="button" type="button" onClick={() => (mode === "avatars" ? openAvatar(NEW_AVATAR) : openBody(NEW_BODY))}>
             ＋ 追加
           </button>
@@ -316,19 +409,42 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
               <span className="knowledge-item-sub">{record.baseBody ? bodyName.get(record.baseBody) ?? "素体なし" : "素体なし"}{record.aliases.length ? "・" + record.aliases.slice(0, 3).join("、") : ""}</span>
             </button>
           ))}
-          {mode === "bodies" && matchedBodies.map((record) => (
+          {mode === "bodies" && shownBodies.map((record) => (
             <button key={record.id} type="button" aria-current={record.id === body.id || undefined} className={record.id === body.id ? "selected" : ""} onClick={() => openBody(bodyDraft(record))}>
               <span className="knowledge-item-name">{record.displayName}</span>
               <span className="knowledge-item-sub">{(membersOf.get(record.id) ?? []).length} 体：{(membersOf.get(record.id) ?? []).slice(0, 4).map((item) => item.displayName).join("、") || "まだ入っていません"}</span>
             </button>
           ))}
           {shown === 0 && <p className="meta knowledge-empty">見つかりません。</p>}
-          {mode === "avatars" && matchedAvatars.length > LIST_LIMIT && <p className="meta knowledge-empty">ほかに {matchedAvatars.length - LIST_LIMIT} 件あります。検索で絞り込んでください。</p>}
+          {mode === "avatars" && matchedAvatars.length > shownAvatars.length && (
+            <button
+              type="button"
+              className="button secondary knowledge-more"
+              onClick={() => setAvatarLimit((value) => value + LIST_LIMIT)}
+            >
+              さらに表示（残り {matchedAvatars.length - shownAvatars.length} 件）
+            </button>
+          )}
+          {mode === "bodies" && matchedBodies.length > shownBodies.length && (
+            <button
+              type="button"
+              className="button secondary knowledge-more"
+              onClick={() => setBodyLimit((value) => value + LIST_LIMIT)}
+            >
+              さらに表示（残り {matchedBodies.length - shownBodies.length} 件）
+            </button>
+          )}
         </div>
       </div>
 
       {mode === "avatars" ? (
-        <div className="panel knowledge-editor">
+        <div
+          id="knowledge-editor-panel"
+          role="tabpanel"
+          aria-labelledby="knowledge-tab-avatars"
+          className="panel knowledge-editor"
+          ref={editorRef}
+        >
           <header className="knowledge-editor-head">
             <h2>{avatar.id ? avatarBase.displayName : "アバターを追加"}</h2>
             {avatarDirty && <span className="knowledge-dirty">未保存の変更があります</span>}
@@ -384,7 +500,13 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
           </div>
         </div>
       ) : (
-        <div className="panel knowledge-editor">
+        <div
+          id="knowledge-editor-panel"
+          role="tabpanel"
+          aria-labelledby="knowledge-tab-bodies"
+          className="panel knowledge-editor"
+          ref={editorRef}
+        >
           <header className="knowledge-editor-head">
             <h2>{body.id ? bodyBase.displayName : "素体を追加"}</h2>
             {bodyDirty && <span className="knowledge-dirty">未保存の変更があります</span>}

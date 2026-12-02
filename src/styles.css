@@ -834,6 +834,8 @@ button.account-pill:hover { background: var(--hover); }
 .avatar-add-panel .search { width: 100%; min-width: 0; }
 .avatar-add-panel .picker { margin-top: 8px; }
 .avatar-add-panel .picker .button { width: 100%; text-align: left; }
+.avatar-add-panel .picker-count { margin: 6px 0 0; }
+.avatar-add-panel .picker .picker-more { text-align: center; margin-top: 4px; }
 .panel h2, .section h2 { margin: 0 0 var(--space-2); font-size: 16px; font-weight: 650; }
 .page-head p, .lede { margin: 6px 0 0; color: var(--text-secondary); }
 
@@ -1394,6 +1396,16 @@ a.tab { display: inline-flex; align-items: center; gap: 6px; text-decoration: no
   box-shadow: var(--shadow);
 }
 .unity-open-dialog > .meta { margin: 0 0 var(--space-2); }
+.unity-open-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-2);
+}
+.unity-open-search { flex: 1 1 200px; min-width: 0; }
+.unity-open-bulk { display: flex; align-items: center; gap: var(--space-1); flex: 0 0 auto; }
+.unity-open-bulk .button { padding: 6px 10px; font-size: 13px; }
 .unity-open-list { margin: 0 0 var(--space-3); }
 .unity-open-list li { padding: 4px 0; }
 .unity-open-list .meta { flex: 0 0 auto; }
@@ -1422,8 +1434,33 @@ a.tab { display: inline-flex; align-items: center; gap: 6px; text-decoration: no
 .import-wizard h2 { margin: 0 0 var(--space-2); font-size: 18px; }
 .import-wizard > p { margin: 0 0 var(--space-3); line-height: 1.6; }
 .import-wizard > .import-wizard-step { margin: 0 0 2px; }
+.import-compare-wrap { position: relative; }
+.import-compare-wrap::before,
+.import-compare-wrap::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 24px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--motion) ease;
+  z-index: 1;
+}
+.import-compare-wrap::before {
+  left: 0;
+  background: linear-gradient(to right, var(--surface), transparent);
+  box-shadow: inset 8px 0 8px -8px rgba(0, 0, 0, 0.16);
+}
+.import-compare-wrap::after {
+  right: 0;
+  background: linear-gradient(to left, var(--surface), transparent);
+  box-shadow: inset -8px 0 8px -8px rgba(0, 0, 0, 0.16);
+}
+.import-compare-wrap[data-more-start]::before { opacity: 1; }
+.import-compare-wrap[data-more-end]::after { opacity: 1; }
 .import-compare-scroll { overflow-x: auto; }
-.import-compare { width: 100%; border-collapse: collapse; font-size: 13px; }
+.import-compare { width: 100%; min-width: 520px; border-collapse: collapse; font-size: 13px; }
 .import-compare th, .import-compare td { padding: 5px var(--space-2); border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle; }
 .import-compare thead th { padding-bottom: var(--space-2); vertical-align: bottom; }
 .import-compare thead th:first-child { color: var(--text-secondary); font-size: 12px; font-weight: 600; }
@@ -1528,7 +1565,8 @@ a.tab { display: inline-flex; align-items: center; gap: 6px; text-decoration: no
 }
 .right-panel-tab:hover { background: var(--hover); color: var(--text); }
 /* 選択中のタブも縮むが、名前の頭と × は残す。長いタイトルが帯を占めて、ほかのタブを隠さないため。 */
-.right-panel-tab.active { min-width: 72px; background: var(--surface); color: var(--text); font-weight: 650; box-shadow: 0 0 0 1px var(--line), 0 1px 2px rgba(0, 0, 0, 0.04); }
+.right-panel-tab.active { min-width: 92px; background: var(--surface); color: var(--text); font-weight: 650; box-shadow: 0 0 0 1px var(--line), 0 1px 2px rgba(0, 0, 0, 0.04); }
+.right-panel-tab[data-tab-kind="web"].active { min-width: 124px; }
 .right-panel-tab [role=tab] {
   display: inline-flex;
   align-items: center;
@@ -1564,15 +1602,69 @@ a.tab { display: inline-flex; align-items: center; gap: 6px; text-decoration: no
 .right-panel-tab:hover .right-panel-tab-close,
 .right-panel-tab.active .right-panel-tab-close,
 .right-panel-tab-close:focus-visible { opacity: 1; }
-/* 狭いヘッダーでは、選んでいないタブをアイコンだけにし、× も置かない。名前の1文字だけが切れて残ると読めず、
-   × はアイコンと押し間違えるため。名前は title と読み上げに残し、閉じるときは選んでから閉じる。 */
+.right-panel-tabs.detaching { cursor: copy; }
+.right-panel-tab.dragging { opacity: 0.72; }
+.right-panel-tab.detaching { opacity: 0.45; outline: 1px dashed var(--text-secondary); outline-offset: -1px; }
+.right-panel-tab-index {
+  flex: 0 0 auto;
+  font-size: 11px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  padding: 2px 4px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-secondary);
+}
+.right-panel-tab.active .right-panel-tab-index { color: var(--text); }
+.right-panel-detach-hint {
+  position: fixed;
+  top: 12px;
+  inset-inline: 0;
+  margin-inline: auto;
+  width: fit-content;
+  max-width: calc(100vw - 32px);
+  z-index: 60;
+  padding: 6px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--text-secondary);
+  box-shadow: var(--shadow);
+  font-size: 12px;
+  font-weight: 600;
+  pointer-events: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.right-panel-detach-hint.is-detach {
+  background: var(--button);
+  border-color: var(--button);
+  color: var(--button-text);
+}
+/* 狭いヘッダーでは、選んでいない固定タブ（プレビュー・ファイル）をアイコンだけにし、× も置かない。
+   Web タブはアイコンが共通の地球儀になるため、狭い幅でも短いラベル（と複数時の番号）を残して判別できるようにする。
+   400px 以上（浮遊既定 420px・ドッキング既定 480px の内側幅を含む）では、すべての非アクティブタブに名前と × を出す。 */
 .right-panel-tab:not(.active) { justify-content: center; }
 .right-panel-tab:not(.active) [role=tab] { padding: 6px 10px; }
 .right-panel-tab:not(.active) .right-panel-tab-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .right-panel-tab:not(.active) .right-panel-tab-close { display: none; }
-@container (min-width: 480px) {
-  .right-panel-tab:not(.active) { min-width: 72px; justify-content: flex-start; }
-  .right-panel-tab:not(.active) [role=tab] { padding: 6px 4px 6px 10px; }
+.right-panel-tab[data-tab-kind="web"]:not(.active) {
+  min-width: 104px;
+  max-width: 160px;
+  justify-content: flex-start;
+}
+.right-panel-tab[data-tab-kind="web"]:not(.active) [role=tab] { padding: 6px 8px; gap: 5px; }
+.right-panel-tab[data-tab-kind="web"]:not(.active) .right-panel-tab-label {
+  position: static;
+  width: auto;
+  height: auto;
+  clip-path: none;
+}
+@container (min-width: 400px) {
+  .right-panel-tab:not(.active) { min-width: 96px; max-width: min(240px, 100%); justify-content: flex-start; }
+  .right-panel-tab[data-tab-kind="web"]:not(.active) { min-width: 116px; }
+  .right-panel-tab:not(.active) [role=tab] { padding: 6px 4px 6px 10px; gap: 6px; }
   .right-panel-tab:not(.active) .right-panel-tab-label { position: static; width: auto; height: auto; clip-path: none; }
   .right-panel-tab:not(.active) .right-panel-tab-close { display: inline-grid; }
 }
@@ -1754,8 +1846,7 @@ a.tab { display: inline-flex; align-items: center; gap: 6px; text-decoration: no
 .right-panel-float-edge.edge-sw { left: 0; bottom: 0; width: 14px; height: 14px; cursor: nesw-resize; }
 .right-panel-float.moving > .right-panel.floating { box-shadow: 0 8px 28px rgba(0, 0, 0, 0.16); }
 .right-panel-float.moving > .right-panel.floating > .right-panel-head { cursor: grabbing; }
-/* 何も選んでいないプレビュー: 右上の小さな案内。動かせず、大きさも変えない（floatingPanel.ts の compactFloatRect）。 */
-.right-panel-float.compact > .right-panel.floating > .right-panel-head { cursor: default; padding-left: var(--space-2); }
+/* 何も選んでいないプレビュー: 右上の小さな案内。ドラッグとつまみで退避でき、大きさは固定（floatingPanel.ts）。 */
 .right-panel-float.compact .right-panel-body { overflow: hidden; }
 body.right-panel-moving { user-select: none; }
 .item.item-unpublished > .thumb,
@@ -1785,7 +1876,17 @@ body.right-panel-moving { user-select: none; }
 .knowledge-item-name .badge { margin-left: 0; }
 .knowledge-item-sub { overflow: hidden; color: var(--text-secondary); font-size: 12px; font-weight: 400; white-space: nowrap; text-overflow: ellipsis; }
 .knowledge-empty { margin: 0; padding: 8px 10px; }
-.knowledge-editor { margin-bottom: 0; }
+.knowledge-list button.knowledge-more {
+  align-items: center;
+  justify-content: center;
+  margin: var(--space-2) auto var(--space-1);
+  padding: 6px 12px;
+  font-size: 13px;
+}
+.knowledge-editor {
+  margin-bottom: 0;
+  scroll-margin-top: calc(var(--topbar-height, 0px) + var(--settings-nav-h, 0px) + 12px);
+}
 .knowledge-editor-head { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: var(--space-2); }
 .knowledge-dirty { color: var(--warn); font-size: 12px; }
 .alias-editor {
@@ -2584,10 +2685,31 @@ details.generic summary { cursor: pointer; color: var(--text-secondary); }
 .exclusion-filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(130px, .4fr); gap: 12px; margin-top: 12px; }
 .exclusion-list { list-style: none; padding: 0; margin: 0; max-height: 480px; overflow-y: auto; }
 .exclusion-list li { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--line); }
-.exclusion-list li > div { min-width: 0; }
+.exclusion-list li > div:first-child { flex: 1 1 auto; min-width: 0; }
+.exclusion-actions { display: flex; align-items: center; gap: var(--space-2); flex: 0 0 auto; }
+.exclusion-more { margin-top: var(--space-3); }
 .exclusion-list strong { display: block; overflow-wrap: anywhere; font-size: 13px; }
 .exclusion-list .meta { display: block; font-size: 12px; }
 .exclusion-list .button { flex: 0 0 auto; }
+.existing-preview-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin: var(--space-2) 0 var(--space-3);
+}
+.existing-status-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.existing-bulk-actions { flex: 0 0 auto; }
+.existing-preview-panel .file-list li { padding: 10px 0; }
+.existing-preview-panel .file-list li > div { width: 100%; min-width: 0; }
+.existing-preview-panel .file-list li .meta { margin: 2px 0 6px; }
+.existing-preview-panel .file-list select { max-width: 100%; }
 @media (max-width: 760px) { .exclusion-filters { grid-template-columns: 1fr; } }
 
 /* Browser controls are used in their own window, on the browser page and in the right panel. */

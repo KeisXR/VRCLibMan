@@ -65,9 +65,16 @@ export function SettingsPage() {
   const [loadingSettings, setLoadingSettings] = useState(true);
   const [loadErrors, setLoadErrors] = useState<Record<string, string>>({});
 
+  const remoteAutoSync = Boolean(settings?.remoteAutoSync);
+  const remoteLibraryFolder = settings?.remoteLibraryFolder ?? "";
   useEffect(() => {
-    if (!settings?.remoteAutoSync) return;
+    if (!remoteAutoSync) {
+      setRemoteSync(null);
+      return;
+    }
+    if (activeCategory !== "settings-library") return;
     let cancelled = false;
+    let timer: number | undefined;
     const update = () => void api.remoteSyncStatus().then(
       (next) => { if (!cancelled) setRemoteSync(next); },
       (err: unknown) => {
@@ -79,11 +86,35 @@ export function SettingsPage() {
         }
       },
     );
-    setRemoteSync(null);
-    update();
-    const timer = window.setInterval(update, 3000);
-    return () => { cancelled = true; window.clearInterval(timer); };
-  }, [settings?.remoteAutoSync, settings?.remoteLibraryFolder]);
+    const start = () => {
+      if (timer !== undefined || document.visibilityState === "hidden") return;
+      timer = window.setInterval(() => {
+        if (!cancelled && document.visibilityState !== "hidden") update();
+      }, 3000);
+    };
+    const stop = () => {
+      if (timer !== undefined) {
+        window.clearInterval(timer);
+        timer = undefined;
+      }
+    };
+    if (document.visibilityState !== "hidden") update();
+    start();
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        stop();
+      } else {
+        if (!cancelled) update();
+        start();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      cancelled = true;
+      stop();
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [remoteAutoSync, remoteLibraryFolder, activeCategory]);
 
   useEffect(() => {
     let cancelled = false;
