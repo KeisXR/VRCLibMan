@@ -173,14 +173,14 @@ export function ProjectsPage() {
   const removeProject = async (project: UnityProject) => {
     if (
       !(await confirmAction(
-        `「${project.name}」を一覧から消しますか？アバターの結び付けや専用サムネイルも外れます（プロジェクトのフォルダ自体は消えません）。`,
+        `「${project.name}」を一覧から消しますか？アバターの結び付けやサムネイルも外れます（プロジェクトのフォルダ自体は消えません）。`,
       ))
     ) {
       return;
     }
     await run(project.id, async () => {
       apply(await api.removeUnityProject(project.id));
-      notify(`「${project.name}」を一覧から消しました`);
+      notify(`${project.name} を一覧から消しました`);
     });
   };
 
@@ -192,10 +192,10 @@ export function ProjectsPage() {
     await run(project.id, async () => {
       apply(await api.linkUnityProjectAvatar(project.id, avatarId, linked));
       if (!linked) {
-        notify(`「${project.name}」から「${avatarName}」の結び付けを外しました`, () => {
+        notify(`${project.name} から ${avatarName} の結び付けを外しました`, () => {
           void run(project.id, async () => {
             apply(await api.linkUnityProjectAvatar(project.id, avatarId, true));
-            notify(`「${project.name}」と「${avatarName}」の結び付けを元に戻しました`);
+            notify(`${project.name} と ${avatarName} の結び付けを元に戻しました`);
           });
         });
       }
@@ -224,7 +224,7 @@ export function ProjectsPage() {
           <p>プロジェクトを読み込めませんでした。{error}</p>
           <div className="row-actions">
             <button className="button secondary" type="button" onClick={reload} disabled={loading}>
-              読み直す
+              もう一度読み込む
             </button>
             <button className="button secondary" type="button" onClick={() => void addProject()} disabled={busy === "add"}>
               フォルダを選んで追加
@@ -237,7 +237,7 @@ export function ProjectsPage() {
           <p>{error}</p>
           <div className="row-actions">
             <button className="button secondary" type="button" onClick={reload} disabled={loading}>
-              読み直す
+              もう一度読み込む
             </button>
           </div>
         </div>

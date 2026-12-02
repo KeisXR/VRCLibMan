@@ -56,10 +56,13 @@ export function useDownloads(): DownloadsValue {
 export function useDownloadBoard({
   notify,
   fail,
+  resolveFailure,
   refresh,
 }: {
   notify: (message: string, action?: NoticeAction, options?: NotifyOptions) => void;
   fail: (message: string) => void;
+  /** やり直しが成功したとき、そのファイルで前に出した失敗の帯を片付ける。 */
+  resolveFailure?: (message: string) => void;
   refresh: () => void;
 }): DownloadsValue {
   const [board, setBoard] = useState<DownloadBoard>(EMPTY_DOWNLOADS);
@@ -78,8 +81,14 @@ export function useDownloadBoard({
   const idleWaiters = useRef<(() => void)[]>([]);
   // 設定を確かめている間の二度押しで、同じファイルを二重に始めないため。
   const checking = useRef(new Set<string>());
-  const handlers = useRef({ notify, fail, refresh });
-  handlers.current = { notify, fail, refresh };
+  // ファイルごとに最後に出した失敗の帯の文言。成功したらそれを片付ける。
+  const failures = useRef(new Map<string, string>());
+  const handlers = useRef({ notify, fail, resolveFailure, refresh });
+  handlers.current = { notify, fail, resolveFailure, refresh };
+  const failFor = useCallback((key: string, message: string) => {
+    failures.current.set(key, message);
+    handlers.current.fail(message);
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -120,6 +129,9 @@ export function useDownloadBoard({
           fromUpdate.current.delete(key);
           invalidateRemoteProbe(target.boothId);
           setBoard((current) => finishDownload(current, target, { ok: true, path: placed || null }));
+          const failed = failures.current.get(key);
+          failures.current.delete(key);
+          if (failed !== undefined) handlers.current.resolveFailure?.(failed);
           handlers.current.notify(
             `${target.filename} をライブラリに移しました`,
             placed ? { label: "保存先を開く", run: () => reveal(placed) } : undefined,
@@ -133,14 +145,14 @@ export function useDownloadBoard({
           if (isFileGone(message) && !afterUpdate) {
             setVanished((list) => addVanished(list, { ...target, at: Date.now() }));
           } else if (isFileGone(message)) {
-            handlers.current.fail(`${target.filename}: 更新したファイルも BOOTH にありませんでした。商品ページで確かめてください`);
+            failFor(key, `${target.filename}: 更新したファイルも BOOTH にありませんでした。商品ページで確かめてください`);
           } else {
-            handlers.current.fail(message);
+            failFor(key, message);
           }
         },
       );
     },
-    [reveal],
+    [failFor, reveal],
   );
 
   // 設定が足りないときは始めず（サイドバーに失敗を残さず）、設定の該当する節へ案内する。

@@ -514,15 +514,17 @@ struct ProjectThumbBody {
     /// 真のときは画像を送らず、取得を受け付けるかだけ確認する。
     #[serde(default)]
     check_only: bool,
-    /// 手動設定のサムネイルがある場合でも上書きを許可するか（`"manual"` で確認済みのときのみ真）。
+    /// アプリの画面で選んだサムネイルを、Unity 窓からの撮影で置き換えてよいか（利用者が確認済みなら真）。
+    /// この欄を送らない古い版の Unity 拡張は確認の流れを持たないため、従来どおり置き換える。
     #[serde(default)]
-    overwrite: bool,
+    overwrite: Option<bool>,
     #[serde(default)]
     image_base64: String,
 }
 
-fn allow_manual_thumb_overwrite(manual: bool, overwrite: bool) -> bool {
-    manual && overwrite
+/// Unity 窓からの撮影が、アプリで選んだサムネイルを置き換えてよいか。自動取得では常に偽。
+fn allow_manual_thumb_overwrite(manual: bool, overwrite: Option<bool>) -> bool {
+    manual && overwrite.unwrap_or(true)
 }
 
 /// 1 回の `prepare` で受けるファイルの数の上限。
@@ -1036,9 +1038,16 @@ fn handle_json(app: &AppHandle, route: Route, body: &str) -> Result<Value, (u16,
             if !manual && !auto_on {
                 return Ok(json!({ "accept": false, "saved": false, "reason": "disabled" }));
             }
-            if !allow_overwrite
-                && current_source.as_deref() == Some(crate::project_thumb::SOURCE_MANUAL)
-            {
+            let source = if manual {
+                crate::project_thumb::SOURCE_UNITY_MANUAL
+            } else {
+                crate::project_thumb::SOURCE_UNITY
+            };
+            if crate::project_thumb::keeps_current(
+                current_source.as_deref(),
+                source,
+                allow_overwrite,
+            ) {
                 return Ok(json!({ "accept": false, "saved": false, "reason": "manual" }));
             }
             if body.check_only {
@@ -1051,11 +1060,6 @@ fn handle_json(app: &AppHandle, route: Route, body: &str) -> Result<Value, (u16,
             .map_err(|error| bad_request(&error))?;
             let prepared =
                 crate::project_thumb::prepare_bytes(&raw).map_err(|error| bad_request(&error))?;
-            let source = if manual {
-                crate::project_thumb::SOURCE_MANUAL
-            } else {
-                crate::project_thumb::SOURCE_UNITY
-            };
             let outcome = {
                 let mut connection = state
                     .db
@@ -1410,12 +1414,20 @@ mod tests {
     }
 
     #[test]
-    fn manual_thumb_requires_explicit_overwrite_flag() {
-        let default_body: ProjectThumbBody =
+    fn manual_thumb_overwrite_follows_confirmation_and_old_extensions() {
+        // 今の Unity 拡張は確認の結果を必ず送る。
+        let unconfirmed: ProjectThumbBody =
+            serde_json::from_str(r#"{"project":"C:/Plum","mode":"manual","overwrite":false}"#)
+                .unwrap();
+        assert!(!allow_manual_thumb_overwrite(true, unconfirmed.overwrite));
+        assert!(allow_manual_thumb_overwrite(true, Some(true)));
+        // 欄を送らない古い版は確認の流れを持たないので、撮影が何も起きないままにしない。
+        let old_extension: ProjectThumbBody =
             serde_json::from_str(r#"{"project":"C:/Plum","mode":"manual"}"#).unwrap();
-        assert!(!default_body.overwrite);
-        assert!(!allow_manual_thumb_overwrite(true, default_body.overwrite));
-        assert!(!allow_manual_thumb_overwrite(false, true));
-        assert!(allow_manual_thumb_overwrite(true, true));
+        assert_eq!(old_extension.overwrite, None);
+        assert!(allow_manual_thumb_overwrite(true, old_extension.overwrite));
+        // 自動取得は確認の有無によらず置き換えない。
+        assert!(!allow_manual_thumb_overwrite(false, Some(true)));
+        assert!(!allow_manual_thumb_overwrite(false, None));
     }
 }

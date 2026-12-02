@@ -164,6 +164,7 @@ export default function App() {
     errorQueueCount,
     notify,
     fail,
+    resolveFailure,
     setError,
     dismissNotice,
     dismissError,
@@ -354,7 +355,7 @@ export default function App() {
     };
   }, [builtinBrowser]);
 
-  const downloads = useDownloadBoard({ notify, fail, refresh });
+  const downloads = useDownloadBoard({ notify, fail, resolveFailure, refresh });
   // BOOTH からの受け取りは上部の帯に出さず、サイドバーの「ダウンロード」に出す。アプリ更新の再起動は待つ。
   const working = anyWorkInProgress(progressBoard) || downloads.active > 0;
   const shell = useMemo<ShellValue>(

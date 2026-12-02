@@ -64,7 +64,7 @@ export function SettingsPage() {
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [loadingSettings, setLoadingSettings] = useState(true);
   const [loadErrors, setLoadErrors] = useState<Record<string, string>>({});
-  // フォルダの手入力中に途中パスで保存・スキャンが暴発しないよう、確定（blur / Enter / 適用）まで下書きを持つ。
+  // フォルダの手入力中に途中パスで保存・スキャンが暴発しないよう、確定（blur / Enter / 「確定」）まで下書きを持つ。
   const [libraryFolderDraft, setLibraryFolderDraft] = useState<string | null>(null);
   const [remoteFolderDraft, setRemoteFolderDraft] = useState<string | null>(null);
 
@@ -153,7 +153,9 @@ export function SettingsPage() {
     }
   }
 
+  // 「選ぶ」は手入力の途中の下書きを捨ててからフォルダを選ぶ（途中のパスで確定・スキャンしない）。
   async function chooseLibrary() {
+    setLibraryFolderDraft(null);
     try {
       const folder = await chooseFolder();
       if (folder) {
@@ -164,6 +166,7 @@ export function SettingsPage() {
   }
 
   async function chooseRemoteLibrary() {
+    setRemoteFolderDraft(null);
     try {
       const path = await chooseFolder();
       if (path) applyRemoteFolder(path);
@@ -328,7 +331,7 @@ export function SettingsPage() {
                 <p>ファイルの保存先と自動整理を設定します。</p>
               </header>
               <h3 className="settings-subhead">保存先</h3>
-              <SettingRow id="settings-library-folder" label="ライブラリのフォルダ" help="ファイルの保存先を選ぶか、入力して Enter で確定すると自動でスキャンします。">
+              <SettingRow id="settings-library-folder" label="ライブラリのフォルダ" help="ファイルの保存先を選ぶか、入力して Enter を押すかほかへ移ると確定し、自動でスキャンします。">
                 <div className="inline-control">
                   <input
                     value={libraryFolderDraft ?? settings.libraryFolder}
@@ -350,10 +353,17 @@ export function SettingsPage() {
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={() => commitLibraryFolder(libraryFolderDraft)}
                     >
-                      適用
+                      確定
                     </button>
                   )}
-                  <button className="button secondary" type="button" onClick={() => void chooseLibrary()}>選ぶ</button>
+                  <button
+                    className="button secondary"
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => void chooseLibrary()}
+                  >
+                    選ぶ
+                  </button>
                 </div>
               </SettingRow>
               <SettingRow id="settings-route-downloads" label="ダウンロードを自動整理" help="自分でダウンロードしたファイルだけを商品別にライブラリへ移動します。">
@@ -368,7 +378,7 @@ export function SettingsPage() {
               </details>
 
               <h3 className="settings-subhead">リモートライブラリ</h3>
-              <SettingRow id="settings-remote-library" label="リモートライブラリ" help="ネットワークドライブやマウント済みのフォルダを指定します。入力して Enter で確定します。">
+              <SettingRow id="settings-remote-library" label="リモートライブラリ" help="ネットワークドライブやマウント済みのフォルダを指定します。入力して Enter を押すかほかへ移ると確定します。">
                 <div className="inline-control">
                   <input
                     value={remoteFolderDraft ?? settings.remoteLibraryFolder}
@@ -390,10 +400,17 @@ export function SettingsPage() {
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={() => applyRemoteFolder(remoteFolderDraft)}
                     >
-                      適用
+                      確定
                     </button>
                   )}
-                  <button className="button secondary" type="button" onClick={() => void chooseRemoteLibrary()}>選ぶ</button>
+                  <button
+                    className="button secondary"
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => void chooseRemoteLibrary()}
+                  >
+                    選ぶ
+                  </button>
                 </div>
               </SettingRow>
               <SettingRow

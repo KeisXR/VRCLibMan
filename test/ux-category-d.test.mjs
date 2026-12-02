@@ -124,17 +124,17 @@ test("Category D: D-1 through D-7 safety, feedback, prompts, progress, downloads
       assert.match(unityProjects, /の結び付けを外しました/);
       assert.match(unityProjects, /の結び付けを元に戻しました/);
 
-      assert.match(agentClients, /設定ファイルに VRCLibMan を追加します/);
-      assert.match(agentClients, /設定ファイルを書き換えて VRCLibMan を設定します/);
+      assert.match(agentClients, /設定ファイルに VRCLibMan を足します/);
       assert.match(agentClients, /設定ファイルから VRCLibMan を外します/);
-      assert.match(agentClients, /SKILL ファイルを書き込みます/);
-      assert.match(agentClients, /SKILL ファイルを削除します/);
+      assert.match(agentClients, /VRCLibMan の SKILL を入れます/);
+      assert.match(agentClients, /VRCLibMan の SKILL を外します/);
+      assert.doesNotMatch(agentClients, /SKILL ファイルを(書き込み|削除)/);
 
       assert.match(knowledgeEditor, /へ移動しますか？/);
       assert.match(knowledgeEditor, /から外しました/);
       assert.match(knowledgeEditor, /に戻しました/);
 
-      assert.match(unityBridgeRs, /overwrite:\s*bool/);
+      assert.match(unityBridgeRs, /overwrite:\s*Option<bool>/);
       assert.match(unityBridgeRs, /allow_manual_thumb_overwrite/);
       assert.match(bridgeCs, /public bool overwrite;/);
       assert.match(libraryWindowCs, /EditorUtility\.DisplayDialog/);
@@ -181,7 +181,7 @@ test("Category D: D-1 through D-7 safety, feedback, prompts, progress, downloads
         // 主ボタン「更新する」へ自動フォーカスしないこと（ダイアログ枠へフォーカス）。
         assert.equal(lastFocused === dialog, true, `expected focus on dialog, got ${lastFocused?.tagName}`);
         const buttons = [...dialog.querySelectorAll("button")].map((b) => b.textContent);
-        assert.deepEqual(buttons, ["更新する", "すべて更新する（2件）", "この商品を閉じる", "すべて閉じる"]);
+        assert.deepEqual(buttons, ["更新する", "すべて更新する（2件）", "この件は更新しない", "すべて更新しない"]);
 
         // Escape は現在の 1 件だけを閉じ、残り 1 件は残る。
         await act(async () => {
@@ -319,7 +319,7 @@ test("Category D: D-1 through D-7 safety, feedback, prompts, progress, downloads
         assert.equal(removedKey, downloadsMod.downloadKey(errTarget));
 
         const clearDoneBtn = [...document.querySelectorAll(".download-popover-head button")].find((b) => b.textContent === "完了した項目を消す");
-        const clearFailBtn = [...document.querySelectorAll(".download-popover-head button")].find((b) => b.textContent === "失敗を消す");
+        const clearFailBtn = [...document.querySelectorAll(".download-popover-head button")].find((b) => b.textContent === "失敗した項目を消す");
         assert.equal(clearDoneBtn?.disabled, false);
         assert.ok(clearFailBtn);
         await act(async () => {
@@ -436,8 +436,9 @@ test("Category D: D-1 through D-7 safety, feedback, prompts, progress, downloads
         const projectsSrc = readFileSync("src/pages/ProjectsPage.tsx", "utf8");
         assert.match(projectsSrc, /絞り込みを解除/);
         const purchasesSrc = readFileSync("src/pages/PurchasesPage.tsx", "utf8");
-        assert.match(purchasesSrc, /所持未登録のアバターも表示/);
-        assert.match(purchasesSrc, /拡張機能ポップアップの「購入履歴を読み込む」/);
+        assert.match(purchasesSrc, /未所持アバターも表示する/);
+        assert.doesNotMatch(purchasesSrc, /所持未登録/);
+        assert.match(purchasesSrc, /新しい購入履歴は、拡張機能の「購入履歴を読み込む」から更新できます/);
       } finally {
         Object.assign(api, original);
         await act(async () => root.unmount());

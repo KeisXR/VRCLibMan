@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { api } from "../api";
 import type { NoticeAction, NotifyOptions } from "../notice";
-import type { AvatarRecord, BaseBody, Knowledge } from "../types";
+import type { AvatarInput, AvatarRecord, BaseBody, Knowledge } from "../types";
 import { errorText } from "../ui";
 import { confirmAction } from "../confirm";
 
@@ -63,6 +63,27 @@ function splitAliases(text: string) {
 function matches(needle: string, ...values: (string | null | undefined)[]) {
   if (!needle) return true;
   return values.join(" ").toLowerCase().includes(needle);
+}
+
+/**
+ * 「元に戻す」で素体だけを差し替える。× を押した後に保存した別名・メモを古い値で消さないよう、
+ * その時点の対応表を読み直して、素体以外は最新の値のまま保存する。
+ */
+export async function restoreAvatarBody(
+  store: { knowledge: () => Promise<Knowledge>; saveAvatar: (avatar: AvatarInput) => Promise<string> },
+  avatarId: string,
+  baseBody: string | null,
+  displayName: string,
+): Promise<void> {
+  const latest = (await store.knowledge()).avatars.find((item) => item.id === avatarId);
+  if (!latest) throw new Error(`「${displayName}」が対応表に見つからないため、元に戻せませんでした`);
+  await store.saveAvatar({
+    id: latest.id,
+    displayName: latest.displayName,
+    baseBody,
+    aliases: latest.aliases,
+    notes: latest.notes,
+  });
 }
 
 interface Props {
@@ -246,13 +267,7 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
     }
     const restore = (targetBody: string | null, label: string) => {
       void run(async () => {
-        await api.saveAvatar({
-          id: record.id,
-          displayName: record.displayName,
-          baseBody: targetBody,
-          aliases: record.aliases,
-          notes: record.notes,
-        });
+        await restoreAvatarBody(api, record.id, targetBody, record.displayName);
         notify(label);
         onChanged();
       });

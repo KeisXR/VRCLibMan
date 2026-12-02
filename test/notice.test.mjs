@@ -167,13 +167,13 @@ test("banners: notices auto-dismiss, errors stay until closed", async () => {
     await advance(1);
     assert.equal(noticeEl(), null);
 
-    // 1秒乗り続けたら消去を取り消し、固定中バッジを出して離れても×で閉じるまで残す。
+    // 1秒乗り続けたら消去を取り消し、「表示したまま」の印を出して離れても×で閉じるまで残す。
     await act(async () => { shell.notify("取り消しの確認"); });
     await advance(2000);
     await fire(noticeEl(), "mouseover", { relatedTarget: document.body });
     await advance(1000);
     assert.equal(noticeEl()?.getAttribute("data-notice-pinned"), "true", "a 1s hover pins the notice");
-    assert.equal(noticeEl()?.querySelector(".banner-pinned-badge")?.textContent, "固定中", "pinned state has a visible badge");
+    assert.equal(noticeEl()?.querySelector(".banner-pinned-badge")?.textContent, "表示したまま", "pinned state has a visible badge");
     await fire(noticeEl(), "mouseout", { relatedTarget: document.body });
     await advance(10 * 60_000);
     assert.ok(noticeEl(), "a pinned notice stays after the mouse leaves");
@@ -269,12 +269,55 @@ test("banners: notices auto-dismiss, errors stay until closed", async () => {
     // 操作ボタン付き・常駐通知は後続の通知で失われず、新しい通知を閉じたあと再表示される。
     await act(async () => { shell.notify("後続の通知"); });
     assert.ok(noticeEl()?.textContent.includes("後続の通知"), "latest notice shows immediately");
-    assert.equal(noticeEl()?.querySelector(".banner-queue-count")?.textContent, "ほか 1 件");
+    assert.equal(noticeEl()?.querySelector(".banner-queue-count")?.textContent, "次の通知 1 件");
     await fire(noticeEl().querySelector(".banner-close"), "click");
     assert.ok(noticeEl()?.textContent.includes("次の操作"), "dismissing restores the preserved persist notice");
     await fire(noticeEl().querySelector(".banner-close"), "click");
     await fire(errorEl().querySelector(".banner-close"), "click");
     assert.equal(noticeEl(), null);
+    assert.equal(errorEl(), null);
+
+    // 同じ文言の常駐通知は積み重ねない（内蔵ブラウザがオフのままダウンロードを 3 回押したとき）。
+    for (let i = 0; i < 3; i += 1) {
+      await act(async () => { shell.notify("内蔵ブラウザを有効にしてください", { label: "設定を開く", run: () => {} }, { persist: true }); });
+    }
+    assert.equal(document.querySelectorAll(".banner.notice").length, 1);
+    assert.equal(noticeEl()?.querySelector(".banner-queue-count"), null, "duplicates are not queued");
+    await act(async () => { shell.notify("別の通知"); });
+    assert.equal(noticeEl()?.querySelector(".banner-queue-count")?.textContent, "次の通知 1 件");
+    await fire(noticeEl().querySelector(".banner-close"), "click");
+    assert.ok(noticeEl()?.textContent.includes("内蔵ブラウザを有効にしてください"));
+    await fire(noticeEl().querySelector(".banner-close"), "click");
+    assert.equal(noticeEl(), null, "only one copy was kept");
+
+    // 「元に戻す」は猶予（7 秒）のうちに戻ってきたときだけ、残りの時間だけ出し直す。
+    let undone = 0;
+    await act(async () => { shell.notify("結び付けを外しました", () => undone++); });
+    await advance(2000);
+    await act(async () => { shell.notify("割り込みの通知"); });
+    assert.ok(noticeEl()?.textContent.includes("割り込みの通知"));
+    await advance(3000);
+    assert.ok(noticeEl()?.textContent.includes("結び付けを外しました"), "the undo comes back within its grace");
+    await advance(1999);
+    assert.ok(noticeEl(), "it only keeps the rest of the grace");
+    await advance(1);
+    assert.equal(noticeEl(), null, "the undo leaves when its 7 seconds are over");
+    assert.equal(undone, 0);
+
+    // 猶予の切れた「元に戻す」は、後から出てこない（押せない）。
+    await act(async () => { shell.notify("素体から外しました", () => undone++); });
+    await act(async () => { shell.notify("長く残る通知", undefined, { persist: true }); });
+    await advance(60_000);
+    await fire(noticeEl().querySelector(".banner-close"), "click");
+    assert.equal(noticeEl(), null, "an expired undo is not shown again");
+    assert.equal(undone, 0);
+
+    // やり直しが成功したら、同じ失敗の帯を片付ける。別の失敗は残す。
+    await act(async () => { shell.fail("foo.zip: 通信に失敗しました"); });
+    await act(async () => { shell.fail("別の失敗"); });
+    await act(async () => { shell.resolveFailure("別の失敗"); });
+    assert.ok(errorEl()?.textContent.includes("foo.zip: 通信に失敗しました"), "the queued failure takes its place");
+    await act(async () => { shell.resolveFailure("foo.zip: 通信に失敗しました"); });
     assert.equal(errorEl(), null);
   } finally {
     if (root) await act(async () => root.unmount());

@@ -36,7 +36,14 @@ type DialogState =
   | { step: "setup"; list: UnityPackageList; boothId: string | null; entries: string[]; missing: boolean }
   | { step: "loose"; list: UnityPackageList; boothId: string | null; entries: string[]; mode: UnityLaunchMode; missing: boolean }
   | { step: "target"; list: UnityPackageList; boothId: string | null; entries: string[]; instances: UnityInstance[]; chosen: string | null }
-  | { step: "working"; message: string; current?: number; total?: number }
+  | {
+      step: "working";
+      message: string;
+      current?: number;
+      total?: number;
+      /** Rust の進捗の文言（件数やファイル名を含む）。画面の「…」は足さない。 */
+      fromProgress?: boolean;
+    }
   | { step: "notRunning"; message: string; projects: UnityProject[] }
   | {
       step: "review";
@@ -90,6 +97,7 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string) => vo
               message: progress.message || current.message,
               current: progress.current,
               total: progress.total,
+              fromProgress: Boolean(progress.message) || current.fromProgress,
             }
           : current,
       );
@@ -370,7 +378,10 @@ function UnityOpenDialog({
     body = (
       <>
         <h2 id="unity-open-title">Unity で開く</h2>
-        <p className="meta" role="status">{state.message}…</p>
+        <p className="meta" role="status">
+          {state.message}
+          {state.fromProgress ? "" : "…"}
+        </p>
         <ProgressTrack current={state.current ?? 0} total={state.total ?? 0} label={state.message} />
       </>
     );

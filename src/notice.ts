@@ -16,6 +16,11 @@ export interface NoticeEntry {
   action?: NoticeAction;
   /** 失敗や注意を含む通知。時間では消さず、×で閉じるまで残す。 */
   persist?: boolean;
+  /**
+   * 操作ボタンを押せる猶予の終わり（UNIX ミリ秒）。時間で消える操作ボタン付き通知にだけ付ける。
+   * 後から来た通知の下に退避したあと、これを過ぎたものはもう出さない（「元に戻す」を後から押させない）。
+   */
+  expiresAt?: number;
   /** 閉じる動きの途中。動きが終わったら取り除く。 */
   leaving?: boolean;
 }
@@ -51,6 +56,30 @@ export function noticeDuration(notice?: Pick<NoticeEntry, "action">): number {
   return notice?.action ? NOTICE_ACTION_DURATION_MS : NOTICE_DURATION_MS;
 }
 
+/** 操作ボタンを押せる猶予の終わり。時間で消える操作ボタン付き通知のときだけ返す。 */
+export function noticeExpiry(entry: Pick<NoticeEntry, "action" | "persist">, now: number): number | undefined {
+  return entry.action && entry.persist !== true ? now + NOTICE_ACTION_DURATION_MS : undefined;
+}
+
+/**
+ * 退避した通知をもう一度出せるか。猶予が切れた（または出してもすぐ消えるほどしか残っていない）ものは出さない。
+ */
+export function noticeStillValid(entry: { expiresAt?: number }, now: number): boolean {
+  return entry.expiresAt === undefined || entry.expiresAt - now >= NOTICE_RESUME_MIN_MS;
+}
+
+/** 表示を始めるときの残り時間。退避から戻った通知は猶予の残りだけ出す。 */
+export function noticeInitialRemaining(entry: Pick<NoticeEntry, "action" | "expiresAt">, now: number): number {
+  const duration = noticeDuration(entry);
+  if (entry.expiresAt === undefined) return duration;
+  return Math.min(duration, Math.max(0, entry.expiresAt - now));
+}
+
+/** 待機キューのうち、まだ出せる件数。 */
+export function liveQueueCount(queue: readonly { expiresAt?: number }[], now: number): number {
+  return queue.filter((item) => noticeStillValid(item, now)).length;
+}
+
 /** 上書きで失われると困る通知（操作ボタン付き・常駐通知）か。 */
 export function isImportantNotice(entry: Pick<NoticeEntry, "action" | "persist">): boolean {
   return Boolean(entry.action) || entry.persist === true;
@@ -64,27 +93,57 @@ export interface BannerSlotState<T> {
 /**
  * 新しい通知を追加する。直近の操作結果がすぐ読めるよう新しい通知を前面に出しつつ、
  * 表示中だった操作ボタン付き・常駐通知は失わないよう待機スタックへ退避する（表示スロットは 1 つに保つ）。
+ * 同じ文言の通知は積み重ねず、新しい 1 件に置き換える。猶予の切れた操作ボタン付き通知は退避しない。
  */
 export function enqueueNotice(
   state: BannerSlotState<NoticeEntry>,
   incoming: NoticeEntry,
+  now: number = Date.now(),
 ): BannerSlotState<NoticeEntry> {
-  if (!state.current || state.current.leaving || !isImportantNotice(state.current)) {
-    return { current: incoming, queue: state.queue };
+  const rest = state.queue.filter((item) => item.message !== incoming.message && noticeStillValid(item, now));
+  const current = state.current;
+  if (
+    !current ||
+    current.leaving ||
+    !isImportantNotice(current) ||
+    current.message === incoming.message ||
+    !noticeStillValid(current, now)
+  ) {
+    return { current: incoming, queue: rest };
   }
-  const queue = [state.current, ...state.queue].slice(0, MAX_QUEUED_NOTICES);
+  const queue = [current, ...rest].slice(0, MAX_QUEUED_NOTICES);
   return { current: incoming, queue };
 }
 
-/** 表示中の通知が取り除かれたとき、待機キューの先頭があれば次に出す。 */
-export function advanceBanner<T extends Numbered>(
+/** 表示中の通知が取り除かれたとき、待機キューの先頭（猶予の切れたものは飛ばす）があれば次に出す。 */
+export function advanceBanner<T extends Numbered & { expiresAt?: number }>(
   state: BannerSlotState<T>,
   id: number,
+  now: number = Date.now(),
 ): BannerSlotState<T> {
   if (!state.current || state.current.id !== id) return state;
-  if (state.queue.length === 0) return { current: null, queue: state.queue };
-  const [next, ...rest] = state.queue;
+  const queue = state.queue.filter((item) => noticeStillValid(item, now));
+  if (queue.length === 0) return { current: null, queue };
+  const [next, ...rest] = queue;
   return { current: next, queue: rest };
+}
+
+/**
+ * 同じ文言の失敗の帯を片付ける（やり直しが成功したときなど）。
+ * 表示中なら閉じる（動きがあるときは `leaving` を付け、無いときは次へ進める）。待機中なら取り除く。
+ */
+export function resolveError(
+  state: BannerSlotState<ErrorEntry>,
+  message: string,
+  motion: boolean,
+): BannerSlotState<ErrorEntry> {
+  const queue = state.queue.filter((item) => item.message !== message);
+  const current = state.current;
+  if (current && current.message === message && !current.leaving) {
+    const next = { current, queue };
+    return motion ? { current: leaveIfCurrent(current, current.id), queue } : advanceBanner(next, current.id);
+  }
+  return queue.length === state.queue.length ? state : { current, queue };
 }
 
 /**

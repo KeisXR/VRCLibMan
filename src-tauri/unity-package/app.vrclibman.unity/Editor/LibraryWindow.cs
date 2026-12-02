@@ -197,17 +197,18 @@ namespace VRCLibMan.Editor
                 }
                 else if (result != null && !overwrite && result.reason == "manual")
                 {
+                    // アプリの画面で選んだ画像があるときだけ聞く。この窓で前に撮った画像は聞かずに置き換える。
                     if (EditorUtility.DisplayDialog(
-                        "サムネイルを上書きしますか？",
-                        "このプロジェクトには手動で設定したサムネイルがあります。いまのシーンで上書きしますか？",
-                        "上書きする",
+                        "VRCLibMan で選んだサムネイルがあります",
+                        "いまのシーンの画像に置き換えますか？",
+                        "置き換える",
                         "キャンセル"))
                     {
                         SendProjectThumb(imageBase64, true);
                     }
                     else
                     {
-                        doneNote = "手動で設定したサムネイルをそのまま残しました。";
+                        doneNote = "VRCLibMan で選んだサムネイルをそのまま残しました。";
                     }
                 }
             });

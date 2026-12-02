@@ -86,7 +86,7 @@ export function AgentClients({ onNotify, onFail }: { onNotify: (message: string,
     const names = pending.map((item) => item.label).join("、");
     if (
       !(await confirmAction(
-        `${pending.length} 件の AI エージェント（${names}）の設定ファイルに VRCLibMan を追加します。書き換える前の内容は「.vrclibman-backup」として残します。続けますか？`,
+        `${pending.length} 件の AI エージェント（${names}）の設定ファイルに VRCLibMan を足します。書き換える前の内容は「.vrclibman-backup」として残します。続けますか？`,
       ))
     ) {
       return;
@@ -110,7 +110,7 @@ export function AgentClients({ onNotify, onFail }: { onNotify: (message: string,
   async function updateConfig(target: AgentClient, enable: boolean) {
     const pathNote = target.configPath ? `\n対象: ${target.configPath}` : "";
     const message = enable
-      ? `${target.label} の設定ファイルを書き換えて VRCLibMan を設定します。書き換える前の内容は「.vrclibman-backup」として残します。${pathNote}\n続けますか？`
+      ? `${target.label} の設定ファイルに VRCLibMan を足します。書き換える前の内容は「.vrclibman-backup」として残します。${pathNote}\n続けますか？`
       : `${target.label} の設定ファイルから VRCLibMan を外します。書き換える前の内容は「.vrclibman-backup」として残します。${pathNote}\n続けますか？`;
     if (!(await confirmAction(message))) return;
     void run(async () =>
@@ -124,8 +124,8 @@ export function AgentClients({ onNotify, onFail }: { onNotify: (message: string,
 
   async function updateSkill(target: AgentClient, enable: boolean) {
     const message = enable
-      ? `${target.label} のフォルダに VRCLibMan の SKILL ファイルを書き込みます。続けますか？`
-      : `${target.label} から VRCLibMan の SKILL ファイルを削除します。続けますか？`;
+      ? `${target.label} に VRCLibMan の SKILL を入れます。続けますか？`
+      : `${target.label} から VRCLibMan の SKILL を外します。続けますか？`;
     if (!(await confirmAction(message))) return;
     void run(async () =>
       changeMessage(

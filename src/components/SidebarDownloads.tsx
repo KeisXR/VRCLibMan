@@ -6,7 +6,7 @@ import { DownloadIcon } from "./navIcons";
 
 /**
  * サイドバー下部の「ダウンロード」。押すと、受け取り中と終わったファイルの一覧を上に開く。
- * 一覧はアプリを閉じるまで残り、「完了した項目を消す」で片付ける。
+ * 一覧はアプリを閉じるまで残り、「完了した項目を消す」「失敗した項目を消す」で片付ける。
  */
 export function SidebarDownloads({ compact }: { compact: boolean }) {
   const { board, active, start, clearFinished, clearFailed, removeEntry, reveal } = useDownloads();
@@ -70,7 +70,7 @@ export function SidebarDownloads({ compact }: { compact: boolean }) {
               </button>
               {failedCount > 0 && (
                 <button type="button" onClick={clearFailed}>
-                  失敗を消す
+                  失敗した項目を消す
                 </button>
               )}
             </div>

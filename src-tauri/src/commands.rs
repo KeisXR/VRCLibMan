@@ -1030,7 +1030,7 @@ fn prepare_packages_taking_progress(
                 guard.update(
                     0,
                     0,
-                    crate::progress::counted_message("Unity パッケージにしています", 1, 1, name),
+                    crate::progress::step_message("Unity パッケージにしています", 1, 1, name),
                 );
             }
             let place = crate::unity_wrap::destination(&folder, name)
@@ -1064,7 +1064,7 @@ fn prepare_packages_taking_progress(
                     guard.update(
                         current,
                         if total_u32 > 1 { total_u32 } else { 0 },
-                        crate::progress::counted_message(
+                        crate::progress::step_message(
                             "zip から取り出しています",
                             current + 1,
                             total_u32,

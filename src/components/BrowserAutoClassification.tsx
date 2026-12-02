@@ -232,7 +232,7 @@ export function BrowserAutoClassification({ railInset = 0 }: { railInset?: numbe
           </div>
         </div>
         <p className="meta">
-          残り{items.length}件{skippedIds.length > 0 ? `（後回し ${skippedIds.length}件）` : ""}。確定すると、再ダウンロード時の確認を省略します。
+          残り {items.length} 件{skippedIds.length > 0 ? `（後回し ${skippedIds.length} 件）` : ""}。確定すると、再ダウンロード時の確認を省略します。
         </p>
         <p className="meta" role="status">
           {suggestion?.source ? `${SUGGESTION_SOURCE_LABEL[suggestion.source]}違っていたら選び直してください。` : "種類と分類先を選んでください。"}
@@ -270,11 +270,11 @@ export function BrowserAutoClassification({ railInset = 0 }: { railInset?: numbe
           <button className="button primary" type="button" disabled={busy || !autoClassificationReady(kind, genre) || (kind === "asset" && (loadingAvatars || !!avatarError))} onClick={() => void save()}>{busy ? "保存中…" : "分類を確定"}</button>
           {activeItems.length > 1 ? (
             <>
-              <button type="button" className="button secondary" disabled={busy} onClick={postponeCurrent}>この1件を後回し</button>
-              <button type="button" className="button" disabled={busy} onClick={postponeAll}>すべて後で分類する</button>
+              <button type="button" className="button secondary" disabled={busy} onClick={postponeCurrent}>この商品を後回しにする</button>
+              <button type="button" className="button" disabled={busy} onClick={postponeAll}>すべて後回しにする</button>
             </>
           ) : (
-            <button type="button" className="button" disabled={busy} onClick={postponeAll}>後で分類する</button>
+            <button type="button" className="button" disabled={busy} onClick={postponeAll}>後回しにする</button>
           )}
         </div>
         <p className="meta">後回しにしても商品は登録されたままです。新しい商品が届くと再表示します。左下の「取得した商品の分類」からも再開できます。</p>

@@ -102,7 +102,7 @@ export interface ResolvedProjectThumb {
 
 /**
  * プロジェクトのサムネイル解決順:
- * 1. 専用サムネイル（手動設定 / Unity 拡張から取得）
+ * 1. プロジェクトのサムネイル（手動設定 / Unity で撮影 / Unity 拡張から取得）
  * 2. 結び付けたアバターのサムネイル
  * 3. 未設定（プレースホルダ）
  */
@@ -114,8 +114,9 @@ export function resolveProjectThumb(
     const base = mediaSrc(project.thumbnailPath, null);
     if (base) {
       const src = project.thumbnailVersion != null ? `${base}?v=${project.thumbnailVersion}` : base;
-      const source = project.thumbnailSource === "unity" ? "unity" : "manual";
-      return { src, source, label: source === "unity" ? "Unity 拡張で取得" : "手動設定" };
+      if (project.thumbnailSource === "unity") return { src, source: "unity", label: "Unity 拡張で取得" };
+      if (project.thumbnailSource === "unity_manual") return { src, source: "unity", label: "Unity で撮影" };
+      return { src, source: "manual", label: "手動設定" };
     }
   }
   for (const linked of project.avatars) {

@@ -726,10 +726,10 @@ function PurchaseSummaryView({ changes }: { changes: number }) {
         <p className="empty">この期間の購入はありません。</p>
       ) : visibleGroups.length === 0 ? (
         <div className="empty">
-          <p>所持しているアバターに当てはまる購入がありません。所持未登録のアバターを含めると表示されます。</p>
+          <p>所持しているアバターに当てはまる購入がありません。未所持アバターを含めると表示されます。</p>
           <div className="row-actions">
             <button className="button secondary" type="button" onClick={() => setIncludeUnowned(true)}>
-              所持未登録のアバターも表示
+              未所持アバターも表示する
             </button>
           </div>
         </div>
@@ -872,7 +872,7 @@ export function PurchasesPage({ view, group }: { view: PurchaseView; group?: str
           <p className="meta">
             BOOTH で購入した注文を、新しい順に並べます。
             {status?.lastReadAt ? ` 最後に読み込んだ日時: ${formatReadAt(status.lastReadAt)}` : ""}
-            {!builtinBrowser && status && !empty ? " 新しい購入履歴は、ブラウザの拡張機能ポップアップの「購入履歴を読み込む」から更新できます。" : ""}
+            {!builtinBrowser && status && !empty ? " 新しい購入履歴は、拡張機能の「購入履歴を読み込む」から更新できます。" : ""}
           </p>
         </div>
         <div className="row-actions">

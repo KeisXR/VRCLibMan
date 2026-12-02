@@ -107,10 +107,10 @@ test("acquisition classification defers, retries failed saves, and classifies mu
     assert.equal(await evaluate("document.querySelector('.auto-avatar-chip').textContent"), 'マヌカ×');
     assert.equal(await evaluate("document.querySelector('.browser-auto-product-meta').textContent.includes('見本ショップ')"), true);
     assert.equal(await evaluate("document.querySelector('.browser-auto-progress').textContent"), '1 / 2 件');
-    await clickText('この1件を後回し');
+    await clickText('この商品を後回しにする');
     assert.equal(await evaluate("document.querySelector('dialog').open"), true, "skipping one item keeps the queue open");
     assert.equal(await evaluate("document.querySelector('dialog p').textContent"), '見本のワールド');
-    await clickText('後で分類する');
+    await clickText('後回しにする');
     assert.equal(await evaluate("document.querySelector('dialog').open"), false);
     assert.equal(await evaluate("window.autoFixture.pending.length"), 2);
     await clickText('取得した商品の分類（2件）');
@@ -178,14 +178,14 @@ test("acquisition classification defers, retries failed saves, and classifies mu
     assert.equal(await evaluate("document.querySelector('.browser-auto-resume').textContent"), "取得した商品の分類（2件）");
 
     await reloadPending([hair, texture, fresh]);
-    await waitFor("document.querySelector('dialog')?.open === true && document.body.innerText.includes('残り3件')", "a new product after Escape did not reopen");
+    await waitFor("document.querySelector('dialog')?.open === true && document.body.innerText.includes('残り 3 件')", "a new product after Escape did not reopen");
     assert.equal(await evaluate("document.querySelector('.browser-auto-resume') === null"), true);
     assert.equal(await evaluate("window.autoFixture.saved.length"), 2, "reopening must not classify on its own");
-    await clickText("すべて後で分類する");
+    await clickText("すべて後回しにする");
     assert.equal(await evaluate("document.querySelector('dialog').open"), false);
     assert.equal(await evaluate("document.querySelector('.browser-auto-resume').textContent"), "取得した商品の分類（3件）");
     await reloadPending([hair, texture, fresh, { boothId: "678901", title: "見本の次の商品" }]);
-    await waitFor("document.querySelector('dialog')?.open === true && document.body.innerText.includes('残り4件')", "a new product after 後で分類する did not reopen");
+    await waitFor("document.querySelector('dialog')?.open === true && document.body.innerText.includes('残り 4 件')", "a new product after すべて後回しにする did not reopen");
 
     await evaluate("window.autoFixture.holdSave = true");
     try {

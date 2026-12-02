@@ -5,6 +5,7 @@ import {
   holdNoticeClock,
   noticeDuration,
   noticeExpired,
+  noticeInitialRemaining,
   noticeRemaining,
   noticeTimer,
   pinNoticeClock,
@@ -67,7 +68,7 @@ export function NoticeBanner({
   const deadline = useRef<number | null>(null);
   const pinTimer = useRef<number | null>(null);
   const [pinned, setPinned] = useState(false);
-  const { id, message, persist } = notice;
+  const { id, message, persist, expiresAt } = notice;
   const duration = noticeDuration(notice);
   const removed = useCallback(() => onRemoved?.(id), [id, onRemoved]);
   const motion = useTopbarMotion(notice.leaving, removed);
@@ -115,7 +116,13 @@ export function NoticeBanner({
       setTimer(null);
       return;
     }
-    clock.current = startNoticeClock(duration, Date.now(), windowInactive() ? ["inactive"] : []);
+    // 退避から戻った操作ボタン付き通知は、押せる猶予の残りだけ出す。
+    const now = Date.now();
+    clock.current = startNoticeClock(
+      noticeInitialRemaining({ action: notice.action, expiresAt }, now),
+      now,
+      windowInactive() ? ["inactive"] : [],
+    );
     schedule();
     const onActivity = () => change("inactive", windowInactive());
     document.addEventListener("visibilitychange", onActivity);
@@ -127,7 +134,7 @@ export function NoticeBanner({
       clock.current = null;
     };
     // 新しい通知（id が変わる）ごとに数え直す。
-  }, [id, persist, duration, schedule, change, clearPinTimer]);
+  }, [id, persist, duration, expiresAt, schedule, change, clearPinTimer]);
 
   const onMouseEnter = () => {
     change("hover", true);
@@ -164,8 +171,12 @@ export function NoticeBanner({
       onBlur={onBlur}
     >
       <span className="banner-message">{message}</span>
-      {pinned && <span className="badge banner-pinned-badge" title="マウスを乗せ続けたため表示を固定しています">固定中</span>}
-      {queuedCount > 0 && <span className="banner-queue-count">ほか {queuedCount} 件</span>}
+      {pinned && (
+        <span className="badge banner-pinned-badge" title="マウスを乗せ続けたので、×で閉じるまで表示したままにしています">
+          表示したまま
+        </span>
+      )}
+      {queuedCount > 0 && <span className="banner-queue-count">次の通知 {queuedCount} 件</span>}
       {notice.action && (
         <button className="button" type="button" onClick={() => onAction(notice)}>
           {notice.action.label}
@@ -196,7 +207,7 @@ export function ErrorBanner({
   return (
     <div {...motion} className="banner error" role="alert" data-error-id={error.id}>
       <span className="banner-message">{error.message}</span>
-      {queuedCount > 0 && <span className="banner-queue-count">ほか {queuedCount} 件</span>}
+      {queuedCount > 0 && <span className="banner-queue-count">ほかのエラー {queuedCount} 件</span>}
       <CloseButton onClick={() => onDismiss(error.id)} />
     </div>
   );

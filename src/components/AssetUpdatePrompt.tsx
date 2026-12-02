@@ -103,11 +103,11 @@ function PromptBox({
             </button>
           )}
           <button className="button" type="button" onClick={onClose}>
-            {others > 0 ? "この商品を閉じる" : "閉じる"}
+            {others > 0 ? "この件は更新しない" : "閉じる"}
           </button>
           {others > 0 && (
             <button className="button" type="button" onClick={onCloseAll}>
-              すべて閉じる
+              すべて更新しない
             </button>
           )}
         </div>
