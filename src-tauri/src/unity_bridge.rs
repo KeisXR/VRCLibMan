@@ -511,11 +511,18 @@ struct ProjectThumbBody {
     /// `"manual"`（窓のボタンから撮影）または `"auto"`（アップロード時の自動取得）。
     #[serde(default)]
     mode: String,
-    /// 真のときは画像を送らず、自動取得を受け付けるかだけ確認する。
+    /// 真のときは画像を送らず、取得を受け付けるかだけ確認する。
     #[serde(default)]
     check_only: bool,
+    /// 手動設定のサムネイルがある場合でも上書きを許可するか（`"manual"` で確認済みのときのみ真）。
+    #[serde(default)]
+    overwrite: bool,
     #[serde(default)]
     image_base64: String,
+}
+
+fn allow_manual_thumb_overwrite(manual: bool, overwrite: bool) -> bool {
+    manual && overwrite
 }
 
 /// 1 回の `prepare` で受けるファイルの数の上限。
@@ -1008,26 +1015,31 @@ fn handle_json(app: &AppHandle, route: Route, body: &str) -> Result<Value, (u16,
             let body: ProjectThumbBody =
                 serde_json::from_str(body).map_err(|_| bad_request("指定を読めません"))?;
             let manual = body.mode.trim() == "manual";
+            let allow_overwrite = allow_manual_thumb_overwrite(manual, body.overwrite);
             let project = find_project(app, &body.project)?;
             let state = app.state::<crate::AppState>();
-            if !manual {
-                let (auto_on, current_source) = {
-                    let connection = state
-                        .db
-                        .lock()
-                        .map_err(|_| internal("データベースをロックできません".into()))?;
-                    (
-                        auto_thumb_enabled(&connection).map_err(internal)?,
-                        db::unity_project_thumbnail_source(&connection, &project.id)
-                            .map_err(internal)?,
-                    )
-                };
-                if !auto_on {
-                    return Ok(json!({ "accept": false, "saved": false, "reason": "disabled" }));
-                }
-                if current_source.as_deref() == Some(crate::project_thumb::SOURCE_MANUAL) {
-                    return Ok(json!({ "accept": false, "saved": false, "reason": "manual" }));
-                }
+            let (auto_on, current_source) = {
+                let connection = state
+                    .db
+                    .lock()
+                    .map_err(|_| internal("データベースをロックできません".into()))?;
+                (
+                    if manual {
+                        true
+                    } else {
+                        auto_thumb_enabled(&connection).map_err(internal)?
+                    },
+                    db::unity_project_thumbnail_source(&connection, &project.id)
+                        .map_err(internal)?,
+                )
+            };
+            if !manual && !auto_on {
+                return Ok(json!({ "accept": false, "saved": false, "reason": "disabled" }));
+            }
+            if !allow_overwrite
+                && current_source.as_deref() == Some(crate::project_thumb::SOURCE_MANUAL)
+            {
+                return Ok(json!({ "accept": false, "saved": false, "reason": "manual" }));
             }
             if body.check_only {
                 return Ok(json!({ "accept": true, "saved": false, "reason": "" }));
@@ -1056,7 +1068,7 @@ fn handle_json(app: &AppHandle, route: Route, body: &str) -> Result<Value, (u16,
                     &project.path,
                     &prepared,
                     source,
-                    manual,
+                    allow_overwrite,
                 )
                 .map_err(internal)?
             };
@@ -1395,5 +1407,15 @@ mod tests {
         std::fs::write(&manifest, "{ broken").unwrap();
         assert!(add_to_project_manifest(&project, pkg).is_err());
         assert_eq!(std::fs::read_to_string(&manifest).unwrap(), "{ broken");
+    }
+
+    #[test]
+    fn manual_thumb_requires_explicit_overwrite_flag() {
+        let default_body: ProjectThumbBody =
+            serde_json::from_str(r#"{"project":"C:/Plum","mode":"manual"}"#).unwrap();
+        assert!(!default_body.overwrite);
+        assert!(!allow_manual_thumb_overwrite(true, default_body.overwrite));
+        assert!(!allow_manual_thumb_overwrite(false, true));
+        assert!(allow_manual_thumb_overwrite(true, true));
     }
 }

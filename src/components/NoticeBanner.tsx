@@ -44,17 +44,20 @@ function NoticeTimerBar({ timer }: { timer: NoticeTimer }) {
 }
 
 /**
- * 情報通知。`persist` でなければ3秒で消え、下端のシークバーで残りを示す。
+ * 情報通知。`persist` でなければ通常 3 秒・操作ボタン付きは 7 秒で消え、下端のシークバーで残りを示す。
  * マウスが上にある間、通知内のボタンにフォーカスがある間、画面が隠れている間は止まる。
  * マウスが NOTICE_PIN_HOVER_MS 乗り続けたら消去を取り消し、×で閉じるまで残す。
  */
 export function NoticeBanner({
   notice,
+  queuedCount = 0,
   onDismiss,
   onAction,
   onRemoved,
 }: {
   notice: NoticeEntry;
+  /** 待機中の後続通知数。1 件以上あるとき控えめに添える。 */
+  queuedCount?: number;
   onDismiss: (id: number) => void;
   onAction: (notice: NoticeEntry) => void;
   /** 閉じる動きが終わったときに呼ぶ。 */
@@ -65,15 +68,16 @@ export function NoticeBanner({
   const pinTimer = useRef<number | null>(null);
   const [pinned, setPinned] = useState(false);
   const { id, message, persist } = notice;
+  const duration = noticeDuration(notice);
   const removed = useCallback(() => onRemoved?.(id), [id, onRemoved]);
   const motion = useTopbarMotion(notice.leaving, removed);
   // シークバーは時計が変わるたびに置き直す（key を変えて CSS の動きを最初から）。
   const [timer, setTimer] = useState<{ key: number; value: NoticeTimer } | null>(null);
   const syncTimer = useCallback(() => {
     const current = clock.current;
-    const value = current ? noticeTimer(current, Date.now()) : null;
+    const value = current ? noticeTimer(current, Date.now(), duration) : null;
     setTimer((previous) => (value ? { key: (previous?.key ?? 0) + 1, value } : null));
-  }, []);
+  }, [duration]);
 
   const clearPinTimer = useCallback(() => {
     if (pinTimer.current !== null) window.clearTimeout(pinTimer.current);
@@ -105,12 +109,13 @@ export function NoticeBanner({
   );
 
   useEffect(() => {
+    setPinned(false);
     if (persist) {
       clock.current = null;
       setTimer(null);
       return;
     }
-    clock.current = startNoticeClock(noticeDuration(), Date.now(), windowInactive() ? ["inactive"] : []);
+    clock.current = startNoticeClock(duration, Date.now(), windowInactive() ? ["inactive"] : []);
     schedule();
     const onActivity = () => change("inactive", windowInactive());
     document.addEventListener("visibilitychange", onActivity);
@@ -122,7 +127,7 @@ export function NoticeBanner({
       clock.current = null;
     };
     // 新しい通知（id が変わる）ごとに数え直す。
-  }, [id, persist, schedule, change, clearPinTimer]);
+  }, [id, persist, duration, schedule, change, clearPinTimer]);
 
   const onMouseEnter = () => {
     change("hover", true);
@@ -159,6 +164,8 @@ export function NoticeBanner({
       onBlur={onBlur}
     >
       <span className="banner-message">{message}</span>
+      {pinned && <span className="badge banner-pinned-badge" title="マウスを乗せ続けたため表示を固定しています">固定中</span>}
+      {queuedCount > 0 && <span className="banner-queue-count">ほか {queuedCount} 件</span>}
       {notice.action && (
         <button className="button" type="button" onClick={() => onAction(notice)}>
           {notice.action.label}
@@ -173,10 +180,13 @@ export function NoticeBanner({
 /** 失敗の帯。時間では消さず、×で閉じるまで残す。 */
 export function ErrorBanner({
   error,
+  queuedCount = 0,
   onDismiss,
   onRemoved,
 }: {
   error: ErrorEntry;
+  /** 待機中の未読エラー数。1 件以上あるとき控えめに添える。 */
+  queuedCount?: number;
   onDismiss: (id: number) => void;
   /** 閉じる動きが終わったときに呼ぶ。 */
   onRemoved?: (id: number) => void;
@@ -184,8 +194,9 @@ export function ErrorBanner({
   const removed = useCallback(() => onRemoved?.(error.id), [error.id, onRemoved]);
   const motion = useTopbarMotion(error.leaving, removed);
   return (
-    <div {...motion} className="banner error" data-error-id={error.id}>
+    <div {...motion} className="banner error" role="alert" data-error-id={error.id}>
       <span className="banner-message">{error.message}</span>
+      {queuedCount > 0 && <span className="banner-queue-count">ほか {queuedCount} 件</span>}
       <CloseButton onClick={() => onDismiss(error.id)} />
     </div>
   );

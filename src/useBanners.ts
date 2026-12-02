@@ -1,6 +1,16 @@
 import { useCallback, useRef, useState } from "react";
 import { topbarMotionEnabled } from "./topbarMotion";
-import { dismissIfCurrent, leaveIfCurrent, type ErrorEntry, type NoticeAction, type NoticeEntry, type NotifyOptions } from "./notice";
+import {
+  advanceBanner,
+  enqueueError,
+  enqueueNotice,
+  leaveIfCurrent,
+  type BannerSlotState,
+  type ErrorEntry,
+  type NoticeAction,
+  type NoticeEntry,
+  type NotifyOptions,
+} from "./notice";
 
 /** 関数だけを渡したときは、これまでどおり「元に戻す」として出す。 */
 export function noticeAction(action?: NoticeAction | (() => void)): NoticeAction | undefined {
@@ -9,37 +19,60 @@ export function noticeAction(action?: NoticeAction | (() => void)): NoticeAction
   return action;
 }
 
+const EMPTY_NOTICE_SLOT: BannerSlotState<NoticeEntry> = { current: null, queue: [] };
+const EMPTY_ERROR_SLOT: BannerSlotState<ErrorEntry> = { current: null, queue: [] };
+
 /**
- * 画面上部の情報通知と失敗の帯の状態。どちらも出すたびに連番を振り、
- * 閉じるときは番号で照合するので、古いタイマーや古い×が新しい表示を消さない。
- * 閉じる（時間切れ・×・操作ボタン）と `leaving` を付けて閉じる動きを見せ、終わったら `remove*` で取り除く。
- * 別の帯に置き換わるときは、二つが重なって動かないよう、これまでどおりすぐ入れ替える。
+ * 画面上部の情報通知と失敗の帯の状態。
+ * - 情報通知と失敗の帯は互いに独立したスロットで保持し、`notify()` と `fail()` が相手を消さない。
+ * - 表示スロットは各 1 行ずつに抑え、操作ボタン付き・常駐通知や連続エラーは待機キューで受け継ぐ。
+ * - 出すたびに連番を振り、閉じるときは番号で照合するので、古いタイマーや古い×が新しい表示を消さない。
  */
 export function useBanners() {
-  const [notice, setNotice] = useState<NoticeEntry | null>(null);
-  const [error, setErrorEntry] = useState<ErrorEntry | null>(null);
+  const [noticeSlot, setNoticeSlot] = useState<BannerSlotState<NoticeEntry>>(EMPTY_NOTICE_SLOT);
+  const [errorSlot, setErrorSlot] = useState<BannerSlotState<ErrorEntry>>(EMPTY_ERROR_SLOT);
   const serial = useRef(0);
   const setError = useCallback((message: string | null) => {
-    setErrorEntry(message === null ? null : { id: ++serial.current, message });
+    if (message === null) {
+      setErrorSlot(EMPTY_ERROR_SLOT);
+      return;
+    }
+    const entry: ErrorEntry = { id: ++serial.current, message };
+    setErrorSlot((state) => enqueueError(state, entry));
   }, []);
   const notify = useCallback((message: string, action?: NoticeAction | (() => void), options?: NotifyOptions) => {
-    setErrorEntry(null);
-    setNotice({ id: ++serial.current, message, action: noticeAction(action), persist: options?.persist === true });
+    const entry: NoticeEntry = {
+      id: ++serial.current,
+      message,
+      action: noticeAction(action),
+      persist: options?.persist === true,
+    };
+    setNoticeSlot((state) => enqueueNotice(state, entry));
   }, []);
   const fail = useCallback((message: string) => {
-    setNotice(null);
-    setErrorEntry({ id: ++serial.current, message });
+    const entry: ErrorEntry = { id: ++serial.current, message };
+    setErrorSlot((state) => enqueueError(state, entry));
   }, []);
   const dismissNotice = useCallback(
-    (id: number) => setNotice((current) => (topbarMotionEnabled() ? leaveIfCurrent(current, id) : dismissIfCurrent(current, id))),
+    (id: number) =>
+      setNoticeSlot((state) =>
+        topbarMotionEnabled()
+          ? { current: leaveIfCurrent(state.current, id), queue: state.queue }
+          : advanceBanner(state, id),
+      ),
     [],
   );
   const dismissError = useCallback(
-    (id: number) => setErrorEntry((current) => (topbarMotionEnabled() ? leaveIfCurrent(current, id) : dismissIfCurrent(current, id))),
+    (id: number) =>
+      setErrorSlot((state) =>
+        topbarMotionEnabled()
+          ? { current: leaveIfCurrent(state.current, id), queue: state.queue }
+          : advanceBanner(state, id),
+      ),
     [],
   );
-  const removeNotice = useCallback((id: number) => setNotice((current) => dismissIfCurrent(current, id)), []);
-  const removeError = useCallback((id: number) => setErrorEntry((current) => dismissIfCurrent(current, id)), []);
+  const removeNotice = useCallback((id: number) => setNoticeSlot((state) => advanceBanner(state, id)), []);
+  const removeError = useCallback((id: number) => setErrorSlot((state) => advanceBanner(state, id)), []);
   const runNoticeAction = useCallback(
     (entry: NoticeEntry) => {
       dismissNotice(entry.id);
@@ -47,5 +80,18 @@ export function useBanners() {
     },
     [dismissNotice],
   );
-  return { notice, error, notify, fail, setError, dismissNotice, dismissError, removeNotice, removeError, runNoticeAction };
+  return {
+    notice: noticeSlot.current,
+    noticeQueueCount: noticeSlot.queue.length,
+    error: errorSlot.current,
+    errorQueueCount: errorSlot.queue.length,
+    notify,
+    fail,
+    setError,
+    dismissNotice,
+    dismissError,
+    removeNotice,
+    removeError,
+    runNoticeAction,
+  };
 }

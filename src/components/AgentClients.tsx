@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
+import { confirmAction } from "../confirm";
 import type { AgentChange, AgentClient } from "../types";
 import { errorText } from "../ui";
 import type { NotifyOptions } from "../notice";
@@ -80,7 +81,16 @@ export function AgentClients({ onNotify, onFail }: { onNotify: (message: string,
   const configPrimary = agent?.config === "none" || agent?.config === "otherPath";
   const skillPrimary = !configPrimary && (agent?.skill === "none" || agent?.skill === "outdated");
 
-  function configureAll() {
+  async function configureAll() {
+    if (!pending.length) return;
+    const names = pending.map((item) => item.label).join("、");
+    if (
+      !(await confirmAction(
+        `${pending.length} 件の AI エージェント（${names}）の設定ファイルに VRCLibMan を追加します。書き換える前の内容は「.vrclibman-backup」として残します。続けますか？`,
+      ))
+    ) {
+      return;
+    }
     void run(async () => {
       const done: string[] = [];
       const failed: string[] = [];
@@ -97,11 +107,40 @@ export function AgentClients({ onNotify, onFail }: { onNotify: (message: string,
     });
   }
 
+  async function updateConfig(target: AgentClient, enable: boolean) {
+    const pathNote = target.configPath ? `\n対象: ${target.configPath}` : "";
+    const message = enable
+      ? `${target.label} の設定ファイルを書き換えて VRCLibMan を設定します。書き換える前の内容は「.vrclibman-backup」として残します。${pathNote}\n続けますか？`
+      : `${target.label} の設定ファイルから VRCLibMan を外します。書き換える前の内容は「.vrclibman-backup」として残します。${pathNote}\n続けますか？`;
+    if (!(await confirmAction(message))) return;
+    void run(async () =>
+      changeMessage(
+        await api.changeAgentConfig(target.id, enable),
+        enable ? "に設定しました。エージェントを起動し直すと使えます" : "から外しました",
+        enable ? "は、すでに設定済みです" : "には設定されていません",
+      ),
+    );
+  }
+
+  async function updateSkill(target: AgentClient, enable: boolean) {
+    const message = enable
+      ? `${target.label} のフォルダに VRCLibMan の SKILL ファイルを書き込みます。続けますか？`
+      : `${target.label} から VRCLibMan の SKILL ファイルを削除します。続けますか？`;
+    if (!(await confirmAction(message))) return;
+    void run(async () =>
+      changeMessage(
+        await api.changeAgentSkill(target.id, enable),
+        enable ? "に SKILL を入れました" : "の SKILL を外しました",
+        enable ? "に SKILL を入れました" : "には SKILL が入っていません",
+      ),
+    );
+  }
+
   return (
     <>
       <SettingRow id="settings-ai-agent-clients" label="AI エージェントへの登録" help="選んだエージェントの設定ファイルに VRCLibMan を足します。ほかの設定はそのまま残し、書き換える前の内容は「.vrclibman-backup」として隣に残します。">
         <div className="inline-control">
-          <button className={pending.length ? "button primary" : "button secondary"} type="button" disabled={busy || !pending.length} onClick={configureAll}>
+          <button className={pending.length ? "button primary" : "button secondary"} type="button" disabled={busy || !pending.length} onClick={() => void configureAll()}>
             {pending.length ? `見つかった ${pending.length} 件に設定` : "見つかったエージェントは設定済み"}
           </button>
         </div>
@@ -117,10 +156,10 @@ export function AgentClients({ onNotify, onFail }: { onNotify: (message: string,
           <span>{CONFIG_TEXT[agent.config]}{agent.skill !== "unsupported" && <span className="meta">・{SKILL_TEXT[agent.skill]}</span>}</span>
         </p>
         {agent.automatic && <div className="inline-control">
-          <button className={configPrimary ? "button primary" : "button secondary"} type="button" disabled={busy} onClick={() => void run(async () => changeMessage(await api.changeAgentConfig(agent.id, true), "に設定しました。エージェントを起動し直すと使えます", "は、すでに設定済みです"))}>{agent.config === "otherPath" ? "この VRCLibMan に直す" : "設定する"}</button>
-          {(agent.config === "current" || agent.config === "otherPath") && <button className="button secondary" type="button" disabled={busy} onClick={() => void run(async () => changeMessage(await api.changeAgentConfig(agent.id, false), "から外しました", "には設定されていません"))}>外す</button>}
-          {agent.skill !== "unsupported" && agent.skill !== "foreign" && <button className={skillPrimary ? "button primary" : "button secondary"} type="button" disabled={busy} onClick={() => void run(async () => changeMessage(await api.changeAgentSkill(agent.id, true), "に SKILL を入れました", "に SKILL を入れました"))}>{agent.skill === "outdated" ? "SKILL を更新" : agent.skill === "current" ? "SKILL を入れ直す" : "SKILL を入れる"}</button>}
-          {(agent.skill === "current" || agent.skill === "outdated") && <button className="button secondary" type="button" disabled={busy} onClick={() => void run(async () => changeMessage(await api.changeAgentSkill(agent.id, false), "の SKILL を外しました", "には SKILL が入っていません"))}>SKILL を外す</button>}
+          <button className={configPrimary ? "button primary" : "button secondary"} type="button" disabled={busy} onClick={() => void updateConfig(agent, true)}>{agent.config === "otherPath" ? "この VRCLibMan に直す" : "設定する"}</button>
+          {(agent.config === "current" || agent.config === "otherPath") && <button className="button secondary" type="button" disabled={busy} onClick={() => void updateConfig(agent, false)}>外す</button>}
+          {agent.skill !== "unsupported" && agent.skill !== "foreign" && <button className={skillPrimary ? "button primary" : "button secondary"} type="button" disabled={busy} onClick={() => void updateSkill(agent, true)}>{agent.skill === "outdated" ? "SKILL を更新" : agent.skill === "current" ? "SKILL を入れ直す" : "SKILL を入れる"}</button>}
+          {(agent.skill === "current" || agent.skill === "outdated") && <button className="button secondary" type="button" disabled={busy} onClick={() => void updateSkill(agent, false)}>SKILL を外す</button>}
         </div>}
         <details className="settings-details">
           <summary>手動で設定する</summary>

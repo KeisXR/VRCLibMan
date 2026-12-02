@@ -1043,7 +1043,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
         await wait(() => document.querySelector(".log-search input")?.value === "8800104");
         await wait(() => document.querySelectorAll(".log-entry").length === 2);
         assert.equal(document.querySelectorAll(".log-run").length, 0);
-        assert.equal(button("元に戻す"), undefined, "undo entries and undone entries have no button");
+        assert.equal(button("元に戻す", document.querySelector("main")), undefined, "undo entries and undone entries have no button");
       } finally {
         navigator.clipboard.writeText = writeText;
       }
@@ -1374,6 +1374,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       await click(button("画像を変更", hero()));
       await wait(() => document.querySelector(".banner.error, .banner.fail")?.textContent.includes("デスクトップアプリ"));
       assert.equal(trigger().getAttribute("aria-expanded"), "false");
+      await click(document.querySelector(".banner.error .banner-close"));
     });
 
     await t.test("avatar detail attaches an item without pinning its classification", async () => {
@@ -1481,7 +1482,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       assert.ok(button("保存先を開く", row()));
       assert.equal(button("ダウンロード", row()), undefined);
       await click(button("保存先を開く", banner));
-      assert.equal(document.querySelector(".banner.notice"), null);
+      assert.ok(!document.querySelector(".banner.notice")?.textContent.includes("見本の未取得.unitypackage"));
       assert.equal(document.querySelector(".banner.error"), null);
       const { openLocal } = await server.ssrLoadModule("/src/api.ts");
       await openLocal("C:\\Assets\\Lime\\見本の本体.unitypackage");

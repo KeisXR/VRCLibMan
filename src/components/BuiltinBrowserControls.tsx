@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { api, listenProgress } from "../api";
 import { useShell } from "../App";
+import { activeJob } from "../progress";
 import type { LibraryWalkReport } from "../types";
-import { errorText } from "../ui";
+import { ProgressTrack, errorText } from "../ui";
 import { SettingRow } from "./SettingRow";
 import { confirmAction } from "../confirm";
 
@@ -17,11 +18,14 @@ export const WALK_HELP =
 
 /** Import page actions for the built-in browser: open, import the current page, and walk the library. */
 export function BuiltinBrowserImport() {
-  const { refresh, notify, fail, refreshAccount } = useShell();
+  const { refresh, notify, fail, refreshAccount, progressBoard } = useShell();
   const [busy, setBusy] = useState(false);
   const [walking, setWalking] = useState(false);
   const [walkMessage, setWalkMessage] = useState("");
   const [walkReport, setWalkReport] = useState<LibraryWalkReport | null>(null);
+  const boardWalk = activeJob(progressBoard, "browser-library");
+  const walkingNow = walking || boardWalk !== null;
+  const shownWalkMessage = boardWalk?.message || walkMessage;
 
   useEffect(() => {
     let alive = true;
@@ -90,21 +94,31 @@ export function BuiltinBrowserImport() {
         note="ファイルはダウンロードしません。"
       >
         <div className="row-actions">
-        <button className="button primary" type="button" disabled={busy} onClick={() => void walk()}>
+        <button className="button primary" type="button" disabled={busy || walkingNow} onClick={() => void walk()}>
           ライブラリ全取得
         </button>
         <button
           className="button"
           type="button"
-          disabled={!walking}
+          disabled={!walkingNow}
           onClick={() => void api.cancelBoothLibrary().catch((err) => fail(errorText(err)))}
         >
           中止
         </button>
         </div>
       </SettingRow>
-      {((walking && walkMessage) || walkReport) && <div className="section-body">
-      {walking && walkMessage && <p className="meta">{walkMessage}</p>}
+      {((walkingNow && (shownWalkMessage || boardWalk)) || walkReport) && <div className="section-body">
+      {walkingNow && (
+        <div className="inline-progress" role="status">
+          <p className="meta">{shownWalkMessage || "ライブラリを読み込んでいます"}</p>
+          <ProgressTrack
+            current={boardWalk?.current ?? 0}
+            total={boardWalk?.total ?? 0}
+            state={boardWalk?.state}
+            label={shownWalkMessage || "ライブラリを読み込んでいます"}
+          />
+        </div>
+      )}
       {walkReport && (
         <>
           <p className="meta">

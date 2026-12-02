@@ -36,6 +36,12 @@ test("downloads run side by side and keep their own state", async () => {
 
     board = d.finishDownload(board, hair, { ok: false, message: "ダウンロードできませんでした" });
     assert.equal(d.downloadsLabel(board), "ダウンロード 1件失敗");
+    // 完了した項目を消しても失敗項目は残る（D-6）。
+    const afterClearDone = d.clearFinishedDownloads(board);
+    assert.deepEqual(afterClearDone.entries.map((e) => e.filename), ["hair.unitypackage"]);
+    // 失敗項目だけを消す・1件だけ消すこともできる。
+    assert.deepEqual(d.clearFailedDownloads(afterClearDone).entries, []);
+    assert.deepEqual(d.removeDownloadEntry(afterClearDone, afterClearDone.entries[0].key).entries, []);
     // Pressing again restarts the failed file at the top.
     board = d.startDownload(board, hair);
     assert.equal(board.entries[0].phase, "starting");

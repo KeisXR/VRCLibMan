@@ -3,12 +3,15 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createServer } from "vite";
 
-test("notices last 3 seconds regardless of length or action", async () => {
+test("plain notices last 3 seconds and action notices last 7 seconds", async () => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
   try {
     const n = await server.ssrLoadModule("/src/notice.ts");
     assert.equal(n.NOTICE_DURATION_MS, 3000);
+    assert.equal(n.NOTICE_ACTION_DURATION_MS, 7000);
     assert.equal(n.noticeDuration(), 3000);
+    assert.equal(n.noticeDuration({ action: undefined }), 3000);
+    assert.equal(n.noticeDuration({ action: { label: "元に戻す", run: () => {} } }), 7000);
   } finally {
     await server.close();
   }
@@ -97,8 +100,8 @@ test("banners: notices auto-dismiss, errors stay until closed", async () => {
       return createElement(
         Fragment,
         null,
-        b.error && createElement(ErrorBanner, { key: b.error.id, error: b.error, onDismiss: b.dismissError }),
-        b.notice && createElement(NoticeBanner, { key: b.notice.id, notice: b.notice, onDismiss: b.dismissNotice, onAction: b.runNoticeAction }),
+        b.error && createElement(ErrorBanner, { key: b.error.id, error: b.error, queuedCount: b.errorQueueCount, onDismiss: b.dismissError }),
+        b.notice && createElement(NoticeBanner, { key: b.notice.id, notice: b.notice, queuedCount: b.noticeQueueCount, onDismiss: b.dismissNotice, onAction: b.runNoticeAction }),
       );
     }
     const advance = async (ms) => {
@@ -131,13 +134,13 @@ test("banners: notices auto-dismiss, errors stay until closed", async () => {
     await advance(1);
     assert.equal(noticeEl(), null, "gone after 3s");
 
-    // 操作ボタン付きや長い文も3秒。
+    // 操作ボタン付き通知は7秒、長い通常通知は3秒。
     let opened = 0;
     await act(async () => { shell.notify("ファイルをライブラリに移しました", { label: "保存先を開く", run: () => opened++ }); });
-    await advance(2999);
-    assert.ok(noticeEl());
+    await advance(6999);
+    assert.ok(noticeEl(), "action notice stays for 7s");
     await advance(1);
-    assert.equal(noticeEl(), null);
+    assert.equal(noticeEl(), null, "action notice dismisses after 7s");
     await act(async () => { shell.notify("あ".repeat(200)); });
     await advance(3000);
     assert.equal(noticeEl(), null);
@@ -164,12 +167,13 @@ test("banners: notices auto-dismiss, errors stay until closed", async () => {
     await advance(1);
     assert.equal(noticeEl(), null);
 
-    // 1秒乗り続けたら消去を取り消し、離れても×で閉じるまで残す。
+    // 1秒乗り続けたら消去を取り消し、固定中バッジを出して離れても×で閉じるまで残す。
     await act(async () => { shell.notify("取り消しの確認"); });
     await advance(2000);
     await fire(noticeEl(), "mouseover", { relatedTarget: document.body });
     await advance(1000);
     assert.equal(noticeEl()?.getAttribute("data-notice-pinned"), "true", "a 1s hover pins the notice");
+    assert.equal(noticeEl()?.querySelector(".banner-pinned-badge")?.textContent, "固定中", "pinned state has a visible badge");
     await fire(noticeEl(), "mouseout", { relatedTarget: document.body });
     await advance(10 * 60_000);
     assert.ok(noticeEl(), "a pinned notice stays after the mouse leaves");
@@ -191,7 +195,7 @@ test("banners: notices auto-dismiss, errors stay until closed", async () => {
     await advance(60_000);
     assert.ok(noticeEl(), "focus keeps the notice");
     await fire(actionButton, "focusout", { relatedTarget: document.body });
-    await advance(3000);
+    await advance(7000);
     assert.equal(noticeEl(), null);
 
     // ウィンドウのフォーカスが外れただけ（内蔵ブラウザの操作中など）では止めない。
@@ -243,10 +247,11 @@ test("banners: notices auto-dismiss, errors stay until closed", async () => {
     await fire(noticeEl().querySelector(".banner-close"), "click");
     assert.equal(noticeEl(), null);
 
-    // 失敗の帯は時間で消えず、×（閉じる）で閉じる。同じ文言の失敗はまた出る。
+    // 失敗の帯は role=alert を持ち、時間で消えず×（閉じる）で閉じる。notify() と互いに消さない。
     await act(async () => { shell.fail("保存できませんでした"); });
     await advance(10 * 60_000);
     assert.ok(errorEl());
+    assert.equal(errorEl().getAttribute("role"), "alert");
     const close = errorEl().querySelector(".banner-close");
     assert.equal(close.getAttribute("aria-label"), "閉じる");
     assert.equal(close.textContent, "×");
@@ -255,10 +260,22 @@ test("banners: notices auto-dismiss, errors stay until closed", async () => {
     await act(async () => { shell.fail("保存できませんでした"); });
     assert.ok(errorEl()?.textContent.includes("保存できませんでした"), "the same error shows again");
     const firstId = errorEl().getAttribute("data-error-id");
-    await act(async () => { shell.notify("次の操作"); });
-    assert.equal(errorEl(), null, "a new notice replaces the error as before");
+    await act(async () => { shell.notify("次の操作", undefined, { persist: true }); });
+    assert.ok(errorEl(), "a new notice keeps the error banner visible");
+    assert.ok(noticeEl()?.textContent.includes("次の操作"), "notice coexists with error");
     await act(async () => { shell.fail("保存できませんでした"); });
     assert.notEqual(errorEl().getAttribute("data-error-id"), firstId);
+    assert.ok(noticeEl()?.textContent.includes("次の操作"), "fail keeps the persist notice visible");
+    // 操作ボタン付き・常駐通知は後続の通知で失われず、新しい通知を閉じたあと再表示される。
+    await act(async () => { shell.notify("後続の通知"); });
+    assert.ok(noticeEl()?.textContent.includes("後続の通知"), "latest notice shows immediately");
+    assert.equal(noticeEl()?.querySelector(".banner-queue-count")?.textContent, "ほか 1 件");
+    await fire(noticeEl().querySelector(".banner-close"), "click");
+    assert.ok(noticeEl()?.textContent.includes("次の操作"), "dismissing restores the preserved persist notice");
+    await fire(noticeEl().querySelector(".banner-close"), "click");
+    await fire(errorEl().querySelector(".banner-close"), "click");
+    assert.equal(noticeEl(), null);
+    assert.equal(errorEl(), null);
   } finally {
     if (root) await act(async () => root.unmount());
     Date.now = realNow;

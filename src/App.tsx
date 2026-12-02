@@ -157,7 +157,20 @@ export default function App() {
   const [hash, setHash] = useState(window.location.hash);
   const [stats, setStats] = useState<LibraryStats | null>(null);
   const [progressBoard, setProgressBoard] = useState<ProgressBoard>(EMPTY_PROGRESS);
-  const { notice, error, notify, fail, setError, dismissNotice, dismissError, removeNotice, removeError, runNoticeAction } = useBanners();
+  const {
+    notice,
+    noticeQueueCount,
+    error,
+    errorQueueCount,
+    notify,
+    fail,
+    setError,
+    dismissNotice,
+    dismissError,
+    removeNotice,
+    removeError,
+    runNoticeAction,
+  } = useBanners();
   useAssetUpdateNotice(notify);
   const assetUpdate = useSidebarAssetUpdate(notify, fail);
   const pendingAssetUpdates = assetUpdate.status?.rows.filter((row) => row.enabled && row.changes.length > 0).length ?? 0;
@@ -409,11 +422,26 @@ export default function App() {
     [route, routeRepeat, density, pendingAssetUpdates, pendingUpdateLabel, acknowledgeAssetUpdate],
   );
 
+  const cancelProgressJob = useCallback(
+    (job: string) => {
+      const work =
+        job === "browser-library"
+          ? api.cancelBoothLibrary()
+          : job === "extract"
+            ? api.cancelExtract()
+            : job === "browser-purchases"
+              ? api.cancelBoothPurchases()
+              : null;
+      if (work) void work.catch((err: unknown) => fail(errorText(err)));
+    },
+    [fail],
+  );
+
   const topbarAlerts = (
     <>
-      {error && <ErrorBanner key={error.id} error={error} onDismiss={dismissError} onRemoved={removeError} />}
-      {notice && <NoticeBanner key={notice.id} notice={notice} onDismiss={dismissNotice} onAction={runNoticeAction} onRemoved={removeNotice} />}
-      <ProgressStripBar strip={strip} />
+      {error && <ErrorBanner key={error.id} error={error} queuedCount={errorQueueCount} onDismiss={dismissError} onRemoved={removeError} />}
+      {notice && <NoticeBanner key={notice.id} notice={notice} queuedCount={noticeQueueCount} onDismiss={dismissNotice} onAction={runNoticeAction} onRemoved={removeNotice} />}
+      <ProgressStripBar strip={strip} onCancel={cancelProgressJob} />
     </>
   );
 

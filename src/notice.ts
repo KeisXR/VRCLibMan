@@ -33,16 +33,74 @@ export interface NotifyOptions {
   persist?: boolean;
 }
 
-/** 通知を出しておく時間（ミリ秒）。文字数や操作ボタンの有無によらず同じ。 */
+/** 通常の通知を出しておく時間（ミリ秒）。 */
 export const NOTICE_DURATION_MS = 3000;
+/** 操作ボタン付き通知（「元に戻す」「保存先を開く」など）を出しておく時間（ミリ秒）。 */
+export const NOTICE_ACTION_DURATION_MS = 7000;
 /** マウスがこの時間乗り続けたら、時間で消すのをやめる。 */
 export const NOTICE_PIN_HOVER_MS = 1000;
 /** マウスやフォーカスが離れたあと、最低限残す時間。 */
 export const NOTICE_RESUME_MIN_MS = 1500;
+/** 待機キューに保持する通知の上限。 */
+export const MAX_QUEUED_NOTICES = 10;
+/** 待機キューに保持するエラーの上限。 */
+export const MAX_QUEUED_ERRORS = 5;
 
-/** 通知を出しておく時間。 */
-export function noticeDuration(): number {
-  return NOTICE_DURATION_MS;
+/** 通知を出しておく時間。操作ボタン付き通知は押し損ねないよう十分な猶予を持たせる。 */
+export function noticeDuration(notice?: Pick<NoticeEntry, "action">): number {
+  return notice?.action ? NOTICE_ACTION_DURATION_MS : NOTICE_DURATION_MS;
+}
+
+/** 上書きで失われると困る通知（操作ボタン付き・常駐通知）か。 */
+export function isImportantNotice(entry: Pick<NoticeEntry, "action" | "persist">): boolean {
+  return Boolean(entry.action) || entry.persist === true;
+}
+
+export interface BannerSlotState<T> {
+  current: T | null;
+  queue: T[];
+}
+
+/**
+ * 新しい通知を追加する。直近の操作結果がすぐ読めるよう新しい通知を前面に出しつつ、
+ * 表示中だった操作ボタン付き・常駐通知は失わないよう待機スタックへ退避する（表示スロットは 1 つに保つ）。
+ */
+export function enqueueNotice(
+  state: BannerSlotState<NoticeEntry>,
+  incoming: NoticeEntry,
+): BannerSlotState<NoticeEntry> {
+  if (!state.current || state.current.leaving || !isImportantNotice(state.current)) {
+    return { current: incoming, queue: state.queue };
+  }
+  const queue = [state.current, ...state.queue].slice(0, MAX_QUEUED_NOTICES);
+  return { current: incoming, queue };
+}
+
+/** 表示中の通知が取り除かれたとき、待機キューの先頭があれば次に出す。 */
+export function advanceBanner<T extends Numbered>(
+  state: BannerSlotState<T>,
+  id: number,
+): BannerSlotState<T> {
+  if (!state.current || state.current.id !== id) return state;
+  if (state.queue.length === 0) return { current: null, queue: state.queue };
+  const [next, ...rest] = state.queue;
+  return { current: next, queue: rest };
+}
+
+/**
+ * 新しいエラーを追加する。直近の失敗をすぐ読めるよう新しいエラーを前面に出し、
+ * 別の文言の未読エラーがあれば待機キューへ退避する。
+ */
+export function enqueueError(
+  state: BannerSlotState<ErrorEntry>,
+  incoming: ErrorEntry,
+): BannerSlotState<ErrorEntry> {
+  if (!state.current || state.current.leaving || state.current.message === incoming.message) {
+    return { current: incoming, queue: state.queue };
+  }
+  const rest = state.queue.filter((item) => item.message !== incoming.message && item.message !== state.current!.message);
+  const queue = [state.current, ...rest].slice(0, MAX_QUEUED_ERRORS);
+  return { current: incoming, queue };
 }
 
 /** タイマーを止める理由。どれか1つでもあれば止まる。 */

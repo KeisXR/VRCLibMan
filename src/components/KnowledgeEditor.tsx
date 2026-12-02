@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { api } from "../api";
+import type { NoticeAction, NotifyOptions } from "../notice";
 import type { AvatarRecord, BaseBody, Knowledge } from "../types";
 import { errorText } from "../ui";
 import { confirmAction } from "../confirm";
@@ -67,7 +68,7 @@ function matches(needle: string, ...values: (string | null | undefined)[]) {
 interface Props {
   knowledge: Knowledge;
   onChanged: () => void;
-  notify: (message: string) => void;
+  notify: (message: string, action?: NoticeAction | (() => void), options?: NotifyOptions) => void;
   fail: (message: string) => void;
 }
 
@@ -230,7 +231,32 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
   }
 
   /** 素体の側からアバターを出し入れする。アバターの保存と同じく、その場で紐づけを計算し直す。 */
-  function setMembership(record: AvatarRecord, baseBody: string | null) {
+  async function setMembership(record: AvatarRecord, baseBody: string | null) {
+    const prevBody = record.baseBody ?? null;
+    const prevName = prevBody ? (bodyName.get(prevBody) ?? prevBody) : null;
+    const nextName = baseBody ? (bodyName.get(baseBody) ?? body.displayName) : null;
+    if (baseBody !== null && prevBody !== null && prevBody !== baseBody) {
+      if (
+        !(await confirmAction(
+          `「${record.displayName}」は現在「${prevName}」に入っています。「${nextName}」へ移動しますか？`,
+        ))
+      ) {
+        return;
+      }
+    }
+    const restore = (targetBody: string | null, label: string) => {
+      void run(async () => {
+        await api.saveAvatar({
+          id: record.id,
+          displayName: record.displayName,
+          baseBody: targetBody,
+          aliases: record.aliases,
+          notes: record.notes,
+        });
+        notify(label);
+        onChanged();
+      });
+    };
     void run(async () => {
       await api.saveAvatar({
         id: record.id,
@@ -240,9 +266,22 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
         notes: record.notes,
       });
       setMemberQuery("");
-      notify(baseBody
-        ? "「" + record.displayName + "」を「" + (bodyName.get(baseBody) ?? body.displayName) + "」に入れました"
-        : "「" + record.displayName + "」を素体から外しました");
+      if (baseBody) {
+        const message = prevBody && prevBody !== baseBody
+          ? `「${record.displayName}」を「${prevName}」から「${nextName}」へ移しました`
+          : `「${record.displayName}」を「${nextName}」に入れました`;
+        notify(
+          message,
+          prevBody && prevBody !== baseBody
+            ? () => restore(prevBody, `「${record.displayName}」を「${prevName}」に戻しました`)
+            : undefined,
+        );
+      } else {
+        notify(
+          `「${record.displayName}」を「${prevName ?? body.displayName}」から外しました`,
+          prevBody ? () => restore(prevBody, `「${record.displayName}」を「${prevName}」に戻しました`) : undefined,
+        );
+      }
       onChanged();
     });
   }
@@ -405,7 +444,7 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
                 {members.map((record) => (
                   <span className="alias-chip" key={record.id}>
                     <button type="button" className="text-link" onClick={() => openAvatar(avatarDraft(record))}>{record.displayName}</button>
-                    <button type="button" aria-label={"「" + record.displayName + "」を素体から外す"} disabled={busy} onClick={() => setMembership(record, null)}>×</button>
+                    <button type="button" aria-label={"「" + record.displayName + "」を素体から外す"} disabled={busy} onClick={() => void setMembership(record, null)}>×</button>
                   </span>
                 ))}
                 {!members.length && <span className="meta">まだ入っていません。</span>}
@@ -414,7 +453,7 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
               {candidates.length > 0 && (
                 <div className="list knowledge-candidates">
                   {candidates.map((record) => (
-                    <button key={record.id} type="button" disabled={busy} onClick={() => setMembership(record, body.id)}>
+                    <button key={record.id} type="button" disabled={busy} onClick={() => void setMembership(record, body.id)}>
                       <span className="knowledge-item-name">＋ {record.displayName}{record.owned && <span className="badge recommend">所持</span>}</span>
                       {record.baseBody && <span className="knowledge-item-sub">今は「{bodyName.get(record.baseBody)}」。入れるとこちらへ移ります</span>}
                     </button>

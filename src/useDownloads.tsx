@@ -6,6 +6,7 @@ import {
   activeDownloads,
   addVanished,
   applyFileStatus,
+  clearFailedDownloads,
   clearFinishedDownloads,
   downloadBlocker,
   downloadKey,
@@ -13,6 +14,7 @@ import {
   isDownloadActive,
   isFileGone,
   needsLibraryReread,
+  removeDownloadEntry,
   startDownload,
   updateResultMessage,
   type DownloadBoard,
@@ -29,12 +31,15 @@ export interface DownloadsValue {
   /** 1件を受け取る。別のファイルとは並行して進み、同じファイルの受け取り中は何もしない。 */
   start: (target: DownloadTarget) => void;
   clearFinished: () => void;
+  clearFailed: () => void;
+  removeEntry: (key: string) => void;
   reveal: (path: string) => void;
   /** BOOTH に無かったファイル。先頭から「このアセットを更新しますか？」で尋ねる。更新中は空。 */
   vanished: VanishedFile[];
   /** 先頭の 1 件（`all` ならたまっているすべて）を更新する。ライブラリを読み直し、新しいファイルを受け取る。 */
   updateVanished: (all: boolean) => void;
-  dismissVanished: () => void;
+  /** 先頭の 1 件（`all` が true ならすべて）の確認を閉じる。 */
+  dismissVanished: (all?: boolean) => void;
 }
 
 const DownloadsContext = createContext<DownloadsValue | null>(null);
@@ -166,8 +171,12 @@ export function useDownloadBoard({
   );
 
   const clearFinished = useCallback(() => setBoard((current) => clearFinishedDownloads(current)), []);
+  const clearFailed = useCallback(() => setBoard((current) => clearFailedDownloads(current)), []);
+  const removeEntry = useCallback((key: string) => setBoard((current) => removeDownloadEntry(current, key)), []);
 
-  const dismissVanished = useCallback(() => setVanished([]), []);
+  const dismissVanished = useCallback((all = false) => {
+    setVanished((current) => (all ? [] : current.slice(1)));
+  }, []);
 
   const updateVanished = useCallback(
     (all: boolean) => {
@@ -228,12 +237,14 @@ export function useDownloadBoard({
       active: activeDownloads(board),
       start,
       clearFinished,
+      clearFailed,
+      removeEntry,
       reveal,
       vanished: shownVanished,
       updateVanished,
       dismissVanished,
     }),
-    [board, start, clearFinished, reveal, shownVanished, updateVanished, dismissVanished],
+    [board, start, clearFinished, clearFailed, removeEntry, reveal, shownVanished, updateVanished, dismissVanished],
   );
 }
 

@@ -101,6 +101,41 @@ export function othersLabel(count: number): string {
   return count > 0 ? `ほか ${count} 件` : "";
 }
 
+/** 進行中の指定ジョブを返す。実行中でなければ null。 */
+export function activeJob(board: ProgressBoard | undefined, job: string): ProgressEntry | null {
+  const entry = board?.jobs[job];
+  return entry && !isProgressEnded(entry) ? entry : null;
+}
+
+export interface ProgressJobMeta {
+  href?: string;
+  linkLabel?: string;
+  cancellable?: boolean;
+}
+
+/** 上部の進捗帯から実行元の画面へ飛ぶ導線と、中止可能かどうか。 */
+export function progressJobMeta(job: string | undefined): ProgressJobMeta {
+  switch (job) {
+    case "browser-library":
+      return { href: "#/import", linkLabel: "インポートを開く", cancellable: true };
+    case "extract":
+      return { href: "#/import", linkLabel: "インポートを開く", cancellable: true };
+    case "browser-purchases":
+      return { href: "#/purchases", linkLabel: "購入履歴を開く", cancellable: true };
+    case "gift-prices":
+      return { href: "#/purchases/summary", linkLabel: "購入履歴を開く" };
+    case "scan":
+    case "thumbs":
+      return { href: "#/import", linkLabel: "インポートを開く" };
+    case "catalog":
+      return { href: "#/settings", linkLabel: "設定を開く" };
+    case "unity-project-scan":
+      return { href: "#/projects", linkLabel: "プロジェクトを開く" };
+    default:
+      return {};
+  }
+}
+
 /** バーの幅（0〜100）。走っている total = 0 は不定なので null。done は 0 件でも満たし、失敗と中止の不定は 0 で止める。 */
 export function progressPercent(current: number, total: number, state: JobProgressState = "running"): number | null {
   if (state === "done") return 100;

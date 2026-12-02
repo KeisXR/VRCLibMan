@@ -8,6 +8,7 @@ import {
   saveLibraryAndScan,
 } from "../api";
 import { useShell } from "../App";
+import { activeJob } from "../progress";
 import type {
   ExtractReport,
   ImportReport,
@@ -15,7 +16,7 @@ import type {
   IntegrationStatus,
   JobProgress,
 } from "../types";
-import { errorText } from "../ui";
+import { ProgressTrack, errorText } from "../ui";
 import { SettingRow } from "../components/SettingRow";
 import { SettingsLink } from "../components/SettingsLink";
 import { ProductExclusions, type ManagedProductFilter } from "../components/ProductExclusions";
@@ -57,7 +58,7 @@ export function ImportPage({
   /** 同じ `focusBoothId` でもう一度開くよう頼まれるたびに変わる値（拡張の「アプリで開く」の押し直し）。 */
   focusRequest?: number;
 } = {}) {
-  const { revision, refresh, notify, fail, builtinBrowser } = useShell();
+  const { revision, refresh, notify, fail, builtinBrowser, progressBoard } = useShell();
   const [libraryFolder, setLibraryFolder] = useState("");
   const [existingRoot, setExistingRoot] = useState("");
   const [existingPreview, setExistingPreview] = useState<ExistingImportPreview | null>(null);
@@ -247,8 +248,11 @@ export function ImportPage({
     }
   }
 
-  // 全取得や拡張からの受信のあとに Rust が始めた分類も、ここで中断できるようにする。
-  const extractRunning = extracting || (progress !== null && (progress.state ?? "running") === "running");
+  // 全取得や拡張からの受信のあとに Rust が始めた分類や、別画面から戻った進行中の分類も中断できるようにする。
+  const boardExtract = activeJob(progressBoard, "extract");
+  const extractRunning =
+    extracting || boardExtract !== null || (progress !== null && (progress.state ?? "running") === "running");
+  const activeExtractProgress = boardExtract ?? progress;
 
   async function extract(target: "unclassified" | "stale" | "all") {
     if (
@@ -461,9 +465,19 @@ export function ImportPage({
               </button>
             </div>
           </SettingRow>
-          {progress && extractRunning && (
-            <div className="section-body" role="status">
-              {progress.message}（{progress.current} / {progress.total}）
+          {extractRunning && (
+            <div className="section-body inline-progress" role="status">
+              <p className="meta">
+                {activeExtractProgress
+                  ? `${activeExtractProgress.message}${activeExtractProgress.total > 0 ? `（${activeExtractProgress.current} / ${activeExtractProgress.total}）` : ""}`
+                  : "分類を実行しています…"}
+              </p>
+              <ProgressTrack
+                current={activeExtractProgress?.current ?? 0}
+                total={activeExtractProgress?.total ?? 0}
+                state={activeExtractProgress?.state}
+                label={activeExtractProgress?.message ?? "分類中"}
+              />
             </div>
           )}
           {extractStats && (

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { openSettingsSection } from "../anchorScroll";
-import { api } from "../api";
+import { api, listenProgress } from "../api";
 import { useModalFocus } from "../keyboard";
 import { formatBytes } from "../media";
 import type {
@@ -14,7 +14,7 @@ import type {
   UnityProject,
   UnityTarget,
 } from "../types";
-import { errorText } from "../ui";
+import { ProgressTrack, errorText } from "../ui";
 import {
   UNITY_MISSING,
   UNITY_NOT_SET,
@@ -36,7 +36,7 @@ type DialogState =
   | { step: "setup"; list: UnityPackageList; boothId: string | null; entries: string[]; missing: boolean }
   | { step: "loose"; list: UnityPackageList; boothId: string | null; entries: string[]; mode: UnityLaunchMode; missing: boolean }
   | { step: "target"; list: UnityPackageList; boothId: string | null; entries: string[]; instances: UnityInstance[]; chosen: string | null }
-  | { step: "working"; message: string }
+  | { step: "working"; message: string; current?: number; total?: number }
   | { step: "notRunning"; message: string; projects: UnityProject[] }
   | {
       step: "review";
@@ -75,6 +75,33 @@ export function openUnitySettings() {
 export function useUnityOpen({ notify, fail }: { notify: (message: string) => void; fail: (message: string) => void }) {
   const [dialog, setDialog] = useState<DialogState | null>(null);
   const running = useRef(false);
+  const workingNow = dialog?.step === "working";
+
+  useEffect(() => {
+    if (!workingNow) return;
+    let alive = true;
+    let stop = () => {};
+    void listenProgress((progress) => {
+      if (!alive || progress.job !== "unity-prepare" || progress.state !== "running") return;
+      setDialog((current) =>
+        current?.step === "working"
+          ? {
+              step: "working",
+              message: progress.message || current.message,
+              current: progress.current,
+              total: progress.total,
+            }
+          : current,
+      );
+    }).then((unlisten) => {
+      if (!alive) unlisten();
+      else stop = unlisten;
+    });
+    return () => {
+      alive = false;
+      stop();
+    };
+  }, [workingNow]);
 
   const launchFrom = useCallback(
     async (
@@ -344,6 +371,7 @@ function UnityOpenDialog({
       <>
         <h2 id="unity-open-title">Unity で開く</h2>
         <p className="meta" role="status">{state.message}…</p>
+        <ProgressTrack current={state.current ?? 0} total={state.total ?? 0} label={state.message} />
       </>
     );
   } else if (state.step === "review") {
