@@ -126,8 +126,8 @@ test("Category D: D-1 through D-7 safety, feedback, prompts, progress, downloads
 
       assert.match(agentClients, /設定ファイルに VRCLibMan を足します/);
       assert.match(agentClients, /設定ファイルから VRCLibMan を外します/);
-      assert.match(agentClients, /VRCLibMan の SKILL を入れます/);
-      assert.match(agentClients, /VRCLibMan の SKILL を外します/);
+      assert.match(agentClients, /VRCLibMan の手順書（SKILL）を入れます/);
+      assert.match(agentClients, /VRCLibMan の手順書（SKILL）を外します/);
       assert.doesNotMatch(agentClients, /SKILL ファイルを(書き込み|削除)/);
 
       assert.match(knowledgeEditor, /へ移動しますか？/);

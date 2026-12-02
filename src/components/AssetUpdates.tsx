@@ -85,7 +85,7 @@ export function AssetUpdates({ hidden = false }: { hidden?: boolean }) {
         id="settings-asset-updates-all"
         label="全商品をまとめて確認対象にする"
         badge={status ? <span className="badge">{enabledCount} / {status.totalProducts} 件対象</span> : undefined}
-        help="今後追加する商品も含めて対象にします。一覧のチェックを外すと、その商品だけ対象から外せます。全体のチェックを外すと、全商品が確認対象から外れます。"
+        help="今後追加する商品も含めて対象にします。一覧のスイッチをオフにすると、その商品だけ対象から外せます。このスイッチをオフにすると、全商品が確認対象から外れます。"
       >
         <label className="switch-label">
           <input
@@ -154,7 +154,7 @@ export function AssetUpdates({ hidden = false }: { hidden?: boolean }) {
         stacked
       >
         <div className="inline-control asset-update-add-row">
-          <input aria-label="更新確認する商品を検索" placeholder="商品名・BOOTH ID で検索" value={query} onChange={(e) => { setQuery(e.target.value); setSelected(""); }} />
+          <input type="search" aria-label="更新確認する商品を検索" placeholder="商品名・BOOTH ID で検索" value={query} onChange={(e) => { setQuery(e.target.value); setSelected(""); }} />
           <select aria-label="更新確認する商品" value={selected} onChange={(e) => setSelected(e.target.value)}>
             <option value="">登録済みの商品を選択</option>
             {options.map((p) => <option key={p.boothId} value={p.boothId}>{p.title}</option>)}
@@ -165,7 +165,7 @@ export function AssetUpdates({ hidden = false }: { hidden?: boolean }) {
       {Boolean(status?.rows.length) && listOpen && (
         <div id="asset-update-list-panel" className="asset-update-panel">
           <div className="inline-control asset-update-filters">
-            <input aria-label="確認対象の商品を絞り込む" placeholder="確認対象の商品名・BOOTH ID" value={listQuery} onChange={(e) => { setListQuery(e.target.value); setPage(0); }} />
+            <input type="search" aria-label="確認対象の商品を絞り込む" placeholder="確認対象の商品名・BOOTH ID" value={listQuery} onChange={(e) => { setListQuery(e.target.value); setPage(0); }} />
             <select aria-label="確認結果で絞り込む" value={filter} onChange={(e) => { setFilter(e.target.value); setPage(0); }}>
               <option value="all">すべての結果</option>
               <option value="changed">更新あり</option>

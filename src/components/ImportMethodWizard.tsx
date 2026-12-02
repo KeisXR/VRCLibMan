@@ -155,7 +155,7 @@ export function ImportMethodWizard({
                 <button className="button primary" type="button" disabled={!picked || unchanged} onClick={() => setStep(2)}>
                   次へ
                 </button>
-                <button className="button" type="button" onClick={onCancel}>
+                <button className="button secondary" type="button" onClick={onCancel}>
                   キャンセル
                 </button>
               </div>
@@ -172,15 +172,15 @@ export function ImportMethodWizard({
               </div>
             ))}
             <p className="meta">あとから「設定 → BOOTH の読み込み方」の「変更」で変えられます。</p>
-            {error && <p className="note-strong" role="alert">{error}</p>}
+            {error && <p className="note-strong error-text" role="alert">{error}</p>}
             <div className="row-actions import-wizard-actions">
               <button className="button primary" type="button" disabled={busy} onClick={() => void confirm()}>
                 {method.action}
               </button>
-              <button className="button" type="button" disabled={busy} onClick={() => setStep(1)}>
+              <button className="button secondary" type="button" disabled={busy} onClick={() => setStep(1)}>
                 戻る
               </button>
-              <button className="button" type="button" disabled={busy} onClick={onCancel}>
+              <button className="button secondary" type="button" disabled={busy} onClick={onCancel}>
                 キャンセル
               </button>
             </div>

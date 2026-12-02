@@ -313,7 +313,7 @@ export function UnityBridgePrompt({
           </button>
         )}
         {onDismiss && (
-          <button className="button" type="button" disabled={busy !== null} onClick={onDismiss}>
+          <button className="button secondary" type="button" disabled={busy !== null} onClick={onDismiss}>
             閉じる
           </button>
         )}

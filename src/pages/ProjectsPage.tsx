@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, chooseFolder, chooseProjectThumbnail, revealInFolder } from "../api";
 import { useShell } from "../App";
 import { UnityBridgePrompt, useOpenUnityProject, useUnityProjects } from "../components/UnityProjects";
 import { confirmAction } from "../confirm";
+import { popoverOpensUp } from "../popoverPlacement";
 import type { AvatarCard, UnityProject } from "../types";
 import { ProgressTrack, errorText } from "../ui";
 import {
@@ -301,10 +302,10 @@ export function ProjectsPage() {
               ))}
             </nav>
             <div className="projects-view-controls">
-              <div className="projects-segment" role="group" aria-label="まとめ方">
+              <div className="segment-control" role="group" aria-label="表示のまとめ方">
                 <button
                   type="button"
-                  className={groupMode === "recent" ? "projects-seg active" : "projects-seg"}
+                  className="segment-button"
                   aria-pressed={groupMode === "recent"}
                   onClick={() => setGroupMode("recent")}
                 >
@@ -312,17 +313,17 @@ export function ProjectsPage() {
                 </button>
                 <button
                   type="button"
-                  className={groupMode === "avatar" ? "projects-seg active" : "projects-seg"}
+                  className="segment-button"
                   aria-pressed={groupMode === "avatar"}
                   onClick={() => setGroupMode("avatar")}
                 >
                   アバター別
                 </button>
               </div>
-              <div className="projects-segment" role="group" aria-label="表示形式">
+              <div className="segment-control" role="group" aria-label="表示形式">
                 <button
                   type="button"
-                  className={viewMode === "list" ? "projects-seg active" : "projects-seg"}
+                  className="segment-button"
                   aria-pressed={viewMode === "list"}
                   onClick={() => changeViewMode("list")}
                 >
@@ -331,7 +332,7 @@ export function ProjectsPage() {
                 </button>
                 <button
                   type="button"
-                  className={viewMode === "card" ? "projects-seg active" : "projects-seg"}
+                  className="segment-button"
                   aria-pressed={viewMode === "card"}
                   onClick={() => changeViewMode("card")}
                 >
@@ -345,6 +346,7 @@ export function ProjectsPage() {
           <div className="toolbar projects-toolbar">
             <input
               className="search"
+              type="search"
               value={query}
               placeholder="プロジェクト名・アバターで絞り込む"
               aria-label="プロジェクトを絞り込む"
@@ -352,7 +354,7 @@ export function ProjectsPage() {
             />
             {hiddenCount > 0 && (
               <label className="switch-label">
-                <input type="checkbox" checked={showHidden} onChange={(event) => setShowHidden(event.target.checked)} />
+                <input type="checkbox" role="switch" checked={showHidden} onChange={(event) => setShowHidden(event.target.checked)} />
                 隠したものも表示（{hiddenCount}）
               </label>
             )}
@@ -481,6 +483,8 @@ function ProjectEntry({
   onInstallBridge: () => void;
 }) {
   const [linkPickerOpen, setLinkPickerOpen] = useState(false);
+  const [menuUp, setMenuUp] = useState(false);
+  const menuWrapRef = useRef<HTMLDivElement | null>(null);
   const selectRef = useRef<HTMLSelectElement | null>(null);
   const note = projectStateNote(project);
   const linkedIds = new Set(project.avatars.map((avatar) => avatar.id));
@@ -493,6 +497,11 @@ function ProjectEntry({
 
   useEffect(() => {
     if (!menuOpen) setLinkPickerOpen(false);
+  }, [menuOpen]);
+
+  useLayoutEffect(() => {
+    if (!menuOpen || !menuWrapRef.current) return;
+    setMenuUp(popoverOpensUp(menuWrapRef.current.getBoundingClientRect(), window.innerHeight, 260));
   }, [menuOpen]);
 
   useEffect(() => {
@@ -508,7 +517,7 @@ function ProjectEntry({
   ].filter(Boolean);
 
   const actionMenu = (
-    <div className="project-menu-wrap" onClick={(event) => event.stopPropagation()}>
+    <div className="project-menu-wrap" ref={menuWrapRef} onClick={(event) => event.stopPropagation()}>
       <button
         className="button secondary project-open-btn"
         type="button"
@@ -528,7 +537,7 @@ function ProjectEntry({
         ⋯
       </button>
       {menuOpen && (
-        <div className="account-popover project-popover" role="menu">
+        <div className={menuUp ? "account-popover project-popover up" : "account-popover project-popover"} role="menu">
           {canInspect && (
             <button
               type="button"

@@ -10,10 +10,10 @@
     :host { all: initial; display: block; font: 12px/1.5 -apple-system, system-ui, "Segoe UI", "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", "Meiryo", sans-serif; color: #20222b; }
     :host([data-inline]) { display: inline-flex; vertical-align: middle; margin-left: 8px; }
     .wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 6px 0 2px; }
-    .chip { display: inline-flex; align-items: center; border: 1px solid currentColor; border-radius: 9999px; padding: 0 7px; font-size: 11px; line-height: 1.7; white-space: nowrap; color: #858995; }
+    .chip { display: inline-flex; align-items: center; border: 1px solid currentColor; border-radius: 9999px; padding: 0 7px; font-size: 11px; line-height: 1.7; white-space: nowrap; color: #686c78; }
     .chip.good { color: #2f6f4e; }
     .chip.warn { color: #8a6a12; }
-    .badge { display: inline-flex; align-items: center; border-radius: 9999px; background: #f2f3f6; color: #5d616c; padding: 0 7px; font-size: 11px; line-height: 1.85; white-space: nowrap; }
+    .badge { display: inline-flex; align-items: center; border-radius: 9999px; background: #f2f3f6; color: #4e525d; padding: 0 7px; font-size: 11px; line-height: 1.85; white-space: nowrap; }
     .btn { font: inherit; font-size: 12px; color: #20222b; background: #f7f7f9; border: 0; box-shadow: inset 0 0 0 1px #e1e3e9; border-radius: 10px; padding: 3px 10px; white-space: nowrap; cursor: pointer; }
     .btn:hover { background: #eef0f3; }
     .btn:disabled { opacity: 0.45; cursor: default; }
@@ -21,12 +21,12 @@
     .status { font-size: 11.5px; color: #8a6a12; margin-left: 6px; }
     .status.good { color: #2f6f4e; }
     .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; background: #ffffff; border-radius: 12px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.06); padding: 6px 8px 6px 10px; margin: 12px 0; font-size: 13px; }
-    .bar label { color: #5d616c; font-size: 12px; }
+    .bar label { color: #4e525d; font-size: 12px; }
     .bar .grow { flex: 1; min-width: 0; }
     .bar svg.mark { width: 20px; height: 20px; flex: none; }
     select { font: inherit; color: #20222b; background: #f7f7f9; border: 0; border-radius: 10px; padding: 5px 10px; }
     select:focus-visible { outline: 2px solid #a6361f; outline-offset: 2px; }
-    .icon { width: 28px; height: 28px; display: inline-grid; place-items: center; border: 0; border-radius: 9999px; background: transparent; color: #858995; cursor: pointer; padding: 0; }
+    .icon { width: 28px; height: 28px; display: inline-grid; place-items: center; border: 0; border-radius: 9999px; background: transparent; color: #686c78; cursor: pointer; padding: 0; }
     .icon:hover { background: #f4f5f8; color: #20222b; }
     .icon svg { width: 16px; height: 16px; }
   `;

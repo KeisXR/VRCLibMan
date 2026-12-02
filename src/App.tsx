@@ -7,6 +7,7 @@ import { ImportPage } from "./pages/ImportPage";
 import { ClassificationLogPage } from "./pages/ClassificationLogPage";
 import { AssetUpdateLogPage } from "./pages/AssetUpdateLogPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { installHashGate } from "./leaveGuard";
 import { AgentPermissionsPage } from "./pages/AgentPermissionsPage";
 import { WorldsPage } from "./pages/WorldsPage";
 import { ProjectsPage } from "./pages/ProjectsPage";
@@ -197,11 +198,8 @@ export default function App() {
   const progressRef = useRef(progressBoard);
   progressRef.current = progressBoard;
 
-  useEffect(() => {
-    const onHash = () => setHash(window.location.hash);
-    window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
-  }, []);
+  // 画面の切り替えはすべて hash の変化から。未保存の下書きがある間は、確認が通るまで切り替えない（leaveGuard.ts）。
+  useEffect(() => installHashGate(window, setHash), []);
   const repeatRoute = useCallback(() => setRouteRepeat((value) => value + 1), []);
   useExtensionRoute(repeatRoute);
 

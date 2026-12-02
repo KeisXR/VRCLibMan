@@ -80,7 +80,7 @@ export function SidebarDownloads({ compact }: { compact: boolean }) {
               <li key={entry.key} className={`download-popover-item ${entry.phase}`}>
                 <span className="download-popover-name" title={entry.filename}>{entry.filename}</span>
                 {entry.variation && <span className="meta download-popover-variation">{entry.variation}</span>}
-                <span className={entry.phase === "error" ? "meta warn-text" : "meta"}>{downloadDetail(entry)}</span>
+                <span className={entry.phase === "error" ? "meta error-text" : "meta"}>{downloadDetail(entry)}</span>
                 {isDownloadActive(entry) && (
                   <ProgressTrack
                     current={downloadPercent(entry) ?? 0}

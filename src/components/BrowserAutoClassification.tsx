@@ -255,15 +255,15 @@ export function BrowserAutoClassification({ railInset = 0 }: { railInset?: numbe
           <span>対応アバター</span>
           <p className="meta">ページの対応表記から自動入力します。不要なものは×で外し、検索して追加できます。</p>
           {loadingAvatars && <p role="status">ページの対応アバターを読み取り中…</p>}
-          {avatarError && <p className="banner error" role="alert">{avatarError}<button type="button" className="button" onClick={() => setAvatarReload(value => value + 1)}>再読み込み</button></p>}
+          {avatarError && <p className="banner error" role="alert">{avatarError}<button type="button" className="button secondary" onClick={() => setAvatarReload(value => value + 1)}>再読み込み</button></p>}
           <div className="pills">{selected.map(id => <span className="auto-avatar-chip" key={id}>
             {avatars.find(a => a.id === id)?.displayName ?? id}
             <button type="button" disabled={busy} aria-label={`${avatars.find(a => a.id === id)?.displayName ?? id}を外す`} onClick={() => setSelected(value => value.filter(item => item !== id))}>×</button>
           </span>)}</div>
           {!loadingAvatars && !avatarError && selected.length === 0 && <p className="meta">対応アバターは未設定です。</p>}
           {unresolved.length > 0 && <p className="meta">対応表にない名前：{unresolved.join("、")}（自動では追加しません）</p>}
-          <input aria-label="対応アバターを検索" placeholder="名前・別名で検索して追加" disabled={busy || loadingAvatars} value={filter} onChange={event => setFilter(event.target.value)} />
-          {filter.trim() && <div className="auto-avatar-results">{avatars.filter(a => !selected.includes(a.id) && [a.displayName, ...a.aliases].some(n => n.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()))).slice(0,30).map(a => <button className="button" type="button" disabled={busy} key={a.id} onClick={() => {setSelected(value => [...value, a.id]); setFilter("");}}>{a.displayName}を追加</button>)}</div>}
+          <input type="search" aria-label="対応アバターを検索" placeholder="名前・別名で検索して追加" disabled={busy || loadingAvatars} value={filter} onChange={event => setFilter(event.target.value)} />
+          {filter.trim() && <div className="auto-avatar-results">{avatars.filter(a => !selected.includes(a.id) && [a.displayName, ...a.aliases].some(n => n.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()))).slice(0,30).map(a => <button className="button secondary" type="button" disabled={busy} key={a.id} onClick={() => {setSelected(value => [...value, a.id]); setFilter("");}}>{a.displayName}を追加</button>)}</div>}
         </div>}
         {saveError && <p className="banner error" role="alert">{saveError}</p>}
         <div className="row-actions">
@@ -271,10 +271,10 @@ export function BrowserAutoClassification({ railInset = 0 }: { railInset?: numbe
           {activeItems.length > 1 ? (
             <>
               <button type="button" className="button secondary" disabled={busy} onClick={postponeCurrent}>この商品を後回しにする</button>
-              <button type="button" className="button" disabled={busy} onClick={postponeAll}>すべて後回しにする</button>
+              <button type="button" className="button secondary" disabled={busy} onClick={postponeAll}>すべて後回しにする</button>
             </>
           ) : (
-            <button type="button" className="button" disabled={busy} onClick={postponeAll}>後回しにする</button>
+            <button type="button" className="button secondary" disabled={busy} onClick={postponeAll}>後回しにする</button>
           )}
         </div>
         <p className="meta">後回しにしても商品は登録されたままです。新しい商品が届くと再表示します。左下の「取得した商品の分類」からも再開できます。</p>

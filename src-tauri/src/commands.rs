@@ -3319,7 +3319,7 @@ pub(crate) async fn run_extract(app: &AppHandle, target: &str) -> Result<Extract
         db::reresolve_all_in_run(&mut connection, &mut run)?;
     }
     if cancelled {
-        progress.cancel("分類を中断しました");
+        progress.cancel("分類を中止しました");
     } else {
         progress.done_with(
             total,

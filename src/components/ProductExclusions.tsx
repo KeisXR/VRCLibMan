@@ -2,6 +2,7 @@ import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, use
 import { api } from "../api";
 import { useShell } from "../App";
 import { classificationLogHref } from "../classificationLog";
+import { popoverOpensUp } from "../popoverPlacement";
 import { CATEGORY_LABEL, GENRE_LABEL, genresForKind } from "../types";
 import type { GenreKind, ManagedProduct } from "../types";
 import { errorText } from "../ui";
@@ -44,6 +45,7 @@ export function ExcludeProductButton({
   const unpinProduct = useUnpinProduct();
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
+  const [openUp, setOpenUp] = useState(false);
   const [picking, setPicking] = useState(false);
   const [naming, setNaming] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -66,6 +68,11 @@ export function ExcludeProductButton({
       setNaming(false);
     }
   }, [open]);
+
+  useLayoutEffect(() => {
+    if (!open || !container.current) return;
+    setOpenUp(popoverOpensUp(container.current.getBoundingClientRect(), window.innerHeight, picking ? 320 : 240));
+  }, [open, picking, naming]);
 
   useLayoutEffect(() => {
     if (open && picking) {
@@ -144,7 +151,7 @@ export function ExcludeProductButton({
         <span aria-hidden="true">⋯</span>
       </button>
       {open && !picking && !naming && (
-        <div className="product-actions-panel" role="menu">
+        <div className={openUp ? "product-actions-panel up" : "product-actions-panel"} role="menu">
           <button
             className="button"
             type="button"
@@ -238,7 +245,7 @@ export function ExcludeProductButton({
         </div>
       )}
       {open && picking && (
-        <div className="product-actions-panel genre-move-panel" role="dialog" aria-label="移動先のジャンル">
+        <div className={openUp ? "product-actions-panel genre-move-panel up" : "product-actions-panel genre-move-panel"} role="dialog" aria-label="移動先のジャンル">
           <div className="genre-move-kinds" role="group" aria-label="種類">
             <button ref={kindButton} className="button" type="button" aria-pressed={kind === "asset"} onClick={() => setKind("asset")}>アセット</button>
             <button className="button" type="button" aria-pressed={kind === "world"} onClick={() => setKind("world")}>ワールド</button>
@@ -273,7 +280,7 @@ export function ExcludeProductButton({
         </div>
       )}
       {open && naming && (
-        <div className="product-actions-panel owned-body-panel" role="dialog" aria-label="アバター名">
+        <div className={openUp ? "product-actions-panel owned-body-panel up" : "product-actions-panel owned-body-panel"} role="dialog" aria-label="アバター名">
           <p className="meta">アバター名を確認してください。</p>
           {candidates.length > 0 && (
             <div className="genre-move-list">
@@ -426,6 +433,7 @@ export function ProductExclusions({
         <label className="field">
           <span>商品を検索</span>
           <input
+            type="search"
             value={query}
             placeholder="商品名・ショップ名・商品ID"
             onChange={(event) => setQuery(event.target.value)}
@@ -483,7 +491,7 @@ export function ProductExclusions({
                 </div>
                 {!product.excluded && (
                   <button
-                    className="button"
+                    className="button secondary"
                     type="button"
                     aria-label={`${product.title}の分類を編集`}
                     onClick={() => setEditing(product.boothId)}
@@ -492,7 +500,7 @@ export function ProductExclusions({
                   </button>
                 )}
                 <button
-                  className="button"
+                  className="button secondary"
                   type="button"
                   disabled={pending.has(product.boothId)}
                   onClick={() => void toggle(product)}

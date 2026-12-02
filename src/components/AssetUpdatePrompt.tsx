@@ -102,7 +102,7 @@ function PromptBox({
               すべて更新する（{others + 1}件）
             </button>
           )}
-          <button className="button" type="button" onClick={onClose}>
+          <button className="button secondary" type="button" onClick={onClose}>
             {others > 0 ? "この件は更新しない" : "閉じる"}
           </button>
           {others > 0 && (
