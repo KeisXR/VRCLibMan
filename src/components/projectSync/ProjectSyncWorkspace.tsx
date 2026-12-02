@@ -16,9 +16,12 @@ import {
   type ProjectSyncSwitchOff,
 } from "../../projectSyncProjects";
 import { errorText } from "../../ui";
+import { ProjectSyncConflict, type ProjectSyncResolveDeps } from "./ProjectSyncConflict";
 import { ProjectSyncEngineSettings } from "./ProjectSyncEngineSettings";
+import { ProjectSyncHistory } from "./ProjectSyncHistory";
 import { ProjectSyncNotices } from "./ProjectSyncNotices";
 import { ProjectSyncOnboardPanel, useOnboard } from "./ProjectSyncOnboard";
+import { ProjectSyncRecover } from "./ProjectSyncRecover";
 import { ProjectSyncRowItem, type ProjectSyncRowActions } from "./ProjectSyncRowItem";
 import { ProjectSyncServer } from "./ProjectSyncServer";
 import { ProjectSyncSwitchOffPanel } from "./ProjectSyncSwitchOffPanel";
@@ -29,6 +32,12 @@ export const PROJECT_SYNC_POLL_MS = 3000;
 interface Message {
   ok: boolean;
   text: string;
+}
+
+/** 行から開く、競合の解決・復帰・履歴の欄（一度に 1 つ）。 */
+interface ResolvePanel {
+  kind: "conflict" | "recover" | "history";
+  path: string;
 }
 
 const CLONING = "clone しています。LFS と VPM の復元まで続けて行います。終わるまでお待ちください。";
@@ -53,6 +62,10 @@ export function ProjectSyncWorkspace({ focus }: { focus: string | null }) {
   const [serverLoading, setServerLoading] = useState(false);
   const [cloneBusy, setCloneBusy] = useState("");
   const [cloneResult, setCloneResult] = useState<ProjectSyncCloneOutcome | null>(null);
+  const [panel, setPanel] = useState<ResolvePanel | null>(null);
+  const closePanel = useCallback(() => setPanel(null), []);
+  // 知らせから開いた行が競合で止まっていたら、一度だけ競合の画面を開く。
+  const focusHandled = useRef<string | null>(null);
 
   // 描画を待たずに二重の操作を止めるため、動いているかは ref にも持つ。
   const busyRef = useRef(false);
@@ -130,6 +143,14 @@ export function ProjectSyncWorkspace({ focus }: { focus: string | null }) {
     node?.scrollIntoView?.({ block: "center" });
     node?.focus?.({ preventScroll: true });
   }, [focusedIndex]);
+
+  // 知らせ（「この行を表示」）から開かれた行が競合で止まっているときは、その画面を開く。
+  const focusState = focus ? statusOf.get(focus)?.state : undefined;
+  useEffect(() => {
+    if (!focus || focusState === undefined || focusHandled.current === focus) return;
+    focusHandled.current = focus;
+    if (focusState === "paused-conflict" && !busyRef.current) setPanel({ kind: "conflict", path: focus });
+  }, [focus, focusState]);
 
   const begin = (path: string, text: string) => {
     if (busyRef.current || onboard.isBusy() || cloneRef.current) return false;
@@ -341,9 +362,29 @@ export function ProjectSyncWorkspace({ focus }: { focus: string | null }) {
     onRemove: (row) => void remove(row),
     onOpenFolder: (row) => openFolder(row.path),
     onLaunch: (row) => void launch(row),
+    onConflict: (row) => openPanel("conflict", row),
+    onRecover: (row) => openPanel("recover", row),
+    onHistory: (row) => openPanel("history", row),
   };
 
+  function openPanel(kind: ResolvePanel["kind"], row: ProjectSyncRow) {
+    if (busyRef.current) return;
+    say("");
+    setPanel({ kind, path: row.path });
+  }
+
+  const resolveDeps: ProjectSyncResolveDeps = { begin, end, say, refreshSync: () => void refreshSync() };
+
   const anyBusy = Boolean(rowBusy) || onboard.busy || Boolean(cloneBusy);
+
+  function renderPanel(open: ResolvePanel) {
+    const name = rows.find((row) => row.path === open.path)?.name ?? open.path;
+    const key = `${open.kind}:${open.path}`;
+    const props = { path: open.path, name, busy: anyBusy, deps: resolveDeps, onClose: closePanel };
+    if (open.kind === "conflict") return <ProjectSyncConflict key={key} {...props} />;
+    if (open.kind === "recover") return <ProjectSyncRecover key={key} {...props} />;
+    return <ProjectSyncHistory key={key} {...props} state={statusOf.get(open.path)?.state ?? ""} />;
+  }
   const switchOffRow = switchOff ? rows.find((row) => row.path === switchOff.path) : undefined;
   const summary = snap ? `${snap.label}。${snap.detail}` : "読み込み中…";
   const listNotes = [registry?.message, ...(registry?.warnings ?? []).map((warning) => `注意：${warning}`)].filter(Boolean) as string[];
@@ -395,6 +436,7 @@ export function ProjectSyncWorkspace({ focus }: { focus: string | null }) {
             void clone(taken.name, onboard.dest.trim() || onboard.view.suggested_dest, true);
           }}
         />
+        {panel && renderPanel(panel)}
         <ul className="project-sync-list" id="project-sync-projects" aria-label="同期するプロジェクト">
           {registry && rows.length === 0 && (
             <li className="meta">プロジェクトはありません。フォルダを追加するか、ALCOM の一覧を確かめてください。</li>

@@ -6,7 +6,7 @@
 //! オフにすると止めて（`stop()`）捨てる。
 //!
 //! サーバーとの登録（合言葉・接続の文字列）はこのファイル、プロジェクトの一覧・同期・受け取りは
-//! `project_sync/projects.rs`。同期はアプリのプロセスが動いている間だけ行う（常駐は後の段階）。
+//! `project_sync/projects.rs`、競合の解決・復帰・履歴から戻す操作は `project_sync/resolve.rs`。同期はアプリのプロセスが動いている間だけ行う（常駐は後の段階）。
 //! エンジンの `spawn_off_retry_loop` は止める手段が無く、オン・オフのたびにスレッドが残るので使わない。
 //! 代わりに、同じ公開の `AppService::retry_off_releases` を、オフで止まる自前の小さなループで呼ぶ。
 //!
@@ -15,6 +15,7 @@
 //! 合言葉・トークン・接続の文字列は、ログにもエラーの文にも出さない。
 
 pub(crate) mod projects;
+pub(crate) mod resolve;
 
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, Once, Weak};

@@ -242,15 +242,15 @@ export const ATTENTION_STATES = new Set(["paused-conflict", "paused-open-unsynce
 export const NO_LAUNCH = new Set(["paused-conflict", "paused-open-unsynced", "paused-missing", "unity-crash-suspected", "unity-running"]);
 
 /**
- * 解決の画面がまだこのタブに無い状態（競合と、同期の途中で Unity が開かれた状態）。
- * 隠さずに、次の段階で追加することを行に書く。
+ * 止まっていて、利用者が選ぶまで止めたままの状態（競合と、同期の途中で Unity が開かれた状態）で、
+ * 行に書く何をすればよいか。選ぶ画面は行のボタンから開く。
  */
-export function nextStageText(state: string): string | null {
+export function pausedText(state: string): string | null {
   if (state === "paused-conflict") {
-    return "競合しているため、このプロジェクトの同期を止めています（このPCと相手のPCの両方の内容は残っています）。ファイルごとにどちらを採用するか選ぶ画面は、次の段階でこのタブに追加します。それまでは止めたままです。";
+    return "競合しているため、このプロジェクトの同期を止めています（このPCと相手のPCの両方の内容は残っています）。「競合を解決する」で、ファイルごとにどちらを採用するか選んでください。選ぶまで止めたままです。";
   }
   if (state === "paused-open-unsynced") {
-    return "同期の途中で Unity が開かれたため、同期を止めています。「同期をやり直す」か「この状態を記録する」を選ぶ画面は、次の段階でこのタブに追加します。それまでは止めたままで、自動では commit しません。";
+    return "Unity を閉じてから「復帰の操作を選ぶ」で、「同期をやり直す」か「この状態を記録する」を選んでください。選ぶまで自動同期は止めたままです。";
   }
   return null;
 }

@@ -459,6 +459,13 @@ pub fn run() {
             project_sync::projects::project_sync_save_settings,
             project_sync::projects::project_sync_launch_unity,
             project_sync::projects::project_sync_open_folder,
+            project_sync::resolve::project_sync_conflict_view,
+            project_sync::resolve::project_sync_conflict_apply,
+            project_sync::resolve::project_sync_recover_view,
+            project_sync::resolve::project_sync_recover_open,
+            project_sync::resolve::project_sync_history,
+            project_sync::resolve::project_sync_restore_view,
+            project_sync::resolve::project_sync_restore_apply,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

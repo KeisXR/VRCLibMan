@@ -10,7 +10,8 @@ import {
 
 /**
  * 同期の知らせ（競合・ロック・オフライン・エラー）。新しいものが上。OS の通知はまだ出さない。
- * 行が分かる知らせには、その行への行き先（`#/project-sync/item/<パス>`）を付ける。
+ * 行が分かる知らせには、その行への行き先（`#/project-sync/item/<パス>`）を付ける。競合で止まっている行は、
+ * 開いたときに競合の画面も開く（一覧の側）。
  */
 export function ProjectSyncNotices({
   notices,
@@ -42,7 +43,11 @@ export function ProjectSyncNotices({
               <p className="note-strong">{notice.message}</p>
               <p className="meta">{formatLocalTime(notice.at)}</p>
               <div className="row-actions">
-                {path && <a className="button secondary" href={projectSyncRowHref(path)}>この行を表示</a>}
+                {path && (
+                  <a className="button secondary" href={projectSyncRowHref(path)}>
+                    {notice.kind === "conflict" ? "この行を表示（競合の解決）" : "この行を表示"}
+                  </a>
+                )}
                 <button className="button secondary" type="button" onClick={() => onDismiss(notice.id)}>消す</button>
               </div>
             </li>

@@ -2,7 +2,7 @@ import {
   ATTENTION_STATES,
   CRASH_TEXT,
   NO_LAUNCH,
-  nextStageText,
+  pausedText,
   stateLabel,
   type ProjectSyncLiveStatus,
   type ProjectSyncRow,
@@ -16,10 +16,14 @@ export interface ProjectSyncRowActions {
   onRemove: (row: ProjectSyncRow) => void;
   onOpenFolder: (row: ProjectSyncRow) => void;
   onLaunch: (row: ProjectSyncRow) => void;
+  onConflict: (row: ProjectSyncRow) => void;
+  onRecover: (row: ProjectSyncRow) => void;
+  onHistory: (row: ProjectSyncRow) => void;
 }
 
 /**
- * 一覧の 1 行。スイッチ・取り込み・移動・外す・フォルダを開く・同期してから Unity を開く。
+ * 一覧の 1 行。スイッチ・取り込み・移動・外す・フォルダを開く・同期してから Unity を開く・
+ * 競合を解決する・復帰の操作を選ぶ・履歴（過去の状態に戻す）。
  * 何をできるかはエンジンの行（`switch_enabled` / `can_disable` / `onboard` / `can_relocate` / `can_remove`）に従う。
  */
 export function ProjectSyncRowItem({
@@ -45,7 +49,7 @@ export function ProjectSyncRowItem({
   const attention = ATTENTION_STATES.has(state);
   const showSwitch = row.switch_enabled || row.can_disable || row.enabled;
   const switchLocked = busy || (row.enabled ? !row.can_disable : !row.switch_enabled);
-  const nextStage = nextStageText(state);
+  const paused = pausedText(state);
   const canLaunch = Boolean(status) && !NO_LAUNCH.has(state);
   const titleId = `project-sync-row-${index}-name`;
 
@@ -89,7 +93,7 @@ export function ProjectSyncRowItem({
       {row.switch_reason && <p className="meta">{row.switch_reason}</p>}
       {status?.message && <p className="note-strong project-sync-status-text">{status.message}</p>}
       {status?.unity_process_check === "unavailable" && <p className="meta">プロセス確認は使えません（lockfile で判定中）</p>}
-      {nextStage && <p className="note-strong project-sync-next-stage">{nextStage}</p>}
+      {paused && <p className="note-strong project-sync-paused-text">{paused}</p>}
       {state === "unity-crash-suspected" && <p className="note-strong">{CRASH_TEXT}</p>}
       {!row.enabled && row.unpushed > 0 && (
         <p className="meta">このPCに未送信の変更が {row.unpushed} 件残っています（オフにしたときの記録）。</p>
@@ -121,9 +125,24 @@ export function ProjectSyncRowItem({
             </button>
           </>
         )}
+        {state === "paused-conflict" && (
+          <button className="button primary" type="button" data-action="conflict" disabled={busy} onClick={() => actions.onConflict(row)}>
+            競合を解決する…
+          </button>
+        )}
+        {state === "paused-open-unsynced" && (
+          <button className="button primary" type="button" data-action="recover" disabled={busy} onClick={() => actions.onRecover(row)}>
+            復帰の操作を選ぶ…
+          </button>
+        )}
         {canLaunch && (
           <button className="button secondary" type="button" data-action="launch" disabled={busy} onClick={() => actions.onLaunch(row)}>
             同期してから Unity を開く
+          </button>
+        )}
+        {status && row.folder_exists && (
+          <button className="button secondary" type="button" data-action="history" disabled={busy} onClick={() => actions.onHistory(row)}>
+            履歴・過去に戻す…
           </button>
         )}
         {row.folder_exists && (

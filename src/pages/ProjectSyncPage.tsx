@@ -322,8 +322,8 @@ export function ProjectSyncPage({ focus = null }: { focus?: string | null } = {}
           <header>
             <h2 id="project-sync-later">まだ無いもの・止めるとき</h2>
             <p>
-              競合の解決（ファイルごとに選ぶ画面）、同期の途中で Unity が開かれたときの復帰、履歴からの復元は、次の段階でこの画面に追加します。
-              それまでは、その状態のプロジェクトは同期を止めたままにし、一覧にそう表示します。常駐・トレイ・OS の通知もまだありません。
+              常駐・トレイ・OS の通知はまだありません（後の段階）。それまでは、同期は VRCLibMan が動いている間だけ行い、知らせはこのタブの中だけに出します。
+              Unity エディタ拡張からの呼び出しも、後の段階で追加します。
             </p>
           </header>
           <SettingRow

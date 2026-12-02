@@ -1,0 +1,120 @@
+import { useEffect, useRef, useState } from "react";
+import { api } from "../../api";
+import { confirmAction } from "../../confirm";
+import {
+  RECOVER_GONE,
+  RECOVER_NOTE,
+  RECOVER_RECORD_NOTE,
+  RECOVER_RETRY_NOTE,
+  RECOVER_UNITY_OPEN,
+  recoverConfirmText,
+  recoverProgress,
+  recoverResultText,
+  type ProjectSyncRecoverView,
+} from "../../projectSyncResolve";
+import { errorText } from "../../ui";
+import type { ProjectSyncResolveDeps } from "./ProjectSyncConflict";
+
+/**
+ * 同期の途中で Unity が開かれたときの復帰（同期エンジンの画面の復帰の画面と同じ流れ）。
+ * 「同期をやり直す」か「この状態を記録する」を選ぶ。Unity が開いている間は、どちらもエンジンが断る
+ * （ボタンは押せるままにして、断った理由をそのまま出す）。終わらなかったときは画面を閉じない。
+ */
+export function ProjectSyncRecover({
+  path,
+  name,
+  busy,
+  deps,
+  onClose,
+}: {
+  path: string;
+  name: string;
+  busy: boolean;
+  deps: ProjectSyncResolveDeps;
+  onClose: () => void;
+}) {
+  const [view, setView] = useState<ProjectSyncRecoverView | null>(null);
+  const [progress, setProgress] = useState("");
+  const [running, setRunning] = useState(false);
+  const runningRef = useRef(false);
+  const { say } = deps;
+
+  useEffect(() => {
+    let alive = true;
+    setView(null);
+    api.projectSyncRecoverView(path).then(
+      (next) => { if (alive) setView(next); },
+      (err: unknown) => {
+        if (!alive) return;
+        say(errorText(err), false);
+        onClose();
+      },
+    );
+    return () => { alive = false; };
+  }, [path, say, onClose]);
+
+  async function run(choice: "retry" | "record") {
+    if (runningRef.current || !view) return;
+    const count = view.changes.length + (view.more_changes || 0);
+    if (!await confirmAction(recoverConfirmText(name, choice, count))) return;
+    const text = recoverProgress(choice);
+    if (runningRef.current || !deps.begin(path, text)) return;
+    runningRef.current = true;
+    setRunning(true);
+    setProgress(text);
+    say("");
+    try {
+      const report = await api.projectSyncRecoverOpen(path, choice);
+      const result = recoverResultText(choice, report);
+      say(result.text, result.ok);
+      if (result.ok) onClose();
+    } catch (err) {
+      say(errorText(err), false);
+    } finally {
+      runningRef.current = false;
+      setRunning(false);
+      setProgress("");
+      deps.end();
+      deps.refreshSync();
+    }
+  }
+
+  const changes = [...(view?.changes ?? [])];
+  if (view?.more_changes) changes.push(`ほか ${view.more_changes} 件`);
+  const locked = busy || running || !view || !view.open_unsynced;
+
+  return (
+    <section className="import-subpanel project-sync-panel" id="project-sync-recover" aria-labelledby="project-sync-recover-title" aria-busy={running || !view || undefined}>
+      <h3 id="project-sync-recover-title">{`同期の途中で Unity が開かれました：${name}`}</h3>
+      <p className="meta">{RECOVER_NOTE}</p>
+      <ul className="project-sync-lines">
+        <li>{RECOVER_RETRY_NOTE}</li>
+        <li>{RECOVER_RECORD_NOTE}</li>
+      </ul>
+      <div className="project-sync-plan" id="project-sync-recover-body">
+        {!view && <p className="meta">読み込んでいます…</p>}
+        {view && !view.open_unsynced && <p className="note-strong">{RECOVER_GONE}</p>}
+        {view?.unity_open && <p className="note-strong error-text" id="project-sync-recover-unity-open">{RECOVER_UNITY_OPEN}</p>}
+        {view && changes.length > 0 && (
+          <>
+            <h4>このPCの変更（「この状態を記録する」で記録されるもの）</h4>
+            <ul className="project-sync-lines">{changes.map((line, index) => <li key={`${index}-${line}`}>{line}</li>)}</ul>
+          </>
+        )}
+        {view && changes.length === 0 && <p className="meta">このPCに未記録の変更はありません。</p>}
+      </div>
+      <p className="note-strong" id="project-sync-recover-progress" role="status" aria-live="polite">{progress}</p>
+      <div className="row-actions">
+        <button className="button primary" type="button" id="project-sync-recover-retry" disabled={locked} onClick={() => void run("retry")}>
+          同期をやり直す
+        </button>
+        <button className="button secondary" type="button" id="project-sync-recover-record" disabled={locked} onClick={() => void run("record")}>
+          この状態を記録する
+        </button>
+        <button className="button secondary" type="button" id="project-sync-recover-close" disabled={running} onClick={onClose}>
+          閉じる
+        </button>
+      </div>
+    </section>
+  );
+}
