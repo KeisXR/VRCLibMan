@@ -201,6 +201,14 @@ namespace VRCLibMan.Editor
         public string project;
         public string query;
         public string kind;
+        public int offset;
+    }
+
+    [Serializable]
+    internal class OpenRequest
+    {
+        public string boothId;
+        public string project;
     }
 
     [Serializable]
@@ -222,6 +230,7 @@ namespace VRCLibMan.Editor
     internal class SearchReply
     {
         public long total;
+        public int offset;
         public SearchItem[] items;
     }
 
@@ -270,6 +279,7 @@ namespace VRCLibMan.Editor
         public string entry;
         public string name;
         public long size;
+        public bool loose;
     }
 
     [Serializable]
@@ -308,6 +318,11 @@ namespace VRCLibMan.Editor
         public bool installed;
         public NeedItem[] missing;
         public BundledItem[] bundled;
+        // 足りないものを確かめられたか（プロジェクトを調べた新しい結果があり、ファイルの中身も分かっている）。
+        // 古い VRCLibMan はこの欄を返さないので偽と読まれ、確認画面で止まる側に倒れる。
+        public bool @checked;
+        // 確かめられなかったわけ: "project"（調べていない・古い）、"package"（ファイルの中身をまだ調べていない）。
+        public string uncheckedReason;
     }
 
     [Serializable]

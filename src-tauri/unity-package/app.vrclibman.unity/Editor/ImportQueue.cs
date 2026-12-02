@@ -14,9 +14,13 @@ namespace VRCLibMan.Editor
     internal static class ImportQueue
     {
         const string StateKey = "VRCLibMan.ImportQueue";
+        const string CompletedKey = "VRCLibMan.ImportQueue.Completed";
         // Import 画面を開いてから、閉じたと見るまで待つ秒数（画面が出るまでのあいだに次を開かないため）。
         const double SettleSeconds = 1.0;
         const double PollSeconds = 0.5;
+
+        /// キューの全件が閉じた直後に発火する（スクリプト再読み込みをまたぐ場合は ConsumeCompleted で拾う）。
+        public static event Action AllCompleted;
 
         [Serializable]
         class State
@@ -66,6 +70,7 @@ namespace VRCLibMan.Editor
             }
             state.paths = paths;
             state.names = names;
+            SessionState.EraseBool(CompletedKey);
             Save(state);
             if (!state.opened) OpenCurrent();
         }
@@ -109,6 +114,14 @@ namespace VRCLibMan.Editor
             SessionState.EraseString(StateKey);
         }
 
+        /// キューの全件が閉じた印を 1 回だけ消費する（ドメインリロード後も拾える）。
+        public static bool ConsumeCompleted()
+        {
+            if (!SessionState.GetBool(CompletedKey, false)) return false;
+            SessionState.EraseBool(CompletedKey);
+            return true;
+        }
+
         static void Finished(string packageName)
         {
             var state = Load();
@@ -139,6 +152,8 @@ namespace VRCLibMan.Editor
             if (state.index >= state.paths.Length)
             {
                 Clear();
+                SessionState.SetBool(CompletedKey, true);
+                AllCompleted?.Invoke();
                 return;
             }
             Save(state);

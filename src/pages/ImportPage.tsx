@@ -411,7 +411,7 @@ export function ImportPage({
             </SettingsLink>
           </SettingRow>
           {pairingCode && (
-            <SettingRow id="import-pairing-code" label="ペアリングコード" help="拡張機能のボタン（ツールバーのパズル型アイコンの中）を押し、ペアリングコードを貼って「接続する」を押します。">
+            <SettingRow id="import-pairing-code" label="ペアリングコード" help="拡張機能のボタン（ツールバーのパズル型アイコンの中）を押し、ポップアップの「ペアリングコード」に貼って「接続する」を押します。">
               <div className="inline-control">
                 <code className="pairing-code">{pairingCode}</code>
                 <button

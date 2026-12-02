@@ -69,23 +69,25 @@ test('BOOTH page marks, unknown-preserving filter, explicit file buttons, discon
     await wait(`${shadowText}.includes('登録のみ')`);
     const text=await evaluate(shadowText);
     assert.match(text,/所持.*保存記録あり.*見本B・共通素体/);
-    assert.doesNotMatch(text,/未登録/,'unregistered products get no mark outside the library');
+    assert.doesNotMatch(await evaluate("window.roots.filter(r=>!r.querySelector('.bar')).map(r=>r.textContent).join(' ')"),/未登録/,'unregistered products get no mark outside the library');
     assert.match(text,/所持アバターで絞り込む/);
+    assert.match(text,/未登録や対応が分からない商品はそのまま表示します/);
+    assert.ok(await evaluate("window.roots.some(root=>root.querySelector('style')?.textContent.includes('prefers-color-scheme: dark'))"));
     // Like the purchase library, the list sits beside a filter sidebar in one row. The bar goes inside the list,
     // before the first card, so the row keeps its two columns.
     assert.equal(await evaluate("document.querySelector('main').children.length"),2);
     assert.equal(await evaluate("window.roots.find(root=>root.querySelector('select')).host.parentElement.id"),'grid');
     assert.equal(await evaluate("window.roots.find(root=>root.querySelector('select')).host.nextElementSibling.id"),'a');
-    assert.ok(await evaluate("window.roots.some(root=>[...root.querySelectorAll('button')].some(b=>b.textContent==='LibMan で取得'))"));
+    assert.ok(await evaluate("window.roots.some(root=>[...root.querySelectorAll('button')].some(b=>b.textContent==='VRCLibMan で取得'))"));
     // Filter keeps unknown products visible.
     await evaluate("(() => {const s=window.roots.map(r=>r.querySelector('select')).find(Boolean);s.value='a';s.dispatchEvent(new Event('change'));})()");
     assert.equal(await evaluate("document.querySelector('#b').hidden"),true);
     assert.equal(await evaluate("document.querySelector('#unknown').hidden"),false);
     assert.equal(await evaluate("document.querySelector('#a').hidden"),false);
     // Only trusted clicks on our button start a download.
-    await evaluate("window.roots.flatMap(root=>[...root.querySelectorAll('button')]).find(b=>b.textContent==='LibMan で取得').click()");
+    await evaluate("window.roots.flatMap(root=>[...root.querySelectorAll('button')]).find(b=>b.textContent==='VRCLibMan で取得').click()");
     assert.equal(await evaluate("window.messages.filter(m=>m.type==='start-download').length"),0,'synthetic clicks do nothing');
-    await press("window.roots.flatMap(root=>[...root.querySelectorAll('button')]).find(b=>b.textContent==='LibMan で取得')");
+    await press("window.roots.flatMap(root=>[...root.querySelectorAll('button')]).find(b=>b.textContent==='VRCLibMan で取得')");
     await wait("window.messages.some(m=>m.type==='start-download')");
     assert.deepEqual(await evaluate("window.messages.filter(m=>m.type==='start-download')"),[{type:'start-download',downloadableId:'555555'}]);
     // The native BOOTH link is observed, never replaced.
@@ -120,11 +122,13 @@ test('BOOTH page marks, unknown-preserving filter, explicit file buttons, discon
       ${source('popup.js')}
     })()`);
     await wait("[...document.querySelectorAll('#main button')].some(b=>b.textContent==='取得')");
+    assert.match(await evaluate("document.querySelector('#open-panel').textContent"),/サイドパネル/);
     assert.match(await evaluate("document.querySelector('#main').textContent"),/見本A用/);
     await press("[...document.querySelectorAll('#main button')].find(b=>b.textContent==='取得')");
     await wait("window.started.some(message=>message.type==='start-download')");
     assert.deepEqual(await evaluate("window.started.filter(message=>message.type==='start-download')"),[{type:'start-download',tabId:1,downloadableId:'555555'}]);
-    await wait("document.querySelector('#main').textContent.includes('取得を始めました')");
+    await wait("document.querySelector('[data-card=\"files\"]')?.textContent.includes('取得を始めました')");
+    assert.equal(await evaluate("document.querySelector('[data-card=\"files\"] button')?.disabled"),true,'download button stays disabled after starting');
 
     // The real side panel, opened with the given saved settings and tab.
     const openSidePanel=async(stored,tab)=>{
@@ -228,10 +232,15 @@ test('BOOTH page marks, unknown-preserving filter, explicit file buttons, discon
     await wait(`${rows}===31`);
     assert.match(await evaluate("document.querySelector('.genre[open]:nth-of-type(2) .tile').textContent"),/共通素体/);
     assert.equal(await evaluate("window.saved.at(-1).panelScope"),'avatar:lime','following a page is not saved as the user\'s choice');
-    // The filter narrows by name and shop.
+    // The filter narrows by name and shop, and clears when switching avatars.
     await evaluate("(() => {const input=document.querySelector('.lib input');input.value='衣装 35';input.dispatchEvent(new Event('input'));})()");
     await wait(`${rows}===1`);
-    await evaluate("(() => {const input=document.querySelector('.lib input');input.value='';input.dispatchEvent(new Event('input'));})()");
+    await press(`${scopes}.find(b=>b.textContent.includes('ライム'))`);
+    await wait(`${pressed}==='ライム'`);
+    assert.equal(await evaluate("document.querySelector('.lib input').value"),'','switching avatar clears stale filter text');
+    // Return to プラム before checking opt-out behavior.
+    await press(`${scopes}.find(b=>b.textContent.includes('プラム'))`);
+    await wait(`${pressed}==='プラム'`);
     // Opting out: the app's order, no page mark, and the selection stays when the page changes.
     await evaluate("window.listeners.storage[0]({followPageAvatar:{newValue:false}},'local')");
     assert.deepEqual(await evaluate(`${scopes}.map(b=>b.querySelector('.av-name').textContent+(b.querySelector('.av-page')?'*':''))`),['ライム','プラム','マヌカ','すべて','ワールド']);
@@ -245,9 +254,11 @@ test('BOOTH page marks, unknown-preserving filter, explicit file buttons, discon
     assert.equal(await evaluate(rows),0);
     await press("document.querySelector('.genre summary')");
     await wait(`${rows}===30`);
-    // Away from BOOTH there is no page card, the library stays, and a product opens in a new tab.
+    // Away from BOOTH there is no item card, a compact open-library bar is shown, the library stays, and a product opens in a new tab.
     await evaluate("window.currentTab={id:2,windowId:1,status:'complete',active:true};window.listeners.activated[0]({tabId:2,windowId:1})");
-    await wait(`${cardsText}===''`);
+    await wait(`!${cardsText}.includes('見本衣装')&&${cardsText}.includes('購入ライブラリを開く')`);
+    assert.equal(await evaluate("document.querySelector('#footer').hidden"),false);
+    assert.equal(await evaluate("document.querySelector('#route-downloads').checked"),true);
     await press("document.querySelector('.genre[open] .tile')");
     await wait("window.opened.length===2");
     assert.deepEqual(await evaluate("window.opened[1]"),{url:'https://booth.pm/ja/items/200001',active:true});

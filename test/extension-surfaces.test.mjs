@@ -1,0 +1,253 @@
+// 拡張の画面の振る舞い（設定ページのカード直下の結果、サイドパネルの絞り込み、「取得」の戻り）。
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { createContext, runInContext } from "node:vm";
+import { parseHTML } from "linkedom";
+
+const ticks = async (count = 10) => {
+  for (let i = 0; i < count; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+};
+
+function load(context, files) {
+  for (const file of files) runInContext(readFileSync(`extension/${file}`, "utf8"), context, { filename: file });
+}
+
+async function optionsHarness({ connection = { status: 200, hasToken: true } } = {}) {
+  const { window } = parseHTML(readFileSync("extension/options.html", "utf8"));
+  const local = { pairingToken: "ABCD-2345", routeDownloads: false, autoPurchase: true, showBadges: true, followPageAvatar: true };
+  const context = createContext({
+    document: window.document,
+    Node: window.Node,
+    window: { confirm: () => true },
+    URL,
+    Date,
+    setTimeout,
+    chrome: {
+      runtime: {
+        getManifest: () => ({ version: "0.0.0" }),
+        // 実際の chrome と同じく、答えは次のタスクで返す（イベントの配信が終わってから）。
+        sendMessage: (message) => new Promise((resolve) => setTimeout(() => resolve(message.type === "connection" ? connection : { ok: true, enabled: message.enabled }), 0)),
+      },
+      storage: {
+        onChanged: { addListener() {} },
+        local: {
+          get: async (defaults) => ({ ...defaults, ...local }),
+          set: (values) => new Promise((resolve) => setTimeout(() => resolve(Object.assign(local, values)), 0)),
+        },
+      },
+      tabs: { query: async () => [] },
+    },
+  });
+  load(context, ["shared.js", "request-policy.js", "ui.js", "options.js"]);
+  await ticks();
+  const document = window.document;
+  const cardOf = (selector) => document.querySelector(selector).closest(".card");
+  return {
+    document,
+    local,
+    cardNote: (selector) => cardOf(selector).querySelector(".card-status")?.textContent ?? null,
+    notes: () => [...document.querySelectorAll(".card-status")].map((note) => note.textContent),
+    click: (selector) => document.querySelector(selector).dispatchEvent(new window.Event("click")),
+    change: (selector, checked) => {
+      document.querySelector(selector).checked = checked;
+      document.querySelector(selector).dispatchEvent(new window.Event("change"));
+    },
+  };
+}
+
+test("the settings page puts each result under the card that was used, after the awaited work", async () => {
+  const h = await optionsHarness();
+  h.document.querySelector("#token").value = "WXYZ-6789";
+  h.click("#save-token");
+  await ticks();
+  assert.equal(h.local.pairingToken, "WXYZ-6789");
+  assert.equal(h.cardNote("#save-token"), "ペアリングコードを保存し、VRCLibMan に接続しました");
+  assert.equal(h.document.querySelector("#save-token").textContent, "接続する");
+  // 次の操作の結果は、そのカードの下だけに出る（前のカードの結果は消える）。
+  h.change("#auto-purchase", false);
+  await ticks();
+  assert.equal(h.local.autoPurchase, false);
+  assert.equal(h.cardNote("#auto-purchase"), "購入完了ページの自動登録をオフにしました");
+  assert.deepEqual(h.notes(), ["購入完了ページの自動登録をオフにしました"]);
+  h.change("#route-downloads", true);
+  await ticks();
+  assert.equal(h.cardNote("#route-downloads"), "ダウンロードしたファイルを自動整理します");
+  h.change("#follow-page-avatar", false);
+  await ticks();
+  assert.equal(h.cardNote("#follow-page-avatar"), "ページを移っても、選んだアバターのままにします");
+  // 上の帯も同じ文を出す。
+  assert.equal(h.document.querySelector("#status").textContent, "ページを移っても、選んだアバターのままにします");
+});
+
+test("a connection that cannot be confirmed is not reported as confirmed", async () => {
+  const h = await optionsHarness({ connection: { status: 401, hasToken: true } });
+  h.click("#save-token");
+  await ticks();
+  const note = h.cardNote("#save-token");
+  assert.ok(note, "the pairing card shows the result");
+  assert.doesNotMatch(note, /確認しました|接続しました/);
+});
+
+function libraryHarness() {
+  const { window } = parseHTML("<!doctype html><html><body></body></html>");
+  window.HTMLElement.prototype.scrollIntoView = () => {};
+  const scopes = [];
+  const context = createContext({
+    document: window.document,
+    Node: window.Node,
+    URL,
+    Date,
+    setTimeout,
+    ResizeObserver: class { observe() {} },
+    IntersectionObserver: class { observe() {} unobserve() {} },
+  });
+  load(context, ["shared.js", "ui.js", "library.js"]);
+  const send = async (message) => {
+    if (message.type === "library-avatars") {
+      return { avatars: [{ id: "lime", displayName: "ライム", itemCount: 1 }, { id: "plum", displayName: "プラム", itemCount: 1 }], assetCount: 1, worldCount: 0 };
+    }
+    if (message.type === "library-items") {
+      return { sections: [{ key: "outfit", label: "衣装", items: [{ boothId: "111111", title: `${message.avatar || message.kind}のワンピース`, shop: "店" }] }] };
+    }
+    return {};
+  };
+  const library = context.VrcLibManLibrary.create({ send, getToken: async () => "", openItem() {}, onScope: (scope) => scopes.push(scope), getSavedScope: () => "avatar:lime" });
+  window.document.body.append(library.node);
+  const input = library.node.querySelector('input[type="search"]');
+  return {
+    library,
+    input,
+    scopes,
+    type: (text) => {
+      input.value = text;
+      input.dispatchEvent(new window.Event("input"));
+    },
+    press: (name) => [...library.node.querySelectorAll("button.av")].find((button) => button.title === name).dispatchEvent(new window.Event("click")),
+    buttons: () => [...library.node.querySelectorAll(".sections button")].map((button) => button.textContent),
+  };
+}
+
+test("the side panel keeps the filter text when the page moves the selection, and clears it when the person switches", async () => {
+  const h = libraryHarness();
+  h.library.setReachable(true);
+  await ticks();
+  assert.equal(h.library.state.scope, "avatar:lime");
+  h.type("ワンピ");
+  // BOOTH の別の商品へ移り、自動でプラムに切り替わっても、打っている文字は残る。
+  h.library.setPage({ productId: "222222", avatarIds: ["plum"] });
+  await ticks();
+  assert.equal(h.library.state.scope, "avatar:plum");
+  assert.equal(h.input.value, "ワンピ");
+  assert.equal(h.library.state.filter, "ワンピ");
+  assert.deepEqual(h.scopes, [], "an automatic switch is not saved as the person's choice");
+  // 合う商品が無いときは「絞り込みを外す」を出し、押すと外れる。
+  h.type("無い語");
+  assert.deepEqual(h.buttons(), ["絞り込みを外す"]);
+  h.library.node.querySelector(".sections button").dispatchEvent(new h.input.ownerDocument.defaultView.Event("click"));
+  assert.equal(h.input.value, "");
+  // 本人が選び直したときは、前の絞り込みを外す。
+  h.type("ワンピ");
+  h.press("すべて");
+  await ticks();
+  assert.equal(h.library.state.scope, "kind:asset");
+  assert.equal(h.input.value, "");
+  assert.equal(h.library.state.filter, "");
+  assert.deepEqual(h.scopes, ["kind:asset"]);
+});
+
+test("a file button returns from 「取得中」 to 「取得」 when the browser drops the download", async () => {
+  const { window } = parseHTML("<!doctype html><html><body></body></html>");
+  const context = createContext({ document: window.document, Node: window.Node, URL, Date, setTimeout });
+  load(context, ["shared.js", "companion.js", "ui.js", "pagecards.js"]);
+  const cards = context.VrcLibManPageCards;
+  const product = { boothId: "123456", title: "見本", downloads: [{ downloadableId: "555555", filename: "a.zip", variation: "" }] };
+  const view = (startedDownloads, downloadIntents, busyDownloads = new Set()) => ({
+    tab: { id: 1 },
+    products: [product],
+    statuses: new Map(),
+    stored: { routeDownloads: true, downloadIntents },
+    startedDownloads,
+    busyDownloads,
+  });
+  const act = { send: async () => ({ ok: true }), say() {}, setDownloadState() {}, fileMessage: () => null };
+  const label = (v) => cards.filesCard(v, act, "").querySelector("button").textContent;
+  assert.equal(label(view(new Set(), [])), "取得");
+  assert.equal(label(view(new Set(), [], new Set(["555555"]))), "取得を始めています…");
+  const started = new Set(["555555"]);
+  const intents = [{ id: "i", file: { downloadableId: "555555" } }];
+  assert.equal(label(view(started, intents)), "取得中");
+  // 記録があるあいだは「取得中」のまま。
+  cards.forgetEndedDownloads(started, intents);
+  assert.equal(label(view(started, intents)), "取得中");
+  // ブラウザで取り消すと background が記録を消す。画面も「取得」に戻る。
+  cards.forgetEndedDownloads(started, []);
+  assert.equal(started.size, 0);
+  assert.equal(label(view(started, [])), "取得");
+});
+
+test("the popup's 「取得」 shows 「取得中」 until the browser drops the download, then can be pressed again", async () => {
+  const { window } = parseHTML(readFileSync("extension/popup.html", "utf8"));
+  const product = { boothId: "123456", title: "見本", downloads: [{ downloadableId: "555555", filename: "a.zip", variation: "" }] };
+  const local = { pairingToken: "ABCD-2345", routeDownloads: true, pendingDeliveries: [], importHistory: [], downloadIntents: [] };
+  const listeners = [];
+  const context = createContext({
+    document: window.document,
+    Node: window.Node,
+    window: { close() {} },
+    URL,
+    Date,
+    setTimeout,
+    chrome: {
+      runtime: {
+        getURL: (path) => `chrome-extension://test/${path}`,
+        openOptionsPage() {},
+        async sendMessage(message) {
+          if (message.type === "connection") return { hasToken: true, status: 200 };
+          if (message.type === "product-status") return { products: [{ boothId: "123456", registered: true, avatars: [] }] };
+          if (message.type === "start-download") {
+            // background は記録を置いてから答える。
+            local.downloadIntents = [{ id: "i", file: { downloadableId: message.downloadableId } }];
+            return { ok: true };
+          }
+          return { ok: true };
+        },
+      },
+      storage: {
+        onChanged: { addListener: (listener) => listeners.push(listener) },
+        local: { get: async (defaults) => ({ ...defaults, ...local }), set: async (values) => Object.assign(local, values) },
+        session: { get: async () => ({ job: null }) },
+      },
+      tabs: { query: async () => [{ id: 1, url: "https://booth.pm/ja/items/123456", windowId: 1 }], sendMessage: async () => ({ products: [product] }), reload() {}, create() {} },
+    },
+  });
+  load(context, ["shared.js", "companion.js", "ui.js", "pagecards.js", "popup.js"]);
+  await ticks(20);
+  const fileButton = () => window.document.querySelector('[data-card="files"] button');
+  assert.equal(fileButton().textContent, "取得");
+  fileButton().dispatchEvent(new window.Event("click"));
+  await ticks();
+  for (const listener of listeners) listener({ downloadIntents: { newValue: local.downloadIntents } }, "local");
+  assert.equal(fileButton().textContent, "取得中");
+  assert.equal(fileButton().disabled, true);
+  // ブラウザで取得を取り消すと、background が記録を消す。ボタンは「取得」に戻り、また押せる。
+  local.downloadIntents = [];
+  for (const listener of listeners) listener({ downloadIntents: { newValue: [] } }, "local");
+  await ticks();
+  assert.equal(fileButton().textContent, "取得");
+  assert.equal(fileButton().disabled, false);
+});
+
+test("BOOTH page marks without their own background keep light-page colors in dark mode", () => {
+  const content = readFileSync("extension/content.js", "utf8");
+  const style = content.slice(content.indexOf("const STYLE = `"), content.indexOf("`;", content.indexOf("const STYLE = `")));
+  const dark = style.slice(style.indexOf("@media (prefers-color-scheme: dark)"));
+  const darkBlock = dark.slice(0, dark.indexOf("\n    }\n") + 6);
+  // ページ地に直接載る色は、ダークの塊で書き換えない。
+  assert.doesNotMatch(darkBlock, /--on-page-/);
+  for (const rule of [".chip {", ".chip.good {", ".chip.warn {", ".status {", ".status.good {"]) {
+    const line = style.split("\n").find((row) => row.trim().startsWith(rule));
+    assert.ok(line, rule);
+    assert.match(line, /color: var\(--on-page-/, rule);
+  }
+});

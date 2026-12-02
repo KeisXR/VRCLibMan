@@ -540,7 +540,7 @@ function UnityOpenDialog({
         )}
         {needs.versions && (
           <p className="note note-strong unity-open-needs">
-            このプロジェクトの {needs.versions} には、このパッケージが使っているファイルがありません。入っている版が違う可能性があります。ALCOM で版を確かめてください。
+            このプロジェクトの {needs.versions} には、このパッケージが使っているファイルがありません。入っている版が違う可能性があります。商品の説明で必要な版を確かめ、ALCOM でその版に変えてから取り込んでください。
           </p>
         )}
         {productNeeds.length > 0 && (

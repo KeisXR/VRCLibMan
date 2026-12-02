@@ -9,15 +9,27 @@ const cardSlot = document.querySelector("#cards");
 const librarySlot = document.querySelector("#panel-library");
 const logSlot = document.querySelector("#panel-log");
 const linkChip = document.querySelector("#link-chip");
+const footer = document.querySelector("#footer");
+const routeInput = document.querySelector("#route-downloads");
+const routeStatus = document.querySelector("#route-status");
 const viewButtons = { library: document.querySelector("#view-library"), log: document.querySelector("#view-log") };
-document.querySelector("#open-settings").append(ui.icon("settings"));
+document.querySelector("#open-settings").replaceChildren(ui.icon("settings"));
 document.querySelector("#open-settings").addEventListener("click", () => chrome.runtime.openOptionsPage());
 
-const ROUTE_HINT = "設定の「ダウンロードを自動整理」をオンにすると、ここから取得できます。";
+const ROUTE_HINT = "下の「ダウンロードを自動整理」をオンにすると、ここから取得できます。";
 const LIBRARY_STALE_MS = 60 * 1000;
 
 const state = {
-  stored: { ...shared.DEFAULTS, pendingDeliveries: [], downloadIntents: [], downloadLog: [], importHistory: [], deliveryError: "", panelScope: "" },
+  stored: {
+    ...shared.DEFAULTS,
+    pendingDeliveries: [],
+    downloadIntents: [],
+    downloadLog: [],
+    importHistory: [],
+    deliveryError: "",
+    panelScope: "",
+    extensionUpdate: null,
+  },
   job: null,
   connection: undefined,
   progress: new Map(),
@@ -34,6 +46,15 @@ const state = {
   busy: false,
   message: "",
   tone: "",
+  filesMessage: "",
+  filesTone: "",
+  filesMessageId: "",
+  busyDownloads: new Set(),
+  startedDownloads: new Set(),
+  openingFileId: "",
+  pairingDraft: null,
+  routeMessage: "",
+  routeTone: "",
 };
 let poller = null;
 let pageGeneration = 0;
@@ -52,9 +73,35 @@ function running() {
   return state.job?.state === "running";
 }
 
-function say(text, tone = "") {
-  state.message = text || "";
-  state.tone = tone;
+function say(text, tone = "", target = "item") {
+  const isFiles = target === "files" || target?.target === "files";
+  if (isFiles) {
+    state.filesMessage = text || "";
+    state.filesTone = tone;
+    state.filesMessageId = target?.fileId ? String(target.fileId) : "";
+    state.message = "";
+    state.tone = "";
+  } else {
+    state.message = text || "";
+    state.tone = tone;
+    state.filesMessage = "";
+    state.filesTone = "";
+    state.filesMessageId = "";
+  }
+  render();
+}
+
+function setDownloadState(id, mode) {
+  const key = String(id);
+  if (mode === "busy") state.busyDownloads.add(key);
+  else state.busyDownloads.delete(key);
+  if (mode === "started") state.startedDownloads.add(key);
+  else if (mode === "idle") state.startedDownloads.delete(key);
+  render();
+}
+
+function setOpening(id, active) {
+  state.openingFileId = active ? String(id) : "";
   render();
 }
 
@@ -73,8 +120,9 @@ const library = globalThis.VrcLibManLibrary.create({
   openItem,
   onScope: (scope) => chrome.storage.local.set({ panelScope: scope }),
   getSavedScope: () => state.stored.panelScope,
+  openLibrary: () => chrome.tabs.create({ url: shared.LIBRARY_URL }),
 });
-librarySlot.append(library.node);
+librarySlot.replaceChildren(library.node);
 
 function refreshLibrary() {
   libraryLoadedAt = Date.now();
@@ -107,50 +155,26 @@ const act = {
   openUrl: (url) => chrome.tabs.create({ url }),
   reloadPage: () => chrome.tabs.reload(state.tab.id),
   message: () => (state.message ? h("p", { class: `note ${state.tone}`, role: "status", text: state.message }) : null),
+  fileMessage: () => (state.filesMessage ? h("p", { class: `note ${state.filesTone}`, role: "status", text: state.filesMessage }) : null),
+  setDownloadState,
+  setOpening,
 };
 
 // ---- 開いているページ ----
 
-// 見ている商品の購入の記録と、購入した対応版。金額は出さない。
-function purchaseLines() {
-  const detail = state.detail;
-  const product = state.products?.[0];
-  if (!detail || !product || detail.boothId !== String(product.boothId)) return null;
-  const lines = [];
-  const order = detail.orders?.[0];
-  if (order) {
-    const text = [
-      shared.formatDate(order.orderedAt) || "日付なし",
-      order.gift ? "ギフトとして贈った" : "",
-      detail.orderCount > 1 ? `ほか ${detail.orderCount - 1} 件` : "",
-    ].filter(Boolean).join("・");
-    const url = shared.orderUrl(order.orderId);
-    lines.push(h("div", { class: "row note num" },
-      h("span", { class: "grow", text: `購入：${text}` }),
-      url ? h("button", { class: "btn link", type: "button", text: "注文を開く", on: { click: () => act.openUrl(url) } }) : null,
-    ));
-  } else if (!detail.historyRead && state.statuses.get(String(product.boothId))?.registered) {
-    lines.push(h("p", { class: "note", text: "購入履歴を読み込むと、ここに購入日が出ます。" }));
-  }
-  const edition = detail.edition;
-  if (edition?.mode === "unknown") lines.push(h("p", { class: "note", text: "購入した対応版：未設定（アプリの「分類を編集」で選べます）" }));
-  else if (edition?.avatars?.length) lines.push(h("p", { class: "note", text: `購入した対応版：${edition.avatars.join("、")}` }));
-  return lines.length ? h("div", { class: "buy" }, lines) : null;
-}
-
-function pageCountLine() {
-  const ids = [...new Set((state.products || []).map((product) => String(product.boothId)))];
-  if (ids.length === 0 || state.statuses.size === 0) return null;
-  const missing = ids.filter((id) => state.statuses.has(id) && !state.statuses.get(id).registered).length;
-  return h("p", { class: "note num", text: `このページの商品 ${ids.length} 件・アプリに未登録 ${missing} 件` });
+function boothBar() {
+  return h("div", { class: "booth-bar" },
+    h("span", { class: "note grow", text: "BOOTH を開くと、ここから登録・取得できます。" }),
+    h("button", { class: "btn secondary small", type: "button", text: "購入ライブラリを開く", on: { click: () => act.openUrl(shared.LIBRARY_URL) } }),
+  );
 }
 
 function pageCards() {
   const view = { ...state, busy: state.busy || running() };
-  if (state.kind === "item") return [cards.itemCard(view, act, purchaseLines()), cards.filesCard(view, act, ROUTE_HINT)];
-  if (state.kind === "library") return [cards.libraryCard(view, act, pageCountLine())];
+  if (state.kind === "item") return [cards.itemCard(view, act, cards.purchaseLines(view, act)), cards.filesCard(view, act, ROUTE_HINT)];
+  if (state.kind === "library") return [cards.libraryCard(view, act, cards.pageCountLine(view))];
   if (state.kind === "orders") return [cards.ordersCard(view, act)];
-  return [];
+  return [boothBar()];
 }
 
 async function readPage(tab, generation) {
@@ -186,6 +210,13 @@ async function syncPage() {
     state.statuses = new Map();
     state.detail = null;
     state.message = "";
+    state.tone = "";
+    state.filesMessage = "";
+    state.filesTone = "";
+    state.filesMessageId = "";
+    state.busyDownloads.clear();
+    state.startedDownloads.clear();
+    state.openingFileId = "";
   }
   render();
   if (!["item", "library"].includes(state.kind)) {
@@ -313,7 +344,7 @@ function historyRows() {
     let counts;
     if (entry.kind === "purchases") counts = `${entry.pages || 0} ページ、新しい注文 ${entry.added || 0} 件、詳細 ${entry.details || 0} 件`;
     else if (entry.kind === "checkout") counts = `商品 ${entry.products || 0} 件`;
-    else if (entry.saved) counts = `${entry.products || 0} 件を JSON に保存`;
+    else if (entry.saved) counts = `${entry.products || 0} 件の情報をファイルに保存`;
     else counts = [entry.pages ? `${entry.pages} ページ` : "", `追加 ${entry.inserted ?? 0} 件、更新 ${entry.updated ?? 0} 件`].filter(Boolean).join("、");
     return h("div", { class: "item" },
       h("div", { class: "file" }, h("b", { text: label }), h("span", { class: "num", text: `${shared.formatTime(entry.at)}・${counts}` })),
@@ -362,6 +393,7 @@ function setView(view) {
 }
 
 function render() {
+  const prevFilesScroll = cardSlot.querySelector(".files")?.scrollTop ?? 0;
   const status = link();
   linkChip.textContent = status.label;
   linkChip.className = status.tone ? `chip ${status.tone}` : "chip";
@@ -372,21 +404,59 @@ function render() {
     button.setAttribute("aria-selected", state.view === name ? "true" : "false");
     button.tabIndex = state.view === name ? 0 : -1;
   }
+  if (footer) footer.hidden = !status.paired;
+  if (routeInput) routeInput.checked = state.stored.routeDownloads === true;
+  if (routeStatus) {
+    routeStatus.textContent = state.routeMessage || "";
+    routeStatus.className = state.routeTone ? `note ${state.routeTone}` : "note";
+    routeStatus.hidden = !state.routeMessage;
+  }
   const parts = [];
   if (!status.paired) {
-    parts.push(h("section", { class: "card" },
-      h("span", { class: "title", text: "アプリとつなぐ" }),
-      h("p", { class: "note", text: status.message }),
-      h("button", { class: "btn secondary block", type: "button", text: "設定を開く", on: { click: () => chrome.runtime.openOptionsPage() } }),
-    ));
+    parts.push(cards.pairingCard(state, status, {
+      onDraft: (value) => { state.pairingDraft = value; },
+      onSave: async (raw) => {
+        const value = shared.displayToken(raw);
+        state.pairingDraft = null;
+        await chrome.storage.local.set({ pairingToken: value });
+        state.stored.pairingToken = value;
+        state.connection = undefined;
+        say("");
+        await refreshConnection();
+      },
+      onOpenSettings: () => chrome.runtime.openOptionsPage(),
+      message: act.message,
+    }));
+  } else {
+    parts.push(cards.updateCard(state.stored.extensionUpdate, send, say, "サイドパネル"));
   }
   parts.push(...jobSection());
   if (state.view === "library" && status.paired) parts.push(...pageCards());
   cardSlot.replaceChildren(...parts.filter(Boolean));
+  const nextFiles = cardSlot.querySelector(".files");
+  if (nextFiles && prevFilesScroll > 0) nextFiles.scrollTop = prevFilesScroll;
   librarySlot.hidden = state.view !== "library" || !status.paired;
   logSlot.hidden = state.view !== "log";
   if (state.view === "log") logSlot.replaceChildren(...logParts());
   schedulePolling();
+}
+
+if (routeInput) {
+  routeInput.onchange = async () => {
+    const result = await send({ type: "set-route", enabled: routeInput.checked });
+    if (result?.error) {
+      state.routeMessage = result.error;
+      state.routeTone = "warn";
+    } else if (result?.note) {
+      state.routeMessage = result.note;
+      state.routeTone = "";
+    } else {
+      state.routeMessage = result?.enabled ? "ダウンロードしたファイルを自動整理します" : "自動整理をオフにしました";
+      state.routeTone = "good";
+    }
+    state.stored.routeDownloads = result?.enabled === true;
+    render();
+  };
 }
 
 async function pollDownloads() {
@@ -441,6 +511,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
   if (area === "local") {
     for (const [key, change] of Object.entries(changes)) state.stored[key] = change.newValue;
+    if (changes.downloadIntents) cards.forgetEndedDownloads(state.startedDownloads, changes.downloadIntents.newValue);
     if (changes.followPageAvatar) library.setFollow(changes.followPageAvatar.newValue !== false);
     if (changes.pairingToken) refreshConnection();
     if (changes.importHistory || changes.downloadLog) libraryChanged();

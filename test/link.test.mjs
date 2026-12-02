@@ -80,7 +80,7 @@ test("the manifest key fixes the extension ID the app accepts, and the app ships
   assert.match(packaging, /"package\.json"/, "development files stay out of the managed folder");
 });
 
-async function popupHarness({ stored = {}, tab = { id: 1, url: "https://booth.pm/ja/items/123456", windowId: 1 }, connection = { hasToken: true, status: 200 }, products = [], statuses = [], job = null, pageMissing = false } = {}) {
+async function popupHarness({ stored = {}, tab = { id: 1, url: "https://booth.pm/ja/items/123456", windowId: 1 }, connection = { hasToken: true, status: 200 }, products = [], statuses = [], detail = null, job = null, pageMissing = false } = {}) {
   const { window } = parseHTML(readFileSync("extension/popup.html", "utf8"));
   const sent = [];
   const reloaded = [];
@@ -100,6 +100,7 @@ async function popupHarness({ stored = {}, tab = { id: 1, url: "https://booth.pm
           sent.push(message);
           if (message.type === "connection") return connection;
           if (message.type === "product-status") return { products: statuses };
+          if (message.type === "library-product") return detail || { ok: true };
           if (message.type === "job-start") return { ok: true, id: "job" };
           return { ok: true };
         },
@@ -139,7 +140,7 @@ async function popupHarness({ stored = {}, tab = { id: 1, url: "https://booth.pm
 test("without a code the popup only offers pairing; a rejected code says how to fix it", async () => {
   const unpaired = await popupHarness({ stored: { pairingToken: "" }, connection: { hasToken: false, status: null } });
   assert.equal(unpaired.chip(), "未接続");
-  assert.match(unpaired.text(), /アプリとつなぐ/);
+  assert.match(unpaired.text(), /VRCLibMan に接続する/);
   assert.deepEqual(unpaired.buttons(), ["接続する"]);
   assert.equal(unpaired.document.querySelector("#footer").hidden, true);
   const rejected = await popupHarness({ connection: { hasToken: true, status: 401 } });
@@ -178,9 +179,24 @@ test("on an item page the popup shows the product's state, one send action and t
   unknown.document.querySelector("#main button").dispatchEvent(new unknown.document.defaultView.Event("click"));
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(structuredClone(unknown.sent.find((message) => message.type === "job-start")), { type: "job-start", kind: "page", tabId: 1 });
-  // Until the app answers, the state is unknown and the button only names the destination.
+  // Until the app answers, the state is unknown and the button only names the destination,
+  // and paired-offline also offers immediate JSON save without waiting 8 seconds.
   const waiting = await popupHarness({ products: [product], connection: { hasToken: true, status: null } });
-  assert.deepEqual(waiting.buttons().slice(0, 1), ["VRCLibMan に送る"]);
+  assert.deepEqual(waiting.buttons().slice(0, 2), ["VRCLibMan に送る", "このページの商品情報をファイルに保存"]);
+  // Popup shows purchase date / order link on item pages and missing count on library pages.
+  const withPurchase = await popupHarness({
+    products: [product],
+    statuses: [{ boothId: "123456", registered: true, owned: true, localRecorded: true, filesKnown: true, savedFiles: [], avatars: [] }],
+    detail: { boothId: "123456", historyRead: true, orderCount: 1, orders: [{ orderId: "88887777", orderedAt: "2026-04-01T12:00:00+09:00", gift: false }], edition: null },
+  });
+  assert.match(withPurchase.text(), /購入：2026\/4\/1/);
+  assert.ok(withPurchase.buttons().includes("注文を開く"));
+  const libCount = await popupHarness({
+    tab: { id: 1, url: "https://accounts.booth.pm/library", windowId: 1 },
+    products: [{ boothId: "111111", title: "A" }, { boothId: "222222", title: "B" }],
+    statuses: [{ boothId: "111111", registered: true }, { boothId: "222222", registered: false }],
+  });
+  assert.match(libCount.text(), /このページの商品 2 件・アプリに未登録 1 件/);
 });
 
 test("on a tab opened before the extension was installed or updated, the popup says why and offers a reload", async () => {

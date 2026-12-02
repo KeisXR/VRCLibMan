@@ -115,7 +115,7 @@
   }
 
   // getSavedScope は一覧を読むたびに呼ぶ。作るときにはまだ保存値を読み込んでいないため。
-  function create({ send, getToken, openItem, onScope, getSavedScope }) {
+  function create({ send, getToken, openItem, onScope, getSavedScope, openLibrary }) {
     const shared = root.VrcLibManShared;
     const ui = root.VrcLibManUi;
     const { h } = ui;
@@ -138,10 +138,34 @@
     let generation = 0;
 
     const refreshButton = h("button", { class: "iconbtn", type: "button", "aria-label": "ライブラリを読み直す", title: "ライブラリを読み直す", on: { click: () => refresh() } }, ui.icon("refresh"));
-    // アバターは横に並べて流し、「すべて」「ワールド」は右端に固定する。
+    // アバターは横に並べて流し、「すべて」「ワールド」は右端に固定する。左右に続きがあるときはフェードと送りボタンを出す。
     const avatarRail = h("div", { class: "rail-scroll", role: "group", "aria-label": "アバター" });
+    const scrollStep = (dir) => {
+      const distance = Math.max(128, Math.round(avatarRail.clientWidth * 0.7)) * dir;
+      if (typeof avatarRail.scrollBy === "function") avatarRail.scrollBy({ left: distance, behavior: "smooth" });
+      else avatarRail.scrollLeft += distance;
+    };
+    const prevButton = h("button", {
+      class: "rail-nav rail-prev",
+      type: "button",
+      text: "‹",
+      "aria-label": "前のアバターへ",
+      title: "前のアバターへ",
+      hidden: true,
+      on: { click: () => scrollStep(-1) },
+    });
+    const nextButton = h("button", {
+      class: "rail-nav rail-next",
+      type: "button",
+      text: "›",
+      "aria-label": "次のアバターへ",
+      title: "次のアバターへ",
+      hidden: true,
+      on: { click: () => scrollStep(1) },
+    });
+    const railTrack = h("div", { class: "rail-track" }, prevButton, avatarRail, nextButton);
     const kindRail = h("div", { class: "rail-fixed", role: "group", "aria-label": "アバター以外" });
-    const rail = h("div", { class: "rail" }, avatarRail, kindRail);
+    const rail = h("div", { class: "rail" }, railTrack, kindRail);
     // 縦のホイールでも横へ流せるようにする。流せないときはページのスクロールに任せる。
     avatarRail.addEventListener("wheel", (event) => {
       if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
@@ -149,9 +173,14 @@
       avatarRail.scrollLeft += event.deltaY;
       if (avatarRail.scrollLeft !== before) event.preventDefault();
     }, { passive: false });
-    // 右に続きがあるときだけ、右端を薄くして流せることを示す。
+    // 左右に続きがあるときだけ、端を薄くして送りボタンを出す。
     const markOverflow = () => {
-      rail.classList.toggle("has-more", avatarRail.scrollWidth - avatarRail.clientWidth - avatarRail.scrollLeft > 1);
+      const hasPrev = avatarRail.scrollLeft > 1;
+      const hasMore = avatarRail.scrollWidth - avatarRail.clientWidth - avatarRail.scrollLeft > 1;
+      rail.classList.toggle("has-prev", hasPrev);
+      rail.classList.toggle("has-more", hasMore);
+      prevButton.hidden = !hasPrev;
+      nextButton.hidden = !hasMore;
     };
     avatarRail.addEventListener("scroll", markOverflow, { passive: true });
     new ResizeObserver(markOverflow).observe(avatarRail);
@@ -284,9 +313,9 @@
 
     function renderList() {
       const usable = state.reachable && !state.error;
-      // 読み直すボタンは、失敗したときと空のときにも要る。絞り込みは並んでいるときだけ。
+      // 読み直すボタンは、失敗したときと空のときにも要る。絞り込み文字が残っている間は入力欄を隠さない。
       tools.hidden = !state.reachable;
-      filterInput.hidden = !usable || !state.sections?.length;
+      filterInput.hidden = !usable || (!state.sections?.length && !state.filter);
       rail.hidden = !usable || !state.avatars;
       if (!state.reachable) {
         list.replaceChildren(note("アプリを起動すると、登録済みの商品がここに並びます。"));
@@ -304,13 +333,30 @@
         const empty = state.scope.startsWith("avatar:")
           ? "このアバター向けの商品は、まだ登録されていません。"
           : "まだ商品がありません。購入ライブラリを開いて「すべて読み込む」を押すと、ここに並びます。";
-        list.replaceChildren(note(empty));
+        list.replaceChildren(h("div", { class: "empty-state" },
+          note(empty),
+          openLibrary ? h("button", { class: "btn secondary small", type: "button", text: "購入ライブラリを開く", on: { click: openLibrary } }) : null,
+        ));
         return;
       }
       const filtering = fold(state.filter).trim() !== "";
       const sections = filterSections(state.sections, state.filter);
       if (sections.length === 0) {
-        list.replaceChildren(note("絞り込みに合う商品がありません。"));
+        list.replaceChildren(h("div", { class: "empty-state" },
+          note("絞り込みに合う商品がありません。"),
+          h("button", {
+            class: "btn secondary small",
+            type: "button",
+            text: "絞り込みを外す",
+            on: {
+              click: () => {
+                state.filter = "";
+                filterInput.value = "";
+                renderList();
+              },
+            },
+          }),
+        ));
         return;
       }
       // アバターの一覧は開いて、件数の多い「すべて」「ワールド」は見出しだけで出す。
@@ -356,6 +402,12 @@
       if (scope === state.scope) return;
       state.scope = scope;
       state.sections = null;
+      // 本人がアバターや一覧を切り替えたときだけ、古い絞り込みを外す
+      // （ページを移ったときの自動の切り替えでは、打っている途中の文字を消さない）。
+      if (byUser) {
+        state.filter = "";
+        filterInput.value = "";
+      }
       renderRail();
       renderList();
       if (state.reachable && state.avatars) loadItems();

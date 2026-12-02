@@ -1013,6 +1013,14 @@ fn respond_unity(
     eprintln!("Unity の連携: {}", route.name());
     match unity_bridge::handle(app, route, &text) {
         Ok(unity_bridge::BridgeReply::Json(value)) => plain_json(200, value.to_string()),
+        Ok(unity_bridge::BridgeReply::Open { route }) => {
+            if let Ok(mut pending) = state.extension_route.lock() {
+                *pending = Some(route);
+            }
+            let _ = app.emit_to("main", "extension-open-product", ());
+            crate::presence::show_main_later(app);
+            plain_json(200, r#"{"ok":true}"#.into())
+        }
         Ok(unity_bridge::BridgeReply::Png(bytes)) => {
             let mut response = Response::from_data(bytes);
             for (name, value) in [("Content-Type", "image/png"), ("Cache-Control", "no-store")] {

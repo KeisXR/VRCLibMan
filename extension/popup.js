@@ -11,8 +11,8 @@ const linkChip = document.querySelector("#link-chip");
 const routeInput = document.querySelector("#route-downloads");
 const pendingButton = document.querySelector("#pending");
 const pendingCount = document.querySelector("#pending-count");
-document.querySelector("#open-panel").append(ui.icon("panel"));
-document.querySelector("#open-settings").append(ui.icon("settings"));
+document.querySelector("#open-panel").replaceChildren(ui.icon("panel"), h("span", { text: "サイドパネル" }));
+document.querySelector("#open-settings").replaceChildren(ui.icon("settings"));
 
 const state = {
   tab: null,
@@ -20,11 +20,19 @@ const state = {
   products: null,
   pageStale: false,
   statuses: new Map(),
+  detail: null,
   connection: undefined,
-  stored: { ...shared.DEFAULTS, pendingDeliveries: [], importHistory: [], extensionUpdate: null },
+  stored: { ...shared.DEFAULTS, pendingDeliveries: [], downloadIntents: [], importHistory: [], extensionUpdate: null },
   job: null,
   message: "",
   tone: "",
+  filesMessage: "",
+  filesTone: "",
+  filesMessageId: "",
+  busyDownloads: new Set(),
+  startedDownloads: new Set(),
+  openingFileId: "",
+  pairingDraft: null,
   busy: false,
 };
 
@@ -44,14 +52,46 @@ function running() {
   return state.job?.state === "running";
 }
 
-function say(text, tone = "") {
-  state.message = text || "";
-  state.tone = tone;
+function say(text, tone = "", target = "item") {
+  const isFiles = target === "files" || target?.target === "files";
+  if (isFiles) {
+    state.filesMessage = text || "";
+    state.filesTone = tone;
+    state.filesMessageId = target?.fileId ? String(target.fileId) : "";
+    state.message = "";
+    state.tone = "";
+  } else {
+    state.message = text || "";
+    state.tone = tone;
+    state.filesMessage = "";
+    state.filesTone = "";
+    state.filesMessageId = "";
+  }
+  render();
+}
+
+function setDownloadState(id, mode) {
+  const key = String(id);
+  if (mode === "busy") state.busyDownloads.add(key);
+  else state.busyDownloads.delete(key);
+  if (mode === "started") state.startedDownloads.add(key);
+  else if (mode === "idle") state.startedDownloads.delete(key);
+  render();
+}
+
+function setOpening(id, active) {
+  state.openingFileId = active ? String(id) : "";
   render();
 }
 
 async function loadStored() {
-  state.stored = await chrome.storage.local.get({ ...shared.DEFAULTS, pendingDeliveries: [], importHistory: [], extensionUpdate: null });
+  state.stored = await chrome.storage.local.get({
+    ...shared.DEFAULTS,
+    pendingDeliveries: [],
+    downloadIntents: [],
+    importHistory: [],
+    extensionUpdate: null,
+  });
   state.job = (await chrome.storage.session.get({ job: null })).job;
 }
 
@@ -78,11 +118,17 @@ async function readPage() {
 }
 
 async function refreshStatuses() {
-  if (state.kind !== "item" || !state.products?.length || !link().reachable) return;
+  if (!["item", "library"].includes(state.kind) || !state.products?.length || !link().reachable) return;
   const ids = [...new Set(state.products.map((product) => String(product.boothId)))].slice(0, 100);
   const result = await send({ type: "product-status", ids });
   if (Array.isArray(result?.products)) {
     state.statuses = new Map(result.products.map((row) => [row.boothId, row]));
+    render();
+  }
+  if (state.kind !== "item") return;
+  const detail = await send({ type: "library-product", id: ids[0] });
+  if (detail && !detail.error && detail.boothId) {
+    state.detail = detail;
     render();
   }
 }
@@ -130,33 +176,25 @@ function messageLine() {
   return h("p", { class: `note ${state.tone}`, role: "status", text: state.message });
 }
 
+function fileMessageLine() {
+  if (!state.filesMessage) return null;
+  return h("p", { class: `note ${state.filesTone}`, role: "status", text: state.filesMessage });
+}
+
 function pairingCard() {
-  const status = link();
-  const input = h("input", {
-    class: "field num",
-    type: "text",
-    value: state.stored.pairingToken ? shared.displayToken(state.stored.pairingToken) : "",
-    placeholder: "XXXX-XXXX",
-    autocomplete: "off",
-    spellcheck: false,
-    "aria-label": "ペアリングコード",
+  return cards.pairingCard(state, link(), {
+    onDraft: (value) => { state.pairingDraft = value; },
+    onSave: async (raw) => {
+      const value = shared.displayToken(raw);
+      state.pairingDraft = null;
+      await chrome.storage.local.set({ pairingToken: value });
+      state.stored.pairingToken = value;
+      state.connection = undefined;
+      say("");
+      await refreshConnection();
+    },
+    message: messageLine,
   });
-  const save = async () => {
-    await chrome.storage.local.set({ pairingToken: shared.displayToken(input.value) });
-    state.connection = undefined;
-    say("");
-    await refreshConnection();
-  };
-  input.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") save();
-  });
-  return h("section", { class: "card" },
-    h("span", { class: "title", text: "アプリとつなぐ" }),
-    h("p", { class: `note ${hasToken() ? "warn" : ""}`, text: status.message }),
-    input,
-    h("button", { class: "btn primary block", type: "button", text: "接続する", on: { click: save } }),
-    messageLine(),
-  );
 }
 
 function jobCard() {
@@ -181,52 +219,36 @@ function reloadPage() {
 }
 
 // カードは pagecards.js（サイドパネルと共通）。ここは操作の渡し方だけを決める。
-const act = { startJob, send, say, openUrl, reloadPage, message: messageLine };
+const act = {
+  startJob,
+  send,
+  say,
+  openUrl,
+  reloadPage,
+  message: messageLine,
+  fileMessage: fileMessageLine,
+  setDownloadState,
+  setOpening,
+};
 const ROUTE_HINT = "下の「ダウンロードを自動整理」をオンにすると、ここから取得できます。";
 
 function jsonButton() {
   if (!["item", "library"].includes(state.kind) || !state.products?.length) return null;
   return h("button", {
-    class: "btn block",
+    class: "btn secondary block",
     type: "button",
-    text: "このページを JSON として保存",
+    text: "このページの商品情報をファイルに保存",
     on: {
       click: async () => {
         const result = await send({ type: "save-page-json", tabId: state.tab.id });
-        say(result?.ok ? `商品 ${result.count} 件を JSON として保存しました。アプリのインポート画面へドロップしてください` : result?.error, result?.ok ? "good" : "warn");
+        say(result?.ok ? `商品 ${result.count} 件の情報をファイルに保存しました。アプリのインポート画面へドロップしてください` : result?.error, result?.ok ? "good" : "warn");
       },
     },
   });
 }
 
-// アプリが用意したフォルダに新しい版があるとき。読み込み直しても変わらないときは、読み込み元の変え方を案内する。
-function updateCard() {
-  const update = state.stored.extensionUpdate;
-  if (!update?.version) return null;
-  if (update.stuck) {
-    return h("section", { class: "card" },
-      h("span", { class: "title", text: `拡張機能の更新（v${update.version}）があります` }),
-      h("p", { class: "note warn", text: "この拡張機能は、アプリが用意したフォルダとは別の場所から入れられているため、自動では更新できません。アプリの「設定 → BOOTH → 拡張機能をつなぐ」に出るフォルダを、ブラウザの拡張機能の画面から入れ直してください。" }),
-    );
-  }
-  return h("section", { class: "card" },
-    h("span", { class: "title", text: `拡張機能を v${update.version} に更新できます` }),
-    h("p", { class: "note", text: "更新すると、このポップアップはいったん閉じます。" }),
-    h("button", {
-      class: "btn secondary block",
-      type: "button",
-      text: "更新する",
-      on: {
-        click: async () => {
-          const result = await send({ type: "reload-extension" });
-          if (result?.error) say(result.error, "warn");
-        },
-      },
-    }),
-  );
-}
-
 function render() {
+  const prevFilesScroll = main.querySelector(".files")?.scrollTop ?? 0;
   const status = link();
   linkChip.textContent = status.label;
   linkChip.className = status.tone ? `chip ${status.tone}` : "chip";
@@ -240,15 +262,21 @@ function render() {
   if (!status.paired) {
     parts.push(pairingCard(), jsonButton());
   } else {
-    parts.push(updateCard());
+    parts.push(cards.updateCard(state.stored.extensionUpdate, send, say, "ポップアップ"));
     if (running()) parts.push(jobCard());
-    else if (state.kind === "item") parts.push(cards.itemCard(state, act));
-    else if (state.kind === "library") parts.push(cards.libraryCard(state, act));
+    else if (state.kind === "item") parts.push(cards.itemCard(state, act, cards.purchaseLines(state, act)));
+    else if (state.kind === "library") parts.push(cards.libraryCard(state, act, cards.pageCountLine(state)));
     else if (state.kind === "orders") parts.push(cards.ordersCard(state, act));
     else parts.push(cards.otherCard(state, act));
+    // ペアリング済みでもアプリ未起動（オフライン）のときは、8 秒待たずにすぐ JSON 保存できる。
+    if (!running() && state.connection !== undefined && !status.reachable) {
+      parts.push(jsonButton());
+    }
     if (state.kind === "item") parts.push(cards.filesCard(state, act, ROUTE_HINT));
   }
   main.replaceChildren(...parts.filter(Boolean));
+  const nextFiles = main.querySelector(".files");
+  if (nextFiles && prevFilesScroll > 0) nextFiles.scrollTop = prevFilesScroll;
 }
 
 routeInput.addEventListener("change", async () => {
@@ -268,6 +296,7 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
   if (area === "session" && changes.job) state.job = changes.job.newValue || null;
   if (area === "local") {
     for (const [key, change] of Object.entries(changes)) state.stored[key] = change.newValue;
+    if (changes.downloadIntents) cards.forgetEndedDownloads(state.startedDownloads, changes.downloadIntents.newValue);
   }
   render();
 });
