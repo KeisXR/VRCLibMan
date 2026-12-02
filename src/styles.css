@@ -728,10 +728,27 @@ button.account-pill:hover { background: var(--hover); }
 }
 .banner.error { color: var(--danger); }
 .banner.notice { color: var(--text); }
+.banner.notice[data-notice-pinned="true"] {
+  box-shadow: var(--shadow), inset 0 0 0 1px var(--control-border);
+}
 .banner-message { flex: 1 1 auto; min-width: 0; }
 .banner.notice > .banner-message { color: var(--good); }
 /* 通知の操作ボタン（「保存先を開く」「設定を開く」など）は、文が長くても縮めず1行に保つ。 */
 .banner.notice > .button { flex: none; white-space: nowrap; }
+.banner-pinned-badge {
+  flex: none;
+  white-space: nowrap;
+  border: 1px solid var(--control-border);
+  background: var(--surface-secondary);
+  color: var(--text-note);
+}
+.banner-queue-count {
+  flex: none;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
 .banner-close {
   flex: none;
   width: 28px;
@@ -808,10 +825,37 @@ button.account-pill:hover { background: var(--hover); }
 /* ==== 上部の帯の出入りここまで ==== */
 .progress { margin: var(--space-3) var(--space-6) 0; }
 .progress p { margin: 0 0 6px; color: var(--text-secondary); font-size: 13px; }
-/* 「ほか N 件」は文言と同じ行の右端に置き、帯の高さを変えない（右パネルの配置がずれないように）。 */
+/* 「ほか N 件」や実行元リンク・中止は文言と同じ行の右端に置き、帯の高さを変えない（右パネルの配置がずれないように）。 */
 .progress-head { display: flex; align-items: baseline; gap: var(--space-3); }
 .progress-head p { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.progress-more { flex: none; margin: 0 0 6px; color: var(--text-secondary); font-size: 13px; font-variant-numeric: tabular-nums; }
+.progress-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin: 0 0 6px;
+}
+.progress-more { flex: none; margin: 0; color: var(--text-secondary); font-size: 13px; font-variant-numeric: tabular-nums; }
+.progress-link,
+.progress-cancel {
+  flex: none;
+  font-size: 12px;
+  line-height: 1.2;
+  color: var(--text-note);
+  white-space: nowrap;
+}
+.progress-link { text-decoration: none; padding: 1px 6px; border-radius: var(--radius-sm); }
+.progress-link:hover { background: var(--hover); color: var(--text); }
+.progress-cancel {
+  border: 0;
+  background: transparent;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.progress-cancel:hover { background: var(--hover); color: var(--danger); }
+.inline-progress { display: grid; gap: 6px; }
+.inline-progress > p { margin: 0; }
 .track {
   height: 4px;
   border-radius: var(--radius-pill);
@@ -2633,6 +2677,13 @@ details.generic summary { cursor: pointer; color: var(--text-secondary); }
   color: var(--text);
   font-size: 13px;
 }
+.download-popover-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
 .account-popover .download-popover-head button { padding: 4px 8px; font-size: 12px; color: var(--text-secondary); }
 .account-popover .download-popover-head button:hover:not(:disabled) { color: var(--text); }
 .download-popover-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
@@ -2651,6 +2702,28 @@ details.generic summary { cursor: pointer; color: var(--text-secondary); }
 .download-popover-item .track { height: 4px; }
 .account-popover button.download-popover-reveal { justify-self: start; padding: 2px 6px; margin-left: -6px; font-size: 12px; color: var(--text-secondary); }
 .account-popover button.download-popover-reveal:hover { color: var(--text); }
+.download-popover-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: 2px;
+}
+.account-popover button.download-popover-retry {
+  padding: 2px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--surface-secondary);
+  box-shadow: inset 0 0 0 1px var(--control-border);
+  border-radius: var(--radius-sm);
+}
+.account-popover button.download-popover-retry:hover { background: var(--hover); }
+.account-popover button.download-popover-dismiss {
+  padding: 2px 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.account-popover button.download-popover-dismiss:hover { color: var(--text); }
 .setting-control .settings-details { padding: var(--space-2) 0 0; }
 .sidebar-classify-hint {
   display: flex;
@@ -3075,6 +3148,22 @@ input:focus-visible, select:focus-visible, textarea:focus-visible,
 .browser-auto-dialog { width: min(32rem, calc(100vw - 3rem)); max-height: calc(100vh - 3rem); overflow: auto; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 24px; }
 .browser-auto-dialog::backdrop { background: #0008; }
 .browser-auto-dialog .field { margin-block: 16px; }
+.browser-auto-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); margin-bottom: var(--space-3); }
+.browser-auto-head h2 { margin: 0; }
+.browser-auto-progress { flex: none; font-variant-numeric: tabular-nums; }
+.browser-auto-product {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  margin: 0 0 var(--space-3);
+  padding: var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--surface-secondary);
+}
+.browser-auto-product-main { flex: 1 1 auto; min-width: 0; display: grid; gap: 4px; }
+.browser-auto-product-title { margin: 0; font-weight: 650; overflow-wrap: anywhere; }
+.browser-auto-product-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.browser-auto-booth-link { font-size: 13px; padding: 0; }
 .auto-avatar-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px 4px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); }
 .auto-avatar-chip button { opacity: 0; border: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; padding: 2px 4px; }
 .auto-avatar-chip:hover button, .auto-avatar-chip:focus-within button { opacity: 1; }

@@ -2,6 +2,7 @@ import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useS
 import type { FormEvent } from "react";
 import { api, listenProgress, listenPurchasesChanged, openBoothLink } from "../api";
 import { useShell } from "../App";
+import { activeJob } from "../progress";
 import { SettingsLink } from "../components/SettingsLink";
 import {
   GIFT_LABEL,
@@ -26,7 +27,7 @@ import type {
   PurchaseStatus,
   PurchaseSummary,
 } from "../types";
-import { Pager, Thumb, errorText } from "../ui";
+import { Pager, ProgressTrack, Thumb, errorText } from "../ui";
 import { confirmAction } from "../confirm";
 import { popoverOpensUp } from "../popoverPlacement";
 
@@ -613,13 +614,14 @@ function PurchaseHistoryView({
 }
 
 function PurchaseSummaryView({ changes }: { changes: number }) {
-  const { fail, notify } = useShell();
+  const { fail, notify, progressBoard } = useShell();
   const [year, setYear] = useState<number | null>(null);
   const [summary, setSummary] = useState<PurchaseSummary | null>(null);
   const [includeUnowned, setIncludeUnowned] = useState(false);
   const [reload, setReload] = useState(0);
   const [fetching, setFetching] = useState(false);
   const [fetchMessage, setFetchMessage] = useState("");
+  const giftProgress = activeJob(progressBoard, GIFT_PRICE_JOB);
 
   useEffect(() => {
     let alive = true;
@@ -672,8 +674,10 @@ function PurchaseSummaryView({ changes }: { changes: number }) {
   if (!summary) return <p className="meta">読み込み中</p>;
   const prices = summary.showPrices;
   const received = summary.receivedIncluded && summary.receivedItems > 0;
-  const busy = fetching || summary.receivedRunning;
-  const largest = Math.max(1, ...summary.groups.map((group) => (prices ? group.amountYen : group.items)));
+  const busy = fetching || summary.receivedRunning || giftProgress !== null;
+  const shownFetchMessage = giftProgress?.message || fetchMessage || "もらったギフトの価格を確認しています";
+  const visibleGroups = summary.groups.filter((group) => includeUnowned || group.kind !== "avatar" || group.owned);
+  const largest = Math.max(1, ...visibleGroups.map((group) => (prices ? group.amountYen : group.items)));
   return (
     <div className="purchase-summary">
       <div className="purchase-filters">
@@ -740,12 +744,31 @@ function PurchaseSummaryView({ changes }: { changes: number }) {
               価格を取り直す
             </button>
           </div>
-          {busy && <p className="meta purchase-progress">{fetchMessage || "もらったギフトの価格を確認しています"}</p>}
+          {busy && (
+            <div className="purchase-progress inline-progress" role="status">
+              <p className="meta">{shownFetchMessage}</p>
+              <ProgressTrack
+                current={giftProgress?.current ?? 0}
+                total={giftProgress?.total ?? 0}
+                state={giftProgress?.state}
+                label={shownFetchMessage}
+              />
+            </div>
+          )}
         </div>
       )}
       {!summary.receivedIncluded && <p className="meta">もらったギフトは受け取った日が分からないため、全期間のときだけ数えます。</p>}
       {summary.groups.length === 0 ? (
         <p className="empty">この期間の購入はありません。</p>
+      ) : visibleGroups.length === 0 ? (
+        <div className="empty">
+          <p>所持しているアバターに当てはまる購入がありません。未所持アバターを含めると表示されます。</p>
+          <div className="row-actions">
+            <button className="button secondary" type="button" onClick={() => setIncludeUnowned(true)}>
+              未所持アバターも表示する
+            </button>
+          </div>
+        </div>
       ) : (
         <table className="purchase-summary-table">
           <thead>
@@ -758,7 +781,7 @@ function PurchaseSummaryView({ changes }: { changes: number }) {
             </tr>
           </thead>
           <tbody>
-            {summary.groups.filter(group => includeUnowned || group.kind !== "avatar" || group.owned).map((group) => {
+            {visibleGroups.map((group) => {
               const value = prices ? group.amountYen : group.items;
               return (
                 <tr key={group.key}>
@@ -807,11 +830,12 @@ function PurchaseSummaryView({ changes }: { changes: number }) {
 }
 
 export function PurchasesPage({ view, group }: { view: PurchaseView; group?: string }) {
-  const { notify, fail, builtinBrowser, refresh } = useShell();
+  const { notify, fail, builtinBrowser, refresh, progressBoard } = useShell();
   const [changes, bump] = useChanges();
   const [status, setStatus] = useState<PurchaseStatus | null>(null);
   const [starting, setStarting] = useState(false);
   const [message, setMessage] = useState("");
+  const walkProgress = activeJob(progressBoard, JOB);
 
   useEffect(() => {
     let alive = true;
@@ -845,7 +869,8 @@ export function PurchasesPage({ view, group }: { view: PurchaseView; group?: str
     };
   }, [bump]);
 
-  const running = starting || Boolean(status?.running);
+  const running = starting || Boolean(status?.running) || walkProgress !== null;
+  const walkMessage = walkProgress?.message || message || "購入履歴を読み込んでいます";
 
   async function read() {
     setStarting(true);
@@ -883,6 +908,7 @@ export function PurchasesPage({ view, group }: { view: PurchaseView; group?: str
           <p className="meta">
             BOOTH で購入した注文を、新しい順に並べます。
             {status?.lastReadAt ? ` 最後に読み込んだ日時: ${formatReadAt(status.lastReadAt)}` : ""}
+            {!builtinBrowser && status && !empty ? " 新しい購入履歴は、拡張機能の「購入履歴を読み込む」から更新できます。" : ""}
           </p>
         </div>
         <div className="row-actions">
@@ -905,7 +931,17 @@ export function PurchasesPage({ view, group }: { view: PurchaseView; group?: str
           )}
         </div>
       </div>
-      {running && <p className="meta purchase-progress">{message || "購入履歴を読み込んでいます"}</p>}
+      {running && (
+        <div className="purchase-progress inline-progress" role="status">
+          <p className="meta">{walkMessage}</p>
+          <ProgressTrack
+            current={walkProgress?.current ?? 0}
+            total={walkProgress?.total ?? 0}
+            state={walkProgress?.state}
+            label={walkMessage}
+          />
+        </div>
+      )}
       {!status ? (
         <p className="meta">読み込み中</p>
       ) : empty && !running ? (

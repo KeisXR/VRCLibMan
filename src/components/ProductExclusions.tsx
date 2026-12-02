@@ -350,6 +350,8 @@ export function ProductExclusions({
 } = {}) {
   const { revision, refresh, notify, fail } = useShell();
   const [products, setProducts] = useState<ManagedProduct[] | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadCount, setReloadCount] = useState(0);
   const [query, setQuery] = useState("");
   const [ownFilter, setOwnFilter] = useState<ManagedProductFilter>("all");
   const filter = controlledFilter ?? ownFilter;
@@ -370,18 +372,26 @@ export function ProductExclusions({
 
   useEffect(() => {
     let alive = true;
+    setLoadError(null);
     void api.managedProducts().then(
       (value) => {
-        if (alive) setProducts(value);
+        if (alive) {
+          setProducts(value);
+          setLoadError(null);
+        }
       },
       (err: unknown) => {
-        if (alive) fail(errorText(err));
+        if (alive) {
+          const message = errorText(err);
+          setLoadError(message);
+          fail(message);
+        }
       },
     );
     return () => {
       alive = false;
     };
-  }, [revision, fail]);
+  }, [revision, reloadCount, fail]);
 
   const matches = useMemo(
     () =>
@@ -443,7 +453,18 @@ export function ProductExclusions({
         </label>
       </div>
       {products == null ? (
-        <p className="meta">読み込み中</p>
+        loadError ? (
+          <div className="empty" role="alert">
+            <p>商品の一覧を読み込めませんでした。{loadError}</p>
+            <div className="row-actions">
+              <button className="button secondary" type="button" onClick={() => setReloadCount((value) => value + 1)}>
+                もう一度読み込む
+              </button>
+            </div>
+          </div>
+        ) : (
+          <p className="meta">読み込み中</p>
+        )
       ) : (
         <>
           <p className="meta">

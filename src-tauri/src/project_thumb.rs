@@ -1,6 +1,8 @@
 //! Unity プロジェクトごとのサムネイル画像（`app_data_dir/project_thumbs`）。
 //! ローカルのプロジェクトに紐づく画像なので、データ移行の ZIP には含めない。
-//! 手動で設定した画像（`manual`）は、Unity 拡張からの自動取得（`unity`）で上書きしない。
+//! アプリの画面で選んだ画像（`manual`）と Unity 窓の「サムネを撮影」で保存した画像（`unity_manual`）は、
+//! Unity 拡張からの自動取得（`unity`）で上書きしない。Unity 窓からの撮影は、アプリで選んだ画像だけを
+//! 確認（`overwrite`）のうえで上書きする。
 
 use crate::db;
 use crate::unity_projects::{UnityProject, valid_project_id};
@@ -24,8 +26,22 @@ const WRONG_TYPE: &str = "PNG / JPEG / WebP の画像を選んでください";
 const UNREADABLE: &str = "画像を読み込めませんでした。ファイルが壊れている可能性があります";
 const SAVE_FAILED: &str = "画像を保存できませんでした";
 
+/// アプリの画面で選んだ画像。
 pub(crate) const SOURCE_MANUAL: &str = "manual";
+/// Unity 拡張がアップロード時に自動で取得した画像。
 pub(crate) const SOURCE_UNITY: &str = "unity";
+/// Unity 窓の「サムネを撮影」で保存した画像。
+pub(crate) const SOURCE_UNITY_MANUAL: &str = "unity_manual";
+
+/// いまの出どころ `current` の画像を、出どころ `incoming` の画像で置き換えないか。
+/// `overwrite` は利用者が上書きを確認したことを表し、Unity 窓からの撮影でだけ意味を持つ。
+pub(crate) fn keeps_current(current: Option<&str>, incoming: &str, overwrite: bool) -> bool {
+    match incoming {
+        SOURCE_MANUAL => false,
+        SOURCE_UNITY_MANUAL => current == Some(SOURCE_MANUAL) && !overwrite,
+        _ => matches!(current, Some(SOURCE_MANUAL) | Some(SOURCE_UNITY_MANUAL)),
+    }
+}
 
 pub(crate) struct Prepared {
     bytes: Vec<u8>,
@@ -35,7 +51,7 @@ pub(crate) struct Prepared {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum StoreOutcome {
     Saved(PathBuf),
-    /// すでに手動で設定されたサムネイルがあるため、自動取得では上書きしなかった。
+    /// 守るべきサムネイル（`keeps_current`）があるため、上書きしなかった。
     SkippedManual,
 }
 
@@ -200,7 +216,7 @@ fn remove_variants(directory: &Path, project_id: &str, keep: Option<&Path>) {
     }
 }
 
-/// DB のロックを持った状態で呼ぶ。`allow_overwrite_manual` が偽のとき、手動設定のサムネイルは上書きしない。
+/// DB のロックを持った状態で呼ぶ。`keeps_current` が真になる組み合わせでは上書きしない。
 pub(crate) fn store(
     connection: &mut Connection,
     directory: &Path,
@@ -208,15 +224,13 @@ pub(crate) fn store(
     project_path: &str,
     prepared: &Prepared,
     source: &str,
-    allow_overwrite_manual: bool,
+    overwrite: bool,
 ) -> Result<StoreOutcome, String> {
     if !valid_project_id(project_id) {
         return Err("プロジェクトが見つかりません".into());
     }
-    if !allow_overwrite_manual
-        && db::unity_project_thumbnail_source(connection, project_id)?.as_deref()
-            == Some(SOURCE_MANUAL)
-    {
+    let current = db::unity_project_thumbnail_source(connection, project_id)?;
+    if keeps_current(current.as_deref(), source, overwrite) {
         return Ok(StoreOutcome::SkippedManual);
     }
     let failed = |_: std::io::Error| SAVE_FAILED.to_string();
@@ -388,6 +402,87 @@ mod tests {
         clear(&mut connection, &thumbs, PROJECT_ID, PROJECT_PATH).unwrap();
         assert!(!thumbs.join(format!("{PROJECT_ID}.png")).exists());
         assert!(db::stored_unity_projects(&connection).unwrap().is_empty());
+    }
+
+    #[test]
+    fn unity_window_capture_only_asks_before_replacing_app_choice() {
+        // アプリで選んだ画像は、Unity 窓からの撮影でも確認なしでは置き換えない。
+        assert!(keeps_current(
+            Some(SOURCE_MANUAL),
+            SOURCE_UNITY_MANUAL,
+            false
+        ));
+        assert!(!keeps_current(
+            Some(SOURCE_MANUAL),
+            SOURCE_UNITY_MANUAL,
+            true
+        ));
+        // Unity 窓で前に撮った画像は、次の撮影でそのまま置き換える（確認しない）。
+        assert!(!keeps_current(
+            Some(SOURCE_UNITY_MANUAL),
+            SOURCE_UNITY_MANUAL,
+            false
+        ));
+        assert!(!keeps_current(
+            Some(SOURCE_UNITY),
+            SOURCE_UNITY_MANUAL,
+            false
+        ));
+        assert!(!keeps_current(None, SOURCE_UNITY_MANUAL, false));
+        // 自動取得は、アプリで選んだ画像も Unity 窓で撮った画像も上書きしない。
+        assert!(keeps_current(Some(SOURCE_MANUAL), SOURCE_UNITY, true));
+        assert!(keeps_current(Some(SOURCE_UNITY_MANUAL), SOURCE_UNITY, true));
+        assert!(!keeps_current(Some(SOURCE_UNITY), SOURCE_UNITY, false));
+        // アプリの画面で選んだ画像はいつでも置き換える。
+        assert!(!keeps_current(
+            Some(SOURCE_UNITY_MANUAL),
+            SOURCE_MANUAL,
+            false
+        ));
+    }
+
+    #[test]
+    fn unity_window_capture_is_protected_from_auto_overwrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let thumbs = dir.path().join("project_thumbs");
+        let mut connection = db::open_memory().unwrap();
+        let prepared = prepare_bytes(&png_bytes(120, 90)).unwrap();
+        let mut save = |source: &str, overwrite: bool| {
+            store(
+                &mut connection,
+                &thumbs,
+                PROJECT_ID,
+                PROJECT_PATH,
+                &prepared,
+                source,
+                overwrite,
+            )
+            .unwrap()
+        };
+        assert!(matches!(
+            save(SOURCE_UNITY_MANUAL, false),
+            StoreOutcome::Saved(_)
+        ));
+        assert!(matches!(
+            save(SOURCE_UNITY_MANUAL, false),
+            StoreOutcome::Saved(_)
+        ));
+        assert_eq!(save(SOURCE_UNITY, false), StoreOutcome::SkippedManual);
+        assert!(matches!(save(SOURCE_MANUAL, false), StoreOutcome::Saved(_)));
+        assert_eq!(
+            save(SOURCE_UNITY_MANUAL, false),
+            StoreOutcome::SkippedManual
+        );
+        assert!(matches!(
+            save(SOURCE_UNITY_MANUAL, true),
+            StoreOutcome::Saved(_)
+        ));
+        assert_eq!(
+            db::unity_project_thumbnail_source(&connection, PROJECT_ID)
+                .unwrap()
+                .as_deref(),
+            Some(SOURCE_UNITY_MANUAL)
+        );
     }
 
     #[test]

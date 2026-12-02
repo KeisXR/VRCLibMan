@@ -65,6 +65,9 @@ export function SettingsPage() {
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [loadingSettings, setLoadingSettings] = useState(true);
   const [loadErrors, setLoadErrors] = useState<Record<string, string>>({});
+  // フォルダの手入力中に途中パスで保存・スキャンが暴発しないよう、確定（blur / Enter / 「確定」）まで下書きを持つ。
+  const [libraryFolderDraft, setLibraryFolderDraft] = useState<string | null>(null);
+  const [remoteFolderDraft, setRemoteFolderDraft] = useState<string | null>(null);
   const [knowledgeDirty, setKnowledgeDirty] = useState(false);
   const knowledgeDiscardRef = useRef<(() => void) | null>(null);
 
@@ -163,10 +166,49 @@ export function SettingsPage() {
 
   function flushSettings() { void flush().catch(() => {}); }
 
+  function commitLibraryFolder(raw: string) {
+    setLibraryFolderDraft(null);
+    if (!settings || raw === settings.libraryFolder) {
+      flushSettings();
+      return;
+    }
+    changeSettings({ libraryFolder: raw, ...(!raw.trim() ? { routeDownloads: false } : {}) });
+  }
+
+  function applyRemoteFolder(next: string) {
+    setRemoteFolderDraft(null);
+    if (!settings || next === settings.remoteLibraryFolder) {
+      flushSettings();
+      return;
+    }
+    const turnedOffAutoSync = settings.remoteAutoSync;
+    changeSettings({ remoteLibraryFolder: next, remoteAutoSync: false });
+    if (turnedOffAutoSync) {
+      notify(
+        "リモートライブラリの保存先を変更したため、「リモートへ自動同期」をオフにしました",
+        undefined,
+        { persist: true },
+      );
+    }
+  }
+
+  // 「選ぶ」は手入力の途中の下書きを捨ててからフォルダを選ぶ（途中のパスで確定・スキャンしない）。
   async function chooseLibrary() {
+    setLibraryFolderDraft(null);
     try {
       const folder = await chooseFolder();
-      if (folder) changeSettings({ libraryFolder: folder });
+      if (folder) {
+        setLibraryFolderDraft(null);
+        changeSettings({ libraryFolder: folder });
+      }
+    } catch (err) { fail(errorText(err)); }
+  }
+
+  async function chooseRemoteLibrary() {
+    setRemoteFolderDraft(null);
+    try {
+      const path = await chooseFolder();
+      if (path) applyRemoteFolder(path);
     } catch (err) { fail(errorText(err)); }
   }
 
@@ -334,15 +376,39 @@ export function SettingsPage() {
                 <p>ファイルの保存先と自動整理を設定します。</p>
               </header>
               <h3 className="settings-subhead">保存先</h3>
-              <SettingRow id="settings-library-folder" label="ライブラリのフォルダ" help="ファイルの保存先を選ぶと、自動でスキャンします。">
+              <SettingRow id="settings-library-folder" label="ライブラリのフォルダ" help="ファイルの保存先を選ぶか、入力して Enter を押すかほかへ移ると確定し、自動でスキャンします。">
                 <div className="inline-control">
                   <input
-                    value={settings.libraryFolder}
+                    value={libraryFolderDraft ?? settings.libraryFolder}
                     placeholder="ダウンロードしたファイルの移動先"
-                    onChange={(e) => changeSettings({ libraryFolder: e.target.value, ...(!e.target.value.trim() ? { routeDownloads: false } : {}) }, 300)}
-                    onBlur={flushSettings}
+                    onChange={(e) => setLibraryFolderDraft(e.target.value)}
+                    onBlur={(e) => commitLibraryFolder(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing) return;
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        commitLibraryFolder(e.currentTarget.value);
+                      }
+                    }}
                   />
-                  <button className="button secondary" type="button" onClick={() => void chooseLibrary()}>選ぶ</button>
+                  {libraryFolderDraft !== null && libraryFolderDraft !== settings.libraryFolder && (
+                    <button
+                      className="button primary"
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => commitLibraryFolder(libraryFolderDraft)}
+                    >
+                      確定
+                    </button>
+                  )}
+                  <button
+                    className="button secondary"
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => void chooseLibrary()}
+                  >
+                    選ぶ
+                  </button>
                 </div>
               </SettingRow>
               <SettingRow id="settings-route-downloads" label="ダウンロードを自動整理" help="自分でダウンロードしたファイルだけを商品別にライブラリへ移動します。">
@@ -357,15 +423,39 @@ export function SettingsPage() {
               </details>
 
               <h3 className="settings-subhead">リモートライブラリ</h3>
-              <SettingRow id="settings-remote-library" label="リモートライブラリ" help="ネットワークドライブやマウント済みのフォルダを指定します。">
+              <SettingRow id="settings-remote-library" label="リモートライブラリ" help="ネットワークドライブやマウント済みのフォルダを指定します。入力して Enter を押すかほかへ移ると確定します。">
                 <div className="inline-control">
                   <input
-                    value={settings.remoteLibraryFolder}
+                    value={remoteFolderDraft ?? settings.remoteLibraryFolder}
                     placeholder="リモートのフォルダ"
-                    onChange={(e) => changeSettings({ remoteLibraryFolder: e.target.value, remoteAutoSync: false }, 300)}
-                    onBlur={flushSettings}
+                    onChange={(e) => setRemoteFolderDraft(e.target.value)}
+                    onBlur={(e) => applyRemoteFolder(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing) return;
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        applyRemoteFolder(e.currentTarget.value);
+                      }
+                    }}
                   />
-                  <button className="button secondary" type="button" onClick={() => void chooseFolder().then((path) => { if (path) changeSettings({ remoteLibraryFolder: path, remoteAutoSync: false }); }, (err: unknown) => fail(errorText(err)))}>選ぶ</button>
+                  {remoteFolderDraft !== null && remoteFolderDraft !== settings.remoteLibraryFolder && (
+                    <button
+                      className="button primary"
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => applyRemoteFolder(remoteFolderDraft)}
+                    >
+                      確定
+                    </button>
+                  )}
+                  <button
+                    className="button secondary"
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => void chooseRemoteLibrary()}
+                  >
+                    選ぶ
+                  </button>
                 </div>
               </SettingRow>
               <SettingRow

@@ -22,6 +22,18 @@ export function postponeShown(postponedIds: readonly string[], shownIds: readonl
   return sameIds(postponedIds, next) ? postponedIds : next;
 }
 
+/** 現在の 1 件だけをスキップ一覧に足す。 */
+export function skipOne(skippedIds: readonly string[], id: string): readonly string[] {
+  return skippedIds.includes(id) ? skippedIds : [...skippedIds, id];
+}
+
+/** もう一覧に無い ID をスキップ一覧から落とす。 */
+export function pruneSkipped(skippedIds: readonly string[], itemIds: readonly string[]): readonly string[] {
+  const current = new Set(itemIds);
+  const still = skippedIds.filter((id) => current.has(id));
+  return sameIds(skippedIds, still) ? skippedIds : still;
+}
+
 /**
  * 未分類の一覧が更新されたとき。
  * 後回しにしていない商品があれば後回しを解いてダイアログを開き直す。

@@ -6,10 +6,10 @@ import { DownloadIcon } from "./navIcons";
 
 /**
  * サイドバー下部の「ダウンロード」。押すと、受け取り中と終わったファイルの一覧を上に開く。
- * 一覧はアプリを閉じるまで残り、「完了した項目を消す」で片付ける。
+ * 一覧はアプリを閉じるまで残り、「完了した項目を消す」「失敗した項目を消す」で片付ける。
  */
 export function SidebarDownloads({ compact }: { compact: boolean }) {
-  const { board, active, clearFinished, reveal } = useDownloads();
+  const { board, active, start, clearFinished, clearFailed, removeEntry, reveal } = useDownloads();
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -35,9 +35,10 @@ export function SidebarDownloads({ compact }: { compact: boolean }) {
 
   if (board.entries.length === 0) return null;
   const label = downloadsLabel(board);
-  const failed = board.entries.some((entry) => entry.phase === "error");
+  const doneCount = board.entries.filter((entry) => entry.phase === "done").length;
+  const failedCount = board.entries.filter((entry) => entry.phase === "error").length;
+  const failed = failedCount > 0;
   const overall = overallDownload(board);
-  const finished = board.entries.length - active;
 
   return (
     <div className="sidebar-downloads account-menu" ref={rootRef}>
@@ -63,9 +64,16 @@ export function SidebarDownloads({ compact }: { compact: boolean }) {
         <div className={compact ? "account-popover download-popover compact" : "account-popover download-popover"} role="dialog" aria-label="ダウンロード">
           <div className="download-popover-head">
             <strong>ダウンロード</strong>
-            <button type="button" disabled={finished === 0} onClick={clearFinished}>
-              完了した項目を消す
-            </button>
+            <div className="download-popover-head-actions">
+              <button type="button" disabled={doneCount === 0} onClick={clearFinished}>
+                完了した項目を消す
+              </button>
+              {failedCount > 0 && (
+                <button type="button" onClick={clearFailed}>
+                  失敗した項目を消す
+                </button>
+              )}
+            </div>
           </div>
           <ul className="download-popover-list">
             {board.entries.map((entry) => (
@@ -84,6 +92,32 @@ export function SidebarDownloads({ compact }: { compact: boolean }) {
                   <button type="button" className="download-popover-reveal" onClick={() => reveal(entry.path!)}>
                     保存先を開く
                   </button>
+                )}
+                {entry.phase === "error" && (
+                  <div className="download-popover-actions">
+                    <button
+                      type="button"
+                      className="download-popover-retry"
+                      onClick={() =>
+                        start({
+                          boothId: entry.boothId,
+                          variation: entry.variation,
+                          filename: entry.filename,
+                          title: entry.title,
+                        })
+                      }
+                    >
+                      再試行
+                    </button>
+                    <button
+                      type="button"
+                      className="download-popover-dismiss"
+                      aria-label={`${entry.filename} を一覧から消す`}
+                      onClick={() => removeEntry(entry.key)}
+                    >
+                      消す
+                    </button>
+                  </div>
                 )}
               </li>
             ))}

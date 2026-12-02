@@ -159,6 +159,7 @@ namespace VRCLibMan.Editor
         public string project;
         public string mode;
         public bool checkOnly;
+        public bool overwrite;
         public string imageBase64;
     }
 

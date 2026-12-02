@@ -86,7 +86,7 @@ export function AvatarUnityProjects({
   markId: string | null;
   onMark: (projectId: string | null) => void;
 }) {
-  const { fail } = useShell();
+  const { fail, notify } = useShell();
   const { list, apply } = useUnityProjects();
   const { open, opening } = useOpenUnityProject();
   const [busy, setBusy] = useState(false);
@@ -99,10 +99,17 @@ export function AvatarUnityProjects({
   const candidates = linkableProjects(list.projects, avatarId);
   if (linked.length === 0 && candidates.length === 0) return null;
 
-  const link = async (projectId: string, linkedNow: boolean) => {
+  const link = async (projectId: string, linkedNow: boolean, projectName?: string, restored = false) => {
     setBusy(true);
     try {
       apply(await api.linkUnityProjectAvatar(projectId, avatarId, linkedNow));
+      if (!linkedNow && projectName) {
+        notify(`「${projectName}」の結び付けを外しました`, () => {
+          void link(projectId, true, projectName, true);
+        });
+      } else if (restored && projectName) {
+        notify(`「${projectName}」の結び付けを元に戻しました`);
+      }
     } catch (err) {
       fail(errorText(err));
     } finally {
@@ -138,7 +145,7 @@ export function AvatarUnityProjects({
               aria-label={`${project.name} の結び付けを外す`}
               title="結び付けを外す"
               disabled={busy}
-              onClick={() => void link(project.id, false)}
+              onClick={() => void link(project.id, false, project.name)}
             >
               ×
             </button>
@@ -213,6 +220,13 @@ export function UnityBridgePrompt({
   if (!target) return null;
 
   const installOne = async () => {
+    if (
+      !(await confirmAction(
+        `「${target.name}」の Packages/manifest.json に VRCLibMan の Unity エディタ拡張を追加します。続けますか？`,
+      ))
+    ) {
+      return;
+    }
     setBusy("one");
     try {
       const next = await api.installUnityBridgeToProject(target.id);
