@@ -16,6 +16,7 @@ import { AssetUpdates } from "../components/AssetUpdates";
 import { UnitySettings } from "../components/UnitySettings";
 import { UnityBridgeSettings } from "../components/UnityBridgeSettings";
 import { AgentSettings } from "../components/AgentSettings";
+import { ProjectSyncSettings } from "../components/ProjectSyncSettings";
 import { SettingsNav } from "../components/SettingsNav";
 import { SyncExportSettings } from "../components/SyncExportSettings";
 import { RemoteSyncReport } from "../components/RemoteSyncReport";
@@ -634,6 +635,8 @@ export function SettingsPage() {
               <UnityBridgeSettings onNotify={notify} onFail={fail} />
               <h3 className="settings-subhead">AI エージェント連携</h3>
               <AgentSettings onNotify={notify} onFail={fail} />
+              <h3 className="settings-subhead">プロジェクト同期</h3>
+              <ProjectSyncSettings onFail={fail} onChanged={refresh} />
             </section>
 
             <section

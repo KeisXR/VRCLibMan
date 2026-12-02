@@ -3,6 +3,7 @@ import extensionManifest from "../../extension/manifest.json";
 import { previewListDirectory, previewListZip, previewPrepareUnityPackages, previewUnityPackages } from "./files";
 import { previewPurchaseDispatch, previewPurchaseExport, previewPurchasedIds, previewUnverifiedPurchaseIds } from "./purchases";
 import { previewUnityProjectDispatch } from "./unityProjects";
+import { previewProjectSyncDispatch } from "./projectSync";
 import { filePresence } from "../media";
 import { FILE_GONE_MESSAGE } from "../downloads";
 import { GENRE_FREE, GENRE_LABEL, GENRE_UNSET, genresForKind } from "../types";
@@ -2186,6 +2187,8 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
     },
   });
   if (project) return project.value as T;
+  const projectSync = previewProjectSyncDispatch(command, args);
+  if (projectSync) return projectSync.value as T;
   switch (command) {
     case "asset_update_status": return assetWatchStatus() as T;
     case "asset_update_history": return [] as T;
