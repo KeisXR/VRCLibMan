@@ -12,6 +12,8 @@ test("setup, import and version flows with synthetic local data", async (t) => {
     '<!doctype html><html><body><div id="root"></div></body></html>',
   );
   window.location = new URL("http://127.0.0.1:1420/");
+  // 未保存の確認で取り消したとき、App は history.replaceState で hash を戻す（src/leaveGuard.ts）。
+  window.history = { replaceState: (_state, _title, url) => { if (url) window.location.hash = url; } };
   window.confirm = () => true;
   for (const name of [
     "window",
@@ -259,7 +261,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
           stopped = true;
           finish({ processed: 1, cancelled: true, boothSettled: 0, ruleFilled: 1 });
         };
-        await click(button("中断"));
+        await click(button("中止"));
         assert.ok(stopped);
         await wait(() => !button("すべて再分類").disabled);
         api.extractProducts = async () => ({
@@ -331,7 +333,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       async () => {
         assert.equal(button("設定を保存"), undefined);
         assert.ok(text().includes("一般設定は自動保存"));
-        assert.ok(text().includes("対応表の編集は保存ボタンで確定"));
+        assert.ok(text().includes("対応表は、項目ごとの印（保存で確定・すぐ保存）のとおりに保存します"));
         await click(radio("大（400px）"));
         await wait(async () => (await api.settings()).avatarHero === "large");
         await click(radio("小（320px）"));
@@ -364,8 +366,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       assert.equal(document.getElementById("settings-library").hidden, false, "initial category is visible");
       assert.equal(document.getElementById("settings-unity").hidden, true, "inactive categories stay hidden");
       const debug = document.getElementById("settings-debug");
-      assert.equal(debug.tagName, "DETAILS");
-      assert.ok(!debug.hasAttribute("open"));
+      assert.equal(debug.tagName, "SECTION");
       for (const name of ["初期データを追加", "対応表を再適用"]) {
         assert.ok(button(name, debug), `maintenance lives in debug: ${name}`);
         assert.equal(button(name, document.getElementById("settings-data")), undefined);
@@ -376,9 +377,42 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       await click(buttons.find((node) => node.textContent === "デバッグ"));
       assert.equal(debug.hidden, false, "selecting debug shows it");
       assert.equal(document.getElementById("settings-library").hidden, true, "previous category hides");
-      assert.ok(debug.hasAttribute("open"), "jumping to debug opens it");
       assert.equal(nav.querySelector("[aria-current]").textContent, "デバッグ");
-      debug.removeAttribute("open");
+    });
+
+    await t.test("an unsaved knowledge draft asks before any hash change and stays when cancelled", async () => {
+      await route("#/settings");
+      await wait(() => document.querySelector(".settings-rail button[data-target]"));
+      const nav = document.querySelector(".settings-rail");
+      await click([...nav.querySelectorAll("button[data-target]")].find((node) => node.textContent === "対応表を編集"));
+      const section = () => document.getElementById("settings-knowledge");
+      await wait(() => section() && !section().hidden && section().querySelector(".knowledge-editor label.field input"));
+      const nameInput = () => section().querySelector(".knowledge-editor label.field input");
+      await typeInto(nameInput(), "下書きのアバター");
+      await wait(() => section().textContent.includes("未保存の変更があります"));
+
+      const asked = [];
+      // サイドバー検索欄への入力・戻る／進む・通知・拡張からの移動は、どれも hash の書き換えだけで起きる。
+      window.confirm = (message) => { asked.push(message); return false; };
+      for (const hash of ["#/search", "#/asset-update-log", "#/avatar/lime"]) {
+        await route(hash);
+        await act(delay);
+        assert.equal(location.hash, "#/settings", `cancel restores the hash: ${hash}`);
+        assert.ok(document.querySelector(".settings-page"), `the settings page stays: ${hash}`);
+        assert.equal(nameInput()?.value, "下書きのアバター", `the draft stays: ${hash}`);
+      }
+      assert.equal(asked.length, 3, "each move asks once");
+      assert.match(asked[0], /対応表に保存していない変更があります/);
+
+      window.confirm = (message) => { asked.push(message); return true; };
+      await route("#/search");
+      await act(delay);
+      assert.equal(location.hash, "#/search", "confirming moves on");
+      // 実ブラウザでは hash を入れ直すと hashchange が起きる。ここでは手で知らせる。
+      await act(async () => { window.dispatchEvent(new window.Event("hashchange")); await delay(); });
+      await wait(() => !document.querySelector(".settings-page"));
+      assert.equal(asked.length, 4, "the confirmed move does not ask twice");
+      window.confirm = () => true;
     });
 
     await t.test("settings design section picks avatar hero size without restoring Liquid", async () => {
@@ -443,7 +477,8 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       assert.match(details.querySelector("summary").textContent, /強制ダークモードについて/);
       details.open = true;
       assert.match(details.textContent, /再起動は要りません/);
-      assert.match(details.textContent, /未検証/);
+      assert.match(details.textContent, /環境やサイトの作りによっては色味が異なる場合があります/);
+      assert.doesNotMatch(details.textContent, /未検証|実機未確認/);
       const setChecked = async (node, value) => {
         await act(async () => {
           node.checked = value;
@@ -535,10 +570,9 @@ test("setup, import and version flows with synthetic local data", async (t) => {
 
     await t.test("debug export copies classification feedback without secrets", async () => {
       await route("#/settings");
-      await wait(() => document.querySelector("details.debug-section"));
-      const details = document.querySelector("details.debug-section");
-      assert.equal(details.hasAttribute("open"), false);
-      assert.ok(details.querySelector("summary").textContent.includes("デバッグ"));
+      await wait(() => document.querySelector("section.debug-section"));
+      const details = document.querySelector("section.debug-section");
+      assert.ok(details.querySelector("header h2").textContent.includes("デバッグ"));
       assert.ok(button("分類改善用データを書き出す", details));
       assert.ok(button("クリップボードにコピー", details));
       const scope = details.querySelector(".scope-choices");
@@ -1050,7 +1084,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
         await wait(() => document.querySelector(".log-search input")?.value === "8800104");
         await wait(() => document.querySelectorAll(".log-entry").length === 2);
         assert.equal(document.querySelectorAll(".log-run").length, 0);
-        assert.equal(button("元に戻す"), undefined, "undo entries and undone entries have no button");
+        assert.equal(button("元に戻す", document.querySelector("main")), undefined, "undo entries and undone entries have no button");
       } finally {
         navigator.clipboard.writeText = writeText;
       }
@@ -1387,6 +1421,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       await click(button("画像を変更", hero()));
       await wait(() => document.querySelector(".banner.error, .banner.fail")?.textContent.includes("デスクトップアプリ"));
       assert.equal(trigger().getAttribute("aria-expanded"), "false");
+      await click(document.querySelector(".banner.error .banner-close"));
     });
 
     await t.test("avatar detail attaches an item without pinning its classification", async () => {
@@ -1494,7 +1529,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       assert.ok(button("保存先を開く", row()));
       assert.equal(button("ダウンロード", row()), undefined);
       await click(button("保存先を開く", banner));
-      assert.equal(document.querySelector(".banner.notice"), null);
+      assert.ok(!document.querySelector(".banner.notice")?.textContent.includes("見本の未取得.unitypackage"));
       assert.equal(document.querySelector(".banner.error"), null);
       const { openLocal } = await server.ssrLoadModule("/src/api.ts");
       await openLocal("C:\\Assets\\Lime\\見本の本体.unitypackage");

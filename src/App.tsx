@@ -7,6 +7,7 @@ import { ImportPage } from "./pages/ImportPage";
 import { ClassificationLogPage } from "./pages/ClassificationLogPage";
 import { AssetUpdateLogPage } from "./pages/AssetUpdateLogPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { installHashGate } from "./leaveGuard";
 import { AgentPermissionsPage } from "./pages/AgentPermissionsPage";
 import { WorldsPage } from "./pages/WorldsPage";
 import { ProjectsPage } from "./pages/ProjectsPage";
@@ -157,7 +158,21 @@ export default function App() {
   const [hash, setHash] = useState(window.location.hash);
   const [stats, setStats] = useState<LibraryStats | null>(null);
   const [progressBoard, setProgressBoard] = useState<ProgressBoard>(EMPTY_PROGRESS);
-  const { notice, error, notify, fail, setError, dismissNotice, dismissError, removeNotice, removeError, runNoticeAction } = useBanners();
+  const {
+    notice,
+    noticeQueueCount,
+    error,
+    errorQueueCount,
+    notify,
+    fail,
+    resolveFailure,
+    setError,
+    dismissNotice,
+    dismissError,
+    removeNotice,
+    removeError,
+    runNoticeAction,
+  } = useBanners();
   useAssetUpdateNotice(notify);
   const assetUpdate = useSidebarAssetUpdate(notify, fail);
   const pendingAssetUpdates = assetUpdate.status?.rows.filter((row) => row.enabled && row.changes.length > 0).length ?? 0;
@@ -186,11 +201,8 @@ export default function App() {
   const progressRef = useRef(progressBoard);
   progressRef.current = progressBoard;
 
-  useEffect(() => {
-    const onHash = () => setHash(window.location.hash);
-    window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
-  }, []);
+  // 画面の切り替えはすべて hash の変化から。未保存の下書きがある間は、確認が通るまで切り替えない（leaveGuard.ts）。
+  useEffect(() => installHashGate(window, setHash), []);
   const repeatRoute = useCallback(() => setRouteRepeat((value) => value + 1), []);
   useExtensionRoute(repeatRoute);
 
@@ -344,7 +356,7 @@ export default function App() {
     };
   }, [builtinBrowser]);
 
-  const downloads = useDownloadBoard({ notify, fail, refresh });
+  const downloads = useDownloadBoard({ notify, fail, resolveFailure, refresh });
   // BOOTH からの受け取りは上部の帯に出さず、サイドバーの「ダウンロード」に出す。アプリ更新の再起動は待つ。
   const working = anyWorkInProgress(progressBoard) || downloads.active > 0;
   const shell = useMemo<ShellValue>(
@@ -412,11 +424,26 @@ export default function App() {
     [route, routeRepeat, density, pendingAssetUpdates, pendingUpdateLabel, acknowledgeAssetUpdate],
   );
 
+  const cancelProgressJob = useCallback(
+    (job: string) => {
+      const work =
+        job === "browser-library"
+          ? api.cancelBoothLibrary()
+          : job === "extract"
+            ? api.cancelExtract()
+            : job === "browser-purchases"
+              ? api.cancelBoothPurchases()
+              : null;
+      if (work) void work.catch((err: unknown) => fail(errorText(err)));
+    },
+    [fail],
+  );
+
   const topbarAlerts = (
     <>
-      {error && <ErrorBanner key={error.id} error={error} onDismiss={dismissError} onRemoved={removeError} />}
-      {notice && <NoticeBanner key={notice.id} notice={notice} onDismiss={dismissNotice} onAction={runNoticeAction} onRemoved={removeNotice} />}
-      <ProgressStripBar strip={strip} />
+      {error && <ErrorBanner key={error.id} error={error} queuedCount={errorQueueCount} onDismiss={dismissError} onRemoved={removeError} />}
+      {notice && <NoticeBanner key={notice.id} notice={notice} queuedCount={noticeQueueCount} onDismiss={dismissNotice} onAction={runNoticeAction} onRemoved={removeNotice} />}
+      <ProgressStripBar strip={strip} onCancel={cancelProgressJob} />
     </>
   );
 

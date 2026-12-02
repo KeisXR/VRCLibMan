@@ -61,22 +61,29 @@ export function UnityBridgeSettings({ onNotify, onFail }: { onNotify: (message: 
         id="settings-unity-bridge"
         label="Unity の中から使う"
         badge={<span className="badge">ローカルのみ</span>}
-        help="Unity のメニュー「Tools > VRCLibMan」に窓を出し、開いているプロジェクトに入っている商品と、まだ入っていない対応アセットを見て、Import 画面で取り込めます。"
+        help="Unity のメニュー「Tools > VRCLibMan」から、導入状況の確認やアセットの取り込みができます。"
         note={status?.enabled ? "このアプリを起動している間だけ使えます。" : undefined}
       >
         <label className="switch-label"><input aria-label="Unity の中から使う" role="switch" type="checkbox" disabled={busy || status == null} checked={status?.enabled ?? false} onChange={(e) => void toggle(e.target.checked)} /></label>
       </SettingRow>
       {status?.enabled && <div className="settings-sub-panel">
-        {status.error && <p className="note-strong">{status.error}</p>}
+        {status.error && <p className="note-strong error-text" role="alert">{status.error}</p>}
         {status.folder && (
           <SettingRow
             id="settings-unity-bridge-folder"
             label="エディタ拡張のフォルダ"
-            help={`ALCOM の設定の「パッケージ」→「ユーザーパッケージ」の「追加」で、このフォルダを選びます。そのあと、プロジェクトの「管理」で「VRCLibMan」（${status.version}）を追加してください。アプリを更新すると、このフォルダも新しい版になります。`}
+            help={`ALCOM の「ユーザーパッケージ」にこのフォルダを追加し、プロジェクトへ「VRCLibMan」（${status.version}）を入れてください。`}
             note={status.folder}
           >
             <button className="button secondary" type="button" onClick={() => void revealInFolder(status.folder).catch((err: unknown) => onFail(errorText(err)))}>フォルダを表示</button>
           </SettingRow>
+        )}
+        {status.folder && (
+          <details className="settings-details" id="settings-unity-bridge-alcom">
+            <summary>ALCOM での追加のしかた</summary>
+            <p>ALCOM の設定の「パッケージ」→「ユーザーパッケージ」の「追加」で、このフォルダを選びます。そのあと、プロジェクトの「管理」で「VRCLibMan」を追加してください。</p>
+            <p>VRCLibMan を更新すると、このフォルダも新しい版になります。</p>
+          </details>
         )}
         <SettingRow
           id="settings-unity-bridge-auto-thumb"

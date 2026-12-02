@@ -97,7 +97,7 @@ pub(crate) struct UnityProject {
     pub thumbnail_path: Option<String>,
     /// サムネイルの更新時刻（UNIX ミリ秒）。差し替えたあとの再読み込みに使う。
     pub thumbnail_version: Option<u64>,
-    /// サムネイルの出どころ（`"manual"`・`"unity"`）。
+    /// サムネイルの出どころ（`"manual"`・`"unity_manual"`・`"unity"`）。
     pub thumbnail_source: Option<String>,
     /// 調べ済みの導入済み・一部導入済みの商品数。未調査・古い結果のときは `None`。
     pub installed_count: Option<u32>,

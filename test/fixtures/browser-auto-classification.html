@@ -20,7 +20,7 @@ const fixture = window.autoFixture = {
 };
 api.browserAutoPending = async () => { fixture.fetches += 1; return fixture.pending.slice(); };
 api.knowledge = async () => ({avatars:[{id:'lime',displayName:'ライム',aliases:['Lime']},{id:'manuka',displayName:'マヌカ',aliases:['Manuka']}],baseBodies:[]});
-api.productForEdit = async id => ({boothId:id,linkedAvatarIds:[]});
+api.productForEdit = async id => ({boothId:id,shop:'見本ショップ',url:`https://booth.pm/ja/items/${id}`,thumbnailUrl:null,thumbnailPath:null,linkedAvatarIds:[]});
 api.productAvatarSuggestions = async () => ({avatarIds:['lime'],unresolvedNames:[]});
 // 候補のある商品（衣装・髪）と、候補の無い商品（ワールド ほか）。
 const suggestions = { '123456': {kind:'asset',genre:'outfit',source:'rules'}, '345678': {kind:'asset',genre:'hair',source:'booth'} };

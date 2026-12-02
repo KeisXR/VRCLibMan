@@ -8,6 +8,7 @@ import {
   saveLibraryAndScan,
 } from "../api";
 import { useShell } from "../App";
+import { activeJob } from "../progress";
 import type {
   ExtractReport,
   ImportReport,
@@ -15,7 +16,7 @@ import type {
   IntegrationStatus,
   JobProgress,
 } from "../types";
-import { errorText } from "../ui";
+import { ProgressTrack, errorText } from "../ui";
 import { formatBytes } from "../media";
 import { selectMatchedExisting } from "../existingImport";
 import { SettingRow } from "../components/SettingRow";
@@ -28,7 +29,7 @@ import { BuiltinBrowserImport } from "../components/BuiltinBrowserControls";
 import { confirmAction } from "../confirm";
 
 function extractNotice(result: ExtractReport): string {
-  const head = result.cancelled ? "分類を中断しました" : `${result.processed} 件を分類しました`;
+  const head = result.cancelled ? "分類を中止しました" : `${result.processed} 件を分類しました`;
   return `${head}。カテゴリとタグで ${result.boothSettled} 件、タイトルと説明で ${result.ruleFilled} 件`;
 }
 
@@ -69,7 +70,7 @@ export function ImportPage({
   /** 同じ `focusBoothId` でもう一度開くよう頼まれるたびに変わる値（拡張の「アプリで開く」の押し直し）。 */
   focusRequest?: number;
 } = {}) {
-  const { revision, refresh, notify, fail, builtinBrowser } = useShell();
+  const { revision, refresh, notify, fail, builtinBrowser, progressBoard } = useShell();
   const [libraryFolder, setLibraryFolder] = useState("");
   const [existingRoot, setExistingRoot] = useState("");
   const [existingPreview, setExistingPreview] = useState<ExistingImportPreview | null>(null);
@@ -312,8 +313,11 @@ export function ImportPage({
     }
   }
 
-  // 全取得や拡張からの受信のあとに Rust が始めた分類も、ここで中断できるようにする。
-  const extractRunning = extracting || (progress !== null && (progress.state ?? "running") === "running");
+  // 全取得や拡張からの受信のあとに Rust が始めた分類や、別画面から戻った進行中の分類も中断できるようにする。
+  const boardExtract = activeJob(progressBoard, "extract");
+  const extractRunning =
+    extracting || boardExtract !== null || (progress !== null && (progress.state ?? "running") === "running");
+  const activeExtractProgress = boardExtract ?? progress;
 
   async function extract(target: "unclassified" | "stale" | "all") {
     if (
@@ -406,7 +410,7 @@ export function ImportPage({
             </SettingsLink>
           </SettingRow>
           {pairingCode && (
-            <SettingRow id="import-pairing-code" label="ペアリングコード" help="拡張機能のポップアップの「ペアリングコード」に貼り、「コードを保存して接続を確認」を押します。">
+            <SettingRow id="import-pairing-code" label="ペアリングコード" help="拡張機能のボタン（ツールバーのパズル型アイコンの中）を押し、ペアリングコードを貼って「接続する」を押します。">
               <div className="inline-control">
                 <code className="pairing-code">{pairingCode}</code>
                 <button
@@ -513,7 +517,7 @@ export function ImportPage({
                 未分類を分類
               </button>
               <button
-                className="button"
+                className="button secondary"
                 type="button"
                 disabled={!extractRunning}
                 onClick={() =>
@@ -522,13 +526,23 @@ export function ImportPage({
                     .catch((err: unknown) => fail(errorText(err)))
                 }
               >
-                中断
+                中止
               </button>
             </div>
           </SettingRow>
-          {progress && extractRunning && (
-            <div className="section-body" role="status">
-              {progress.message}（{progress.current} / {progress.total}）
+          {extractRunning && (
+            <div className="section-body inline-progress" role="status">
+              <p className="meta">
+                {activeExtractProgress
+                  ? `${activeExtractProgress.message}${activeExtractProgress.total > 0 ? `（${activeExtractProgress.current} / ${activeExtractProgress.total}）` : ""}`
+                  : "分類を実行しています…"}
+              </p>
+              <ProgressTrack
+                current={activeExtractProgress?.current ?? 0}
+                total={activeExtractProgress?.total ?? 0}
+                state={activeExtractProgress?.state}
+                label={activeExtractProgress?.message ?? "分類中"}
+              />
             </div>
           )}
           {extractStats && (
@@ -578,7 +592,7 @@ export function ImportPage({
           <SettingRow id="import-register-existing" label="ダウンロード済みファイルを登録" help="Downloads や別のフォルダを選び、ZIP・Unitypackage を BOOTH の配布ファイル名と照合します。取り込むときに、元の場所のまま登録するか、ライブラリへコピーするかを選べます。" note="選んだだけではファイルは移動しません。">
             <button className="button secondary" type="button" disabled={busy} onClick={() => void findExisting()}>取り込み元を選ぶ</button>
           </SettingRow>
-          {existingPreview && <div className="panel existing-preview-panel">
+          {existingPreview && <div className="import-subpanel existing-preview-panel">
             <h3>照合結果</h3>
             <p className="meta">{existingRoot} ・{existingPreview.entries.length} 件 {existingPreview.truncated && "（上限に達したため途中です）"}</p>
             <p>配布ファイル名・サイズで照合しました。要確認のファイルは商品を選択してください。バージョン表記は保持し、ブラウザの連番だけを補助的に除いています。</p>
@@ -627,7 +641,7 @@ export function ImportPage({
                   <div>
                     <strong>{entry.filename}</strong> — {entry.status === "matched" ? "一致" : entry.status === "registered" ? "登録済み" : entry.status === "review" ? "要確認" : "候補なし"}
                     <p className="meta">{entry.path} ・<span title={`${entry.size.toLocaleString()} バイト`}>{formatBytes(entry.size)}</span></p>
-                    {entry.choices.length > 0 && <select aria-label={`${entry.filename} の商品`} disabled={busy} value={selectedExisting[entry.path] ?? -1} onChange={(event) => setSelectedExisting((prev) => {
+                    {entry.choices.length > 0 && <select className="select-control" aria-label={`${entry.filename} の商品`} disabled={busy} value={selectedExisting[entry.path] ?? -1} onChange={(event) => setSelectedExisting((prev) => {
                       const next = { ...prev }; const value = Number(event.target.value);
                       if (value < 0) delete next[entry.path]; else next[entry.path] = value;
                       return next;
@@ -652,10 +666,12 @@ export function ImportPage({
               <option value="register">元の場所のまま登録</option><option value="copy" disabled={!libraryFolder}>ライブラリへコピー（元のファイルを残す）</option>
             </select></label>
             {existingCopy && <p className="note-strong">コピー先: {libraryFolder}。同名ファイルは上書きしません。</p>}
-            <button className="button primary" type="button" disabled={busy || Object.keys(selectedExisting).length === 0} onClick={() => void registerExisting()}>{busy ? "取り込み中…" : `選択した ${Object.keys(selectedExisting).length} 件を取り込む`}</button>
+            <div className="row-actions">
+              <button className="button primary" type="button" disabled={busy || Object.keys(selectedExisting).length === 0} onClick={() => void registerExisting()}>{busy ? "取り込み中…" : `選択した ${Object.keys(selectedExisting).length} 件を取り込む`}</button>
+            </div>
           </div>}
           {staged.length > 0 && (
-            <div className="panel">
+            <div className="import-subpanel">
               <h2>ダウンロードフォルダに残っているファイル</h2>
               <p className="meta">
                 ダウンロード後に自動整理されなかったファイルです。自動整理と保存先を設定すると、ライブラリへ移動できます。
@@ -668,6 +684,7 @@ export function ImportPage({
                       <span className="meta"> {item.reason}</span>
                     </span>
                     <button
+                      className="button secondary"
                       type="button"
                       disabled={busy}
                       onClick={() => void routeStaged(item.path)}
@@ -727,23 +744,20 @@ export function ImportPage({
                 />
               </label>
             </div>
-            <label className="field" style={{ marginTop: 16 }}>
-              <span>
-                <input
-                  type="checkbox"
-                  checked={extractAfter}
-                  disabled={busy}
-                  onChange={(event) => setExtractAfter(event.target.checked)}
-                />{" "}
-                読み込み後に未分類の商品を分類する
-              </span>
+            <label className="check-row" style={{ marginTop: 12 }}>
+              <input
+                type="checkbox"
+                checked={extractAfter}
+                disabled={busy}
+                onChange={(event) => setExtractAfter(event.target.checked)}
+              />
+              <span>読み込み後に未分類の商品を分類する</span>
             </label>
           </details>
           <details className="settings-details" id="import-free-product">
             <summary>ライブラリにない無料商品を追加</summary>{" "}
             <form
-              className="panel"
-              style={{ padding: 14, marginTop: 16 }}
+              className="import-subpanel"
               onSubmit={(event) => {
                 event.preventDefault();
                 const url = freeUrl.trim();

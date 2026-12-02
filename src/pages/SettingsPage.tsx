@@ -22,6 +22,7 @@ import { AVATAR_HERO_CHOICES, AVATAR_HERO_BASE, normalizeAvatarHero } from "../a
 import { readWithTimeout } from "../ipcRecovery";
 import { HOW_TO_USE_URL } from "../helpLinks";
 import { confirmAction } from "../confirm";
+import { setLeaveGuard } from "../leaveGuard";
 import { settingsCategoryForTarget } from "../settingsNav";
 import { useSettingsNavOrLocal } from "../settingsNavContext";
 import {
@@ -64,6 +65,47 @@ export function SettingsPage() {
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [loadingSettings, setLoadingSettings] = useState(true);
   const [loadErrors, setLoadErrors] = useState<Record<string, string>>({});
+  // フォルダの手入力中に途中パスで保存・スキャンが暴発しないよう、確定（blur / Enter / 「確定」）まで下書きを持つ。
+  const [libraryFolderDraft, setLibraryFolderDraft] = useState<string | null>(null);
+  const [remoteFolderDraft, setRemoteFolderDraft] = useState<string | null>(null);
+  const [knowledgeDirty, setKnowledgeDirty] = useState(false);
+  const knowledgeDiscardRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    if (activeCategory !== "settings-knowledge" || !knowledgeDirty) {
+      nav.setBeforeLeave(null);
+      return;
+    }
+    nav.setBeforeLeave(async () => {
+      const ok = await confirmAction("対応表に保存していない変更があります。破棄して移動しますか？");
+      if (ok) {
+        knowledgeDiscardRef.current?.();
+        setKnowledgeDirty(false);
+      }
+      return ok;
+    });
+    return () => { nav.setBeforeLeave(null); };
+  }, [nav, activeCategory, knowledgeDirty]);
+
+  // 設定の外へ移る経路（リンク・検索欄への入力・戻る／進む・通知・拡張）は、App の hash 切り替えの層で止める。
+  useEffect(() => {
+    if (!knowledgeDirty) return;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    const removeGuard = setLeaveGuard(async () => {
+      if (!await confirmAction("対応表に保存していない変更があります。破棄して移動しますか？")) return false;
+      knowledgeDiscardRef.current?.();
+      setKnowledgeDirty(false);
+      return true;
+    });
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => {
+      removeGuard();
+      window.removeEventListener("beforeunload", onBeforeUnload);
+    };
+  }, [knowledgeDirty]);
 
   const remoteAutoSync = Boolean(settings?.remoteAutoSync);
   const remoteLibraryFolder = settings?.remoteLibraryFolder ?? "";
@@ -153,10 +195,49 @@ export function SettingsPage() {
 
   function flushSettings() { void flush().catch(() => {}); }
 
+  function commitLibraryFolder(raw: string) {
+    setLibraryFolderDraft(null);
+    if (!settings || raw === settings.libraryFolder) {
+      flushSettings();
+      return;
+    }
+    changeSettings({ libraryFolder: raw, ...(!raw.trim() ? { routeDownloads: false } : {}) });
+  }
+
+  function applyRemoteFolder(next: string) {
+    setRemoteFolderDraft(null);
+    if (!settings || next === settings.remoteLibraryFolder) {
+      flushSettings();
+      return;
+    }
+    const turnedOffAutoSync = settings.remoteAutoSync;
+    changeSettings({ remoteLibraryFolder: next, remoteAutoSync: false });
+    if (turnedOffAutoSync) {
+      notify(
+        "リモートライブラリの保存先を変更したため、「リモートへ自動同期」をオフにしました",
+        undefined,
+        { persist: true },
+      );
+    }
+  }
+
+  // 「選ぶ」は手入力の途中の下書きを捨ててからフォルダを選ぶ（途中のパスで確定・スキャンしない）。
   async function chooseLibrary() {
+    setLibraryFolderDraft(null);
     try {
       const folder = await chooseFolder();
-      if (folder) changeSettings({ libraryFolder: folder });
+      if (folder) {
+        setLibraryFolderDraft(null);
+        changeSettings({ libraryFolder: folder });
+      }
+    } catch (err) { fail(errorText(err)); }
+  }
+
+  async function chooseRemoteLibrary() {
+    setRemoteFolderDraft(null);
+    try {
+      const path = await chooseFolder();
+      if (path) applyRemoteFolder(path);
     } catch (err) { fail(errorText(err)); }
   }
 
@@ -228,13 +309,19 @@ export function SettingsPage() {
   const isHidden = (id: string) => searching || activeCategory !== id;
   const heroChoice = settings ? normalizeAvatarHero(settings.avatarHero) : "large";
   const heroHelp = AVATAR_HERO_CHOICES.find((choice) => choice.value === heroChoice)?.help;
-  const saveStateNode = settings ? (
-    <p
-      className={savePhase === "error" ? "settings-save-state warn-text" : "settings-save-state meta"}
-      role="status"
-      aria-live="polite"
-    >
-      {savePhase === "saving" ? "保存中…" : savePhase === "error" ? "未保存の設定があります" : "自動保存済み"}
+  const saveState = (() => {
+    if (!settings) return null;
+    if (savePhase === "saving") return { text: "保存中…", tone: "meta" };
+    if (savePhase === "error") return { text: "保存できなかった設定があります", tone: "error-text" };
+    // 対応表の編集中は、項目ごとに「保存で確定」「すぐ保存」の印と「未保存の変更があります」を出すので、
+    // ヘッダでは繰り返さない。設定内検索で対応表が隠れている間は、下書きが残っていることをここで知らせる。
+    if (knowledgeDirty) return searching ? { text: "対応表に保存していない変更があります", tone: "warn-text" } : null;
+    if (!searching && (activeCategory === "settings-knowledge" || activeCategory === "settings-debug")) return null;
+    return { text: "自動保存済み", tone: "meta" };
+  })();
+  const saveStateNode = saveState ? (
+    <p className={`settings-save-state ${saveState.tone}`} role="status" aria-live="polite">
+      {saveState.text}
     </p>
   ) : null;
 
@@ -243,7 +330,7 @@ export function SettingsPage() {
       <div className="page-head">
         <div>
           <h1>設定</h1>
-          <p>一般設定は自動保存されます。対応表の編集は保存ボタンで確定してください。</p>
+          <p>一般設定は自動保存されます。対応表は、項目ごとの印（保存で確定・すぐ保存）のとおりに保存します。</p>
         </div>
         {saveStateNode}
       </div>
@@ -318,15 +405,39 @@ export function SettingsPage() {
                 <p>ファイルの保存先と自動整理を設定します。</p>
               </header>
               <h3 className="settings-subhead">保存先</h3>
-              <SettingRow id="settings-library-folder" label="ライブラリのフォルダ" help="ファイルの保存先を選ぶと、自動でスキャンします。">
+              <SettingRow id="settings-library-folder" label="ライブラリのフォルダ" help="ファイルの保存先を選ぶか、入力して Enter を押すかほかへ移ると確定し、自動でスキャンします。">
                 <div className="inline-control">
                   <input
-                    value={settings.libraryFolder}
+                    value={libraryFolderDraft ?? settings.libraryFolder}
                     placeholder="ダウンロードしたファイルの移動先"
-                    onChange={(e) => changeSettings({ libraryFolder: e.target.value, ...(!e.target.value.trim() ? { routeDownloads: false } : {}) }, 300)}
-                    onBlur={flushSettings}
+                    onChange={(e) => setLibraryFolderDraft(e.target.value)}
+                    onBlur={(e) => commitLibraryFolder(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing) return;
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        commitLibraryFolder(e.currentTarget.value);
+                      }
+                    }}
                   />
-                  <button className="button secondary" type="button" onClick={() => void chooseLibrary()}>選ぶ</button>
+                  {libraryFolderDraft !== null && libraryFolderDraft !== settings.libraryFolder && (
+                    <button
+                      className="button primary"
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => commitLibraryFolder(libraryFolderDraft)}
+                    >
+                      確定
+                    </button>
+                  )}
+                  <button
+                    className="button secondary"
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => void chooseLibrary()}
+                  >
+                    選ぶ
+                  </button>
                 </div>
               </SettingRow>
               <SettingRow id="settings-route-downloads" label="ダウンロードを自動整理" help="自分でダウンロードしたファイルだけを商品別にライブラリへ移動します。">
@@ -341,15 +452,39 @@ export function SettingsPage() {
               </details>
 
               <h3 className="settings-subhead">リモートライブラリ</h3>
-              <SettingRow id="settings-remote-library" label="リモートライブラリ" help="ネットワークドライブやマウント済みのフォルダを指定します。">
+              <SettingRow id="settings-remote-library" label="リモートライブラリ" help="ネットワークドライブやマウント済みのフォルダを指定します。入力して Enter を押すかほかへ移ると確定します。">
                 <div className="inline-control">
                   <input
-                    value={settings.remoteLibraryFolder}
+                    value={remoteFolderDraft ?? settings.remoteLibraryFolder}
                     placeholder="リモートのフォルダ"
-                    onChange={(e) => changeSettings({ remoteLibraryFolder: e.target.value, remoteAutoSync: false }, 300)}
-                    onBlur={flushSettings}
+                    onChange={(e) => setRemoteFolderDraft(e.target.value)}
+                    onBlur={(e) => applyRemoteFolder(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing) return;
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        applyRemoteFolder(e.currentTarget.value);
+                      }
+                    }}
                   />
-                  <button className="button secondary" type="button" onClick={() => void chooseFolder().then((path) => { if (path) changeSettings({ remoteLibraryFolder: path, remoteAutoSync: false }); }, (err: unknown) => fail(errorText(err)))}>選ぶ</button>
+                  {remoteFolderDraft !== null && remoteFolderDraft !== settings.remoteLibraryFolder && (
+                    <button
+                      className="button primary"
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => applyRemoteFolder(remoteFolderDraft)}
+                    >
+                      確定
+                    </button>
+                  )}
+                  <button
+                    className="button secondary"
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => void chooseRemoteLibrary()}
+                  >
+                    選ぶ
+                  </button>
                 </div>
               </SettingRow>
               <SettingRow
@@ -429,7 +564,7 @@ export function SettingsPage() {
                   <summary>強制ダークモードについて</summary>
                   <p>開いているページにはすぐに反映されます。設定を変えたあと別のページへ移ると、読み込みが終わるまで元の色が一瞬見えることがあります。そのときはそのページを再読み込みすると、すぐに暗い表示になります。再起動は要りません。</p>
                   <p>ログインや入力は操作できます。ログイン状態は変わりません。画像・動画・キャンバスは元の色のままです。色の付いた文字やボタンは明るさも色相も反転します。画像に白い背景が含まれているとその部分は明るく残ります。CSS で指定した背景画像は色が反転することがあります。</p>
-                  <p>Windows・macOS・Linux で同じ方法を使います。Windows の WebView2 での見た目は実機未確認です。macOS と Linux も未検証です。</p>
+                  <p>Windows・macOS・Linux で同じ仕組みを使っています。環境やサイトの作りによっては色味が異なる場合があります。</p>
                 </details>
               )}
               {settings.builtinBrowser && (
@@ -582,9 +717,18 @@ export function SettingsPage() {
             >
               <header>
                 <h2>対応表を編集</h2>
-                <p>アバターの別名と共通素体を編集します。変更は「保存」ボタンで確定します。</p>
+                <p>アバターの別名と共通素体を編集します。名前やメモは「保存」で確定し、素体にアバターを入れる・外すのはその場で保存します。</p>
               </header>
-              {knowledge ? <KnowledgeEditor knowledge={knowledge} onChanged={refresh} notify={notify} fail={fail} /> : <p className="section-body meta">対応表を読み込んでから編集できます。</p>}
+              {knowledge ? (
+                <KnowledgeEditor
+                  knowledge={knowledge}
+                  onChanged={refresh}
+                  notify={notify}
+                  fail={fail}
+                  onDirtyChange={setKnowledgeDirty}
+                  discardRef={knowledgeDiscardRef}
+                />
+              ) : <p className="section-body meta">対応表を読み込んでから編集できます。</p>}
             </section>
 
             <section
@@ -675,16 +819,16 @@ export function SettingsPage() {
               </details>
             </section>
 
-            <details
+            <section
               className="settings-section debug-section"
               id="settings-debug"
               data-settings-category="settings-debug"
               hidden={isHidden("settings-debug")}
             >
-              <summary>
-                <span className="debug-summary-title">デバッグ</span>
-                <span className="debug-summary-help">分類ルールの改善に渡すデータです。普段は閉じておきます。</span>
-              </summary>
+              <header>
+                <h2>デバッグ</h2>
+                <p>分類ルールの改善用データの書き出しと、メンテナンスの操作です。</p>
+              </header>
               <ClassificationFeedback />
               <SettingRow id="settings-maintenance" label="メンテナンス" help="不足している初期データの追加や、商品の対応アバターの見直しを行います。通常は更新・編集時に自動で見直します。">
                 <div className="inline-control">
@@ -692,11 +836,11 @@ export function SettingsPage() {
                   <button className="button secondary" type="button" onClick={() => void reresolve()}>対応表を再適用</button>
                 </div>
               </SettingRow>
-            </details>
+            </section>
           </div>
         </div>
       )}
-      {saveError && <p className="settings-status warn-text" role="alert">設定を保存できませんでした。{saveError}</p>}
+      {saveError && <p className="settings-status error-text" role="alert">設定を保存できませんでした。{saveError}</p>}
       {status && <p className="settings-status">{status}</p>}
     </section>
   );

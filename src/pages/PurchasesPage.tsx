@@ -2,6 +2,7 @@ import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useS
 import type { FormEvent } from "react";
 import { api, listenProgress, listenPurchasesChanged, openBoothLink } from "../api";
 import { useShell } from "../App";
+import { activeJob } from "../progress";
 import { SettingsLink } from "../components/SettingsLink";
 import {
   GIFT_LABEL,
@@ -26,8 +27,9 @@ import type {
   PurchaseStatus,
   PurchaseSummary,
 } from "../types";
-import { Pager, Thumb, errorText } from "../ui";
+import { Pager, ProgressTrack, Thumb, errorText } from "../ui";
 import { confirmAction } from "../confirm";
+import { popoverOpensUp } from "../popoverPlacement";
 
 const JOB = "browser-purchases";
 const GIFT_PRICE_JOB = "gift-prices";
@@ -95,7 +97,7 @@ function PurchaseGuide({ builtinBrowser }: { builtinBrowser: boolean }) {
           </p>
           <p>保存するのは、注文番号、注文日時、金額、商品名、ショップ名、ギフトかどうかです。支払方法、住所、ギフト用 URL は保存しません。</p>
           <div className="row-actions">
-            <SettingsLink section="settings-booth" className="button">
+            <SettingsLink section="settings-booth">
               設定を開く
             </SettingsLink>
           </div>
@@ -120,7 +122,8 @@ function LabelPicker({ item, labels, onChanged }: { item: PurchaseItemView; labe
       if (ref.current && !ref.current.contains(event.target as Node)) setOpen(false);
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      // 日本語入力の変換中の Escape は変換の取り消しなので、閉じない。
+      if (event.key !== "Escape" || event.isComposing) return;
       event.preventDefault();
       event.stopPropagation();
       setOpen(false);
@@ -191,7 +194,7 @@ function LabelPicker({ item, labels, onChanged }: { item: PurchaseItemView; labe
         </div>
         <form className="purchase-label-new" onSubmit={(event) => void addNew(event)}>
           <input value={name} maxLength={30} placeholder="新しいラベル" aria-label="新しいラベル" onChange={(event) => setName(event.target.value)} />
-          <button className="button" type="submit" disabled={busy || !name.trim()}>
+          <button className="button secondary" type="submit" disabled={busy || !name.trim()}>
             追加
           </button>
         </form>
@@ -278,6 +281,35 @@ function OrderCard({
 }) {
   const { fail } = useShell();
   const time = formatPurchaseTime(order.orderedAt);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [menuUp, setMenuUp] = useState(false);
+  const menuRef = useRef<HTMLDetailsElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const close = (event: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) setMenuOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      // 日本語入力の変換中の Escape は変換の取り消しなので、閉じない。
+      if (event.key !== "Escape" || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setMenuOpen(false);
+      menuRef.current?.querySelector<HTMLElement>("summary")?.focus();
+    };
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("keydown", onKey, true);
+    };
+  }, [menuOpen]);
+
+  useLayoutEffect(() => {
+    if (!menuOpen || !menuRef.current) return;
+    setMenuUp(popoverOpensUp(menuRef.current.getBoundingClientRect(), window.innerHeight, 180));
+  }, [menuOpen]);
 
   async function changeGift(choice: GiftChoice) {
     try {
@@ -302,15 +334,20 @@ function OrderCard({
           )}
           <span className="meta">注文番号 {order.orderId}</span>
           {order.gift && <span className="badge purchase-gift-badge">{GIFT_LABEL}</span>}
-          {!order.detailRead && <span className="badge">詳細は未取得</span>}
+          {!order.detailRead && <span className="badge attention">詳細は未取得</span>}
         </div>
         <div className="purchase-order-side">
           {showPrices && !(order.items.length === 1 && order.items[0].amountYen != null && order.items[0].amountYen === order.totalYen) && <span className="purchase-total">お支払 {formatYen(order.totalYen)}</span>}
           {/* ギフトの判定を直すことはまれなので、注文ごとの選択欄は畳んでおく。贈ったギフトは題の横の印で分かる。 */}
-          <details className="purchase-order-menu">
+          <details
+            className="purchase-order-menu"
+            ref={menuRef}
+            open={menuOpen}
+            onToggle={(event) => setMenuOpen(event.currentTarget.open)}
+          >
             <summary aria-label={`注文 ${order.orderId} の操作`} title="ギフトの扱いを直す">⋯</summary>
             {/* role="dialog" は、浮かせた右パネルのページ（ネイティブ）と重なったときにページを隠すため（BROWSER_PANEL_COVER_SELECTORS）。 */}
-            <div className="purchase-label-panel" role="dialog" aria-label={`注文 ${order.orderId} の扱い`}>
+            <div className={menuUp ? "purchase-label-panel up" : "purchase-label-panel"} role="dialog" aria-label={`注文 ${order.orderId} の扱い`}>
               <label className="field">
                 <span>この注文の扱い</span>
                 <select
@@ -397,7 +434,7 @@ function LabelManager({ labels, onChanged }: { labels: PurchaseLabel[]; onChange
                 }}
               />
               <span className="meta">{label.items} 件</span>
-              <button className="button" type="button" onClick={() => void remove(label)}>
+              <button className="button danger" type="button" onClick={() => void remove(label)}>
                 削除
               </button>
             </li>
@@ -406,7 +443,7 @@ function LabelManager({ labels, onChanged }: { labels: PurchaseLabel[]; onChange
       )}
       <form className="purchase-label-new" onSubmit={(event) => void create(event)}>
         <input value={name} maxLength={30} placeholder="新しいラベル" aria-label="新しいラベルの名前" onChange={(event) => setName(event.target.value)} />
-        <button className="button" type="submit" disabled={!name.trim()}>
+        <button className="button secondary" type="submit" disabled={!name.trim()}>
           追加
         </button>
       </form>
@@ -577,13 +614,14 @@ function PurchaseHistoryView({
 }
 
 function PurchaseSummaryView({ changes }: { changes: number }) {
-  const { fail, notify } = useShell();
+  const { fail, notify, progressBoard } = useShell();
   const [year, setYear] = useState<number | null>(null);
   const [summary, setSummary] = useState<PurchaseSummary | null>(null);
   const [includeUnowned, setIncludeUnowned] = useState(false);
   const [reload, setReload] = useState(0);
   const [fetching, setFetching] = useState(false);
   const [fetchMessage, setFetchMessage] = useState("");
+  const giftProgress = activeJob(progressBoard, GIFT_PRICE_JOB);
 
   useEffect(() => {
     let alive = true;
@@ -636,8 +674,10 @@ function PurchaseSummaryView({ changes }: { changes: number }) {
   if (!summary) return <p className="meta">読み込み中</p>;
   const prices = summary.showPrices;
   const received = summary.receivedIncluded && summary.receivedItems > 0;
-  const busy = fetching || summary.receivedRunning;
-  const largest = Math.max(1, ...summary.groups.map((group) => (prices ? group.amountYen : group.items)));
+  const busy = fetching || summary.receivedRunning || giftProgress !== null;
+  const shownFetchMessage = giftProgress?.message || fetchMessage || "もらったギフトの価格を確認しています";
+  const visibleGroups = summary.groups.filter((group) => includeUnowned || group.kind !== "avatar" || group.owned);
+  const largest = Math.max(1, ...visibleGroups.map((group) => (prices ? group.amountYen : group.items)));
   return (
     <div className="purchase-summary">
       <div className="purchase-filters">
@@ -704,12 +744,31 @@ function PurchaseSummaryView({ changes }: { changes: number }) {
               価格を取り直す
             </button>
           </div>
-          {busy && <p className="meta purchase-progress">{fetchMessage || "もらったギフトの価格を確認しています"}</p>}
+          {busy && (
+            <div className="purchase-progress inline-progress" role="status">
+              <p className="meta">{shownFetchMessage}</p>
+              <ProgressTrack
+                current={giftProgress?.current ?? 0}
+                total={giftProgress?.total ?? 0}
+                state={giftProgress?.state}
+                label={shownFetchMessage}
+              />
+            </div>
+          )}
         </div>
       )}
       {!summary.receivedIncluded && <p className="meta">もらったギフトは受け取った日が分からないため、全期間のときだけ数えます。</p>}
       {summary.groups.length === 0 ? (
         <p className="empty">この期間の購入はありません。</p>
+      ) : visibleGroups.length === 0 ? (
+        <div className="empty">
+          <p>所持しているアバターに当てはまる購入がありません。未所持アバターを含めると表示されます。</p>
+          <div className="row-actions">
+            <button className="button secondary" type="button" onClick={() => setIncludeUnowned(true)}>
+              未所持アバターも表示する
+            </button>
+          </div>
+        </div>
       ) : (
         <table className="purchase-summary-table">
           <thead>
@@ -722,7 +781,7 @@ function PurchaseSummaryView({ changes }: { changes: number }) {
             </tr>
           </thead>
           <tbody>
-            {summary.groups.filter(group => includeUnowned || group.kind !== "avatar" || group.owned).map((group) => {
+            {visibleGroups.map((group) => {
               const value = prices ? group.amountYen : group.items;
               return (
                 <tr key={group.key}>
@@ -771,11 +830,12 @@ function PurchaseSummaryView({ changes }: { changes: number }) {
 }
 
 export function PurchasesPage({ view, group }: { view: PurchaseView; group?: string }) {
-  const { notify, fail, builtinBrowser, refresh } = useShell();
+  const { notify, fail, builtinBrowser, refresh, progressBoard } = useShell();
   const [changes, bump] = useChanges();
   const [status, setStatus] = useState<PurchaseStatus | null>(null);
   const [starting, setStarting] = useState(false);
   const [message, setMessage] = useState("");
+  const walkProgress = activeJob(progressBoard, JOB);
 
   useEffect(() => {
     let alive = true;
@@ -809,7 +869,8 @@ export function PurchasesPage({ view, group }: { view: PurchaseView; group?: str
     };
   }, [bump]);
 
-  const running = starting || Boolean(status?.running);
+  const running = starting || Boolean(status?.running) || walkProgress !== null;
+  const walkMessage = walkProgress?.message || message || "購入履歴を読み込んでいます";
 
   async function read() {
     setStarting(true);
@@ -847,12 +908,13 @@ export function PurchasesPage({ view, group }: { view: PurchaseView; group?: str
           <p className="meta">
             BOOTH で購入した注文を、新しい順に並べます。
             {status?.lastReadAt ? ` 最後に読み込んだ日時: ${formatReadAt(status.lastReadAt)}` : ""}
+            {!builtinBrowser && status && !empty ? " 新しい購入履歴は、拡張機能の「購入履歴を読み込む」から更新できます。" : ""}
           </p>
         </div>
         <div className="row-actions">
           {status && !empty && (
             <label className="switch-label purchase-price-toggle" id="purchase-show-prices">
-              <input type="checkbox" checked={status.showPrices} onChange={(event) => void togglePrices(event.target.checked)} />
+              <input type="checkbox" role="switch" checked={status.showPrices} onChange={(event) => void togglePrices(event.target.checked)} />
               <span>金額を表示</span>
             </label>
           )}
@@ -863,13 +925,23 @@ export function PurchasesPage({ view, group }: { view: PurchaseView; group?: str
             </button>
           )}
           {running && (
-            <button className="button" type="button" onClick={() => void api.cancelBoothPurchases().catch((err) => fail(errorText(err)))}>
+            <button className="button secondary" type="button" onClick={() => void api.cancelBoothPurchases().catch((err) => fail(errorText(err)))}>
               中止
             </button>
           )}
         </div>
       </div>
-      {running && <p className="meta purchase-progress">{message || "購入履歴を読み込んでいます"}</p>}
+      {running && (
+        <div className="purchase-progress inline-progress" role="status">
+          <p className="meta">{walkMessage}</p>
+          <ProgressTrack
+            current={walkProgress?.current ?? 0}
+            total={walkProgress?.total ?? 0}
+            state={walkProgress?.state}
+            label={walkMessage}
+          />
+        </div>
+      )}
       {!status ? (
         <p className="meta">読み込み中</p>
       ) : empty && !running ? (

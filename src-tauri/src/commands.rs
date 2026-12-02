@@ -964,7 +964,20 @@ pub async fn prepare_unity_packages(
         return Err("この画面から Unity パッケージは開けません".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
-        prepare_packages(&app, &path, &entries, booth_id.as_deref())
+        let progress = ProgressGuard::new(app.clone(), "unity-prepare").background();
+        let result = prepare_packages_taking_progress(
+            &app,
+            &path,
+            &entries,
+            booth_id.as_deref(),
+            &mut Vec::new(),
+            Some(&progress),
+        );
+        match &result {
+            Ok(prepared) => progress.done_with(prepared.len() as u32, "取り出しが完了しました"),
+            Err(err) => progress.fail(err.clone()),
+        }
+        result
     })
     .await
     .map_err(|err| format!("Unity パッケージを取り出せません: {err}"))?
@@ -989,6 +1002,17 @@ pub(crate) fn prepare_packages_taking(
     booth_id: Option<&str>,
     taken: &mut Vec<String>,
 ) -> Result<Vec<crate::unity_import::PreparedPackage>, String> {
+    prepare_packages_taking_progress(app, path, entries, booth_id, taken, None)
+}
+
+fn prepare_packages_taking_progress(
+    app: &AppHandle,
+    path: &str,
+    entries: &[String],
+    booth_id: Option<&str>,
+    taken: &mut Vec<String>,
+    progress: Option<&ProgressGuard>,
+) -> Result<Vec<crate::unity_import::PreparedPackage>, String> {
     let (library, remote) = library_roots(app)?;
     let cache_root = unity_cache_root(app)?;
     let folder = unity_loose_folder(app, booth_id);
@@ -1002,6 +1026,13 @@ pub(crate) fn prepare_packages_taking(
                 .first()
                 .map(|item| item.name.as_str())
                 .unwrap_or("");
+            if let Some(guard) = progress {
+                guard.update(
+                    0,
+                    0,
+                    crate::progress::step_message("Unity パッケージにしています", 1, 1, name),
+                );
+            }
             let place = crate::unity_wrap::destination(&folder, name)
                 .ok_or_else(|| "Unity に入れられないファイルです".to_string())?;
             let dest = crate::unity_import::cache_folder(&cache_root, booth_id);
@@ -1020,12 +1051,28 @@ pub(crate) fn prepare_packages_taking(
                 .collect());
         }
         let dest = crate::unity_import::cache_folder(&cache_root, booth_id);
-        crate::unity_import::extract_packages_taking(
+        crate::unity_import::extract_packages_with_progress(
             &source,
             entries,
             &dest,
             crate::unity_import::MAX_PACKAGE_BYTES,
             taken,
+            |step, total, name| {
+                if let Some(guard) = progress {
+                    let current = step as u32;
+                    let total_u32 = total as u32;
+                    guard.update(
+                        current,
+                        if total_u32 > 1 { total_u32 } else { 0 },
+                        crate::progress::step_message(
+                            "zip から取り出しています",
+                            current + 1,
+                            total_u32,
+                            name,
+                        ),
+                    );
+                }
+            },
         )
     }
 }
@@ -3272,7 +3319,7 @@ pub(crate) async fn run_extract(app: &AppHandle, target: &str) -> Result<Extract
         db::reresolve_all_in_run(&mut connection, &mut run)?;
     }
     if cancelled {
-        progress.cancel("分類を中断しました");
+        progress.cancel("分類を中止しました");
     } else {
         progress.done_with(
             total,
