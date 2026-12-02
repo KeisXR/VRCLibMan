@@ -78,7 +78,7 @@ function EntryRow({ entry, showRun }: { entry: ClassificationEntry; showRun: boo
       {undoable && (
         <div className="log-undo">
           <button
-            className="button"
+            className="button secondary"
             type="button"
             disabled={busy || entry.undoBlocked != null}
             title={entry.undoBlocked ?? undefined}
@@ -249,7 +249,7 @@ function UnresolvedNames() {
           </li>
         ))}
       </ul>
-      <button className="button" type="button" onClick={copy}>
+      <button className="button secondary" type="button" onClick={copy}>
         一覧をコピー
       </button>
     </details>
@@ -276,6 +276,7 @@ export function ClassificationLogPage({ boothId }: { boothId?: string }) {
         <span>商品で絞り込む</span>
         <input
           className="search"
+          type="search"
           value={query}
           placeholder="商品名・商品ID"
           onChange={(event) => setQuery(event.target.value)}

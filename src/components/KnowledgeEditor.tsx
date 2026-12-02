@@ -69,10 +69,12 @@ interface Props {
   onChanged: () => void;
   notify: (message: string) => void;
   fail: (message: string) => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  discardRef?: { current: (() => void) | null };
 }
 
 /** 設定の「対応表を編集」。アバターと素体を切り替えて、一覧から選んだ 1 件を右で編集する。 */
-export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
+export function KnowledgeEditor({ knowledge, onChanged, notify, fail, onDirtyChange, discardRef }: Props) {
   const [mode, setMode] = useState<Mode>("avatars");
   const [filter, setFilter] = useState("");
   const [avatarFilter, setAvatarFilter] = useState<AvatarFilter>("all");
@@ -100,6 +102,22 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
   const avatarDirty = !sameAvatar(avatar, avatarBase) || aliasInput.trim() !== "";
   const bodyDirty = !sameBody(body, bodyBase);
   const dirty = mode === "avatars" ? avatarDirty : bodyDirty;
+
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
+
+  useEffect(() => () => { onDirtyChange?.(false); }, [onDirtyChange]);
+
+  useEffect(() => {
+    if (!discardRef) return;
+    discardRef.current = () => {
+      setAvatar(avatarBase);
+      setAliasInput("");
+      setBody(bodyBase);
+    };
+    return () => { discardRef.current = null; };
+  }, [discardRef, avatarBase, bodyBase]);
 
   // 対応表を読み直したとき（素体の出し入れや別画面の変更）、未編集なら開いている項目を新しい値にそろえる。
   useEffect(() => {
@@ -301,7 +319,7 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
         )}
         <div className="knowledge-list-head">
           <p className="meta">{total} 件中 {shown} 件を表示</p>
-          <button className="button" type="button" onClick={() => (mode === "avatars" ? openAvatar(NEW_AVATAR) : openBody(NEW_BODY))}>
+          <button className="button secondary" type="button" onClick={() => (mode === "avatars" ? openAvatar(NEW_AVATAR) : openBody(NEW_BODY))}>
             ＋ 追加
           </button>
         </div>
@@ -378,7 +396,7 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
           <label className="field"><span>メモ</span><textarea value={avatar.notes} maxLength={400} onChange={(event) => setAvatar({ ...avatar, notes: event.target.value })} /></label>
           <div className="row-actions">
             <button className="button primary" type="button" disabled={busy || !avatar.displayName.trim() || (!!avatar.id && !avatarDirty)} onClick={saveAvatar}>{avatar.id ? "保存" : "追加"}</button>
-            <button className="button" type="button" disabled={busy || !avatarDirty} onClick={() => { setAvatar(avatarBase); setAliasInput(""); }}>変更を取り消す</button>
+            <button className="button secondary" type="button" disabled={busy || !avatarDirty} onClick={() => { setAvatar(avatarBase); setAliasInput(""); }}>変更を取り消す</button>
             {avatar.id && !avatar.builtin && <button className="button danger" type="button" disabled={busy} onClick={removeAvatar}>削除</button>}
             {avatar.id && avatar.builtin && <span className="meta">初期データのアバターは削除できません</span>}
           </div>
@@ -386,7 +404,7 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
       ) : (
         <div className="panel knowledge-editor">
           <header className="knowledge-editor-head">
-            <h2>{body.id ? bodyBase.displayName : "素体を追加"}</h2>
+            <h2>{body.id ? bodyBase.displayName : "素体を追加"} <span className="badge">保存で確定</span></h2>
             {bodyDirty && <span className="knowledge-dirty">未保存の変更があります</span>}
           </header>
           <p className="meta">同じ素体に入れたアバターどうしは、片方向けの衣装をもう片方の詳細にも出します。髪は対象外です。</p>
@@ -394,13 +412,13 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail }: Props) {
           <label className="field"><span>根拠のメモ</span><textarea value={body.note} maxLength={400} placeholder="例：作者が共通素体と案内している" onChange={(event) => setBody({ ...body, note: event.target.value })} /></label>
           <div className="row-actions">
             <button className="button primary" type="button" disabled={busy || !body.displayName.trim() || (!!body.id && !bodyDirty)} onClick={saveBody}>{body.id ? "保存" : "追加"}</button>
-            <button className="button" type="button" disabled={busy || !bodyDirty} onClick={() => setBody(bodyBase)}>変更を取り消す</button>
+            <button className="button secondary" type="button" disabled={busy || !bodyDirty} onClick={() => setBody(bodyBase)}>変更を取り消す</button>
             {body.id && <button className="button danger" type="button" disabled={busy} onClick={removeBody}>削除</button>}
           </div>
           <div className="knowledge-members">
-            <h3>この素体のアバター</h3>
+            <h3>この素体のアバター <span className="badge">すぐ保存</span></h3>
             {body.id ? <>
-              <p className="meta">入れる・外すは押したときに保存します。</p>
+              <p className="note-strong">アバターを入れる・外すと、その場で保存します（上の「保存」ボタンは不要です）。</p>
               <div className="knowledge-member-list">
                 {members.map((record) => (
                   <span className="alias-chip" key={record.id}>

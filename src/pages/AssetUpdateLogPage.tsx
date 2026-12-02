@@ -62,13 +62,13 @@ export function AssetUpdateLogPage({ onAcknowledge }: { onAcknowledge: () => voi
     <div className="page-head"><div><h1>アセット更新記録</h1>
       <p className="meta">VRCLibManが差分を見つけた日時を表示します。BOOTHでの公開日時とは異なります。</p></div></div>
     {status?.running && <p role="status">アセットの更新を確認中… {status.progress ? `${status.progress.done} / ${status.progress.total} 件` : "確認の準備中です。"}</p>}
-    {error && <div className="banner error" role="alert">{error} <button className="button" type="button" onClick={() => setReload(n => n + 1)}>再読み込み</button></div>}
+    {error && <div className="banner error" role="alert">{error} <button className="button secondary" type="button" onClick={() => setReload(n => n + 1)}>再読み込み</button></div>}
     {candidates.length > 0 && <details open id="asset-update-pending">
       <summary>未確認の更新（{candidates.length}件）</summary>
       <ul className="log-entries">{candidates.map(row => <li className="log-entry" key={row.boothId}>
         <strong>{row.title}</strong><p className="meta">{row.changes.join("・")}</p>
-        <div className="row-actions"><button type="button" className="button" onClick={() => openProduct(row.boothId)}>BOOTHで確認</button>
-          <button type="button" className="button" disabled={saving || status?.running} onClick={() => void acknowledge(row.boothId)}>確認済みにする</button></div>
+        <div className="row-actions"><button type="button" className="button secondary" onClick={() => openProduct(row.boothId)}>BOOTHで確認</button>
+          <button type="button" className="button secondary" disabled={saving || status?.running} onClick={() => void acknowledge(row.boothId)}>確認済みにする</button></div>
       </li>)}</ul>
     </details>}
     <h2 id="asset-update-history">検出履歴</h2>
@@ -82,7 +82,7 @@ export function AssetUpdateLogPage({ onAcknowledge }: { onAcknowledge: () => voi
     })()}
     <ul className="log-entries">{records?.map((record, index) => <li className="log-entry" key={`${record.boothId}:${record.detectedAt}:${index}`}>
       <div className="log-entry-head"><strong>{titles.get(record.boothId) ?? `商品 ${record.boothId}`}</strong>
-        <button className="button" type="button" onClick={() => openProduct(record.boothId)}>BOOTHで確認</button></div>
+        <button className="button secondary" type="button" onClick={() => openProduct(record.boothId)}>BOOTHで確認</button></div>
       <p className="meta"><time dateTime={record.detectedAt}>{formatLogTime(record.detectedAt)}</time> ・{record.source === "library" ? "ライブラリの読み込み" : "公開情報の確認"}</p>
       {record.descriptionChanged && <p>商品説明が変更されました。</p>}
       {(record.removed.length > 0 || record.added.length > 0) && <dl className="log-changes">

@@ -150,7 +150,7 @@ pub fn classification_done_line(
     cancelled: bool,
 ) -> String {
     let head = if cancelled {
-        "分類中断"
+        "分類中止"
     } else {
         "分類完了"
     };
@@ -3020,6 +3020,10 @@ mod tests {
         assert_eq!(
             classification_done_line(117, 89, 28, false),
             "分類完了 処理117 カテゴリとタグ89 タイトルと説明28"
+        );
+        assert_eq!(
+            classification_done_line(3, 2, 1, true),
+            "分類中止 処理3 カテゴリとタグ2 タイトルと説明1"
         );
     }
 

@@ -45,9 +45,9 @@ VRCLibMan の見た目の決まりを、ほかのプロジェクトへ持ち出�
 | `--surface-secondary` | `#f7f7f9` | `#26262b` | 入力欄、チップ、バッジ、選択中のトグル |
 | `--sunken` | `#f7f7f9` | `#26262b` | 進捗の溝、ログ、アドレス欄 |
 | `--text` | `#20222b` | `#f3f3f5` | 本文 |
-| `--text-secondary` | `#858995` | `#9b9ba6` | 補足、未選択のナビやタブ |
+| `--text-secondary` | `#686c78` | `#9b9ba6` | 補足、未選択のナビやタブ（ライトは `--bg` 約 4.8:1・`--sidebar` 約 4.5:1 で WCAG AA 達成） |
 | `--avatar-hero-sub` | `#5d616c` | `#b4b4be` | アバター詳細ヒーローの補足（kicker / sub） |
-| `--text-note` | `#5d616c` | `#c4c4cc` | 操作の結果・前提条件・失敗に関わる説明（`.note-strong`）、手順と接続の状態の文。白地で約 6.2:1、ダークの `--surface` で約 9.8:1 |
+| `--text-note` | `#4e525d` | `#c4c4cc` | 操作の結果・前提条件・失敗に関わる説明（`.note-strong`）、手順と接続の状態の文。白地で約 7.8:1、`--bg` で約 7.2:1、ダークの `--surface` で約 9.8:1 |
 | `--muted` | `var(--text-secondary)` | （同じ） | 別名 |
 | `--faint` | `#a0a4ae` | `#7e7e88` | 件数ゼロ、小見出し、欠けている状態 |
 | `--button` | `#20222b` | `#f5f5f7` | 主ボタンの地、チェックボックスの色 |
@@ -60,7 +60,7 @@ VRCLibMan の見た目の決まりを、ほかのプロジェクトへ持ち出�
 | `--warn` | `#8a6a12` | `#e2c36a` | 注意・一部だけ・成人向け表示 |
 | `--danger` | `#9d3b32` | `#f0a8a2` | エラー、削除ボタンの文字 |
 | `--line` / `--border` | `#e9eaf0` | `#2e2e34` | 区切り線、ポップオーバーの枠 |
-| `--control-border` | `#d4d7e0` | `#3a3a44` | 副ボタン（`.button.secondary`）と設定画面の入力欄・選択欄の枠 |
+| `--control-border` | `#d4d7e0` | `#3a3a44` | 副ボタン（`.button.secondary`）と全画面の単独入力欄・選択欄の枠 |
 | `--hover` | `#f4f5f8` | `#2a2a30` | ホバーの地 |
 | `--row-hover` | `rgba(32, 34, 43, 0.028)` | `rgba(255, 255, 255, 0.03)` | 設定行・設定内検索結果のホバー地 |
 | `--toggle-border` / `--toggle-knob-off` | `#6d7280` / `#585c68` | `#8b8b96` / `#cfcfd8` | 設定トグルスイッチの OFF 時の枠とノブ |
@@ -71,7 +71,7 @@ VRCLibMan の見た目の決まりを、ほかのプロジェクトへ持ち出�
 | 変数 | ライト | ダーク | 使いどころ |
 | --- | --- | --- | --- |
 | `--line-accent` | `#a6361f` | `#d97757` | ナビの選択棒、ページ見出しと設定見出しの棒、進捗バー、入力欄のフォーカス、タブの下線 |
-| `--line-selection` | `rgba(166, 54, 31, 0.55)` | `rgba(217, 119, 87, 0.65)` | 選択中の選択肢（`.choice-row`・`.scope-choices`・`.import-compare-choice`）の枠 |
+| `--line-selection` | `rgba(166, 54, 31, 0.55)` | `rgba(217, 119, 87, 0.65)` | 選択中の選択肢（`.choice-row`・`.import-compare-choice`）の枠 |
 | `--selection-outline` | `#7c808b` | `#73737c` | 商品カードの 1px 中立色の全周枠 |
 
 | 変数 | 値 | 使いどころ |
@@ -89,7 +89,7 @@ VRCLibMan の見た目の決まりを、ほかのプロジェクトへ持ち出�
 
 | 部品 | 書き方 | 今の使いどころ |
 | --- | --- | --- |
-| 1. 全周の枠 | `border-color`、`box-shadow: 0 0 0 1px`、`outline` で外周すべてを同じ線で囲む。角丸でも全周なら許す | 入力欄のフォーカス、`.rail-icon-button.attention`、選択中の選択肢（`.choice-row`・`.scope-choices`・`.import-compare-choice`）、検索から移った先（`.search-jump-target`、2 秒だけ） |
+| 1. 全周の枠 | `border-color`、`box-shadow: 0 0 0 1px`、`outline` で外周すべてを同じ線で囲む。角丸でも全周なら許す | 入力欄のフォーカス、`.rail-icon-button.attention`、選択中の選択肢（`.choice-row`・`.import-compare-choice`）、検索から移った先（`.search-jump-target`、2 秒だけ） |
 | 2. 直線の縦棒 | `::before` の棒（幅 `--accent-bar`、端の丸み `--accent-cap`） | `.nav-link.active`・`.genre-link.active`（左端、高さ 55%、`left: 2px`）、`.page-head h1`（`--accent-bar-lg`、0.82em）、`.settings-section > header h2`（0.85em）、設定のカテゴリ一覧 `.settings-nav button[aria-current]`（広い幅） |
 | 3. 直線の下線 | `::after` の直線。`left` / `right` は `--accent-inset`、`bottom` は `--accent-offset`、高さ `--accent-line`、端の丸み `--accent-cap`（縦棒と同じ 2px）。要素の角丸には沿わない独立した直線 | `.tab.active`、チップ帯 `.chip-bar-item.active`、設定のカテゴリ一覧 `.settings-nav button[aria-current]`（帯のとき） |
 
@@ -107,7 +107,7 @@ VRCLibMan の見た目の決まりを、ほかのプロジェクトへ持ち出�
 
 - フォント: `-apple-system, system-ui, "Segoe UI Variable", "Segoe UI", "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", "Meiryo", sans-serif`
 - 基準: `font-size: 15px`、`line-height: 1.55`
-- 太字は `font-weight: 650` を使います（選択中のナビ・タブ、見出し、主ボタン）。例外は設定の「デバッグ」見出しの 700 だけです。
+- 太字は `font-weight: 650` に統一します（選択中のナビ・タブ、見出し、主ボタン）。
 - 数字が並ぶ件数・ズーム率には `font-variant-numeric: tabular-nums` を付けます。
 
 | 用途 | 大きさ | その他 |
@@ -162,7 +162,7 @@ VRCLibMan の見た目の決まりを、ほかのプロジェクトへ持ち出�
 - ポップオーバーやメニュー（アカウント、商品の操作、アバター追加）: `--surface` に `1px solid var(--line)` の枠と `--shadow`。
 - サイドバー: 地は `--sidebar`、右に `2px solid var(--line)`。メインとの境目に `--divider`。
 - 右パネル: 地は `--bg`、左に `1px solid var(--line)`。
-- 入力欄: 枠なし、地は `--surface-secondary`。
+- 入力欄・選択欄: 単独の入力欄・検索欄・`<select>` は地 `--surface-secondary` に `1px solid var(--control-border)` の枠線を付けます（ツールバー一体型の検索欄など外枠と重複する場所は除く）。
 
 ## 部品
 
@@ -179,8 +179,8 @@ VRCLibMan の見た目の決まりを、ほかのプロジェクトへ持ち出�
 
 ### 入力欄
 
-- 検索欄・テキスト・選択欄: 地 `--surface-secondary`、枠なし、角丸 `--radius-control`、`padding: 8px 12px`。
-- フォーカス: 検索欄は `box-shadow: inset 0 0 0 1px var(--text)`。フォーム内の入力欄（`.field`・設定の操作列）は `--line-accent` の 1px の線（`box-shadow: 0 0 0 1px var(--line-accent)`）。
+- 検索欄・テキスト・選択欄: 地 `--surface-secondary`、枠 `1px solid var(--control-border)`、角丸 `--radius-control`、`padding: 8px 12px`（`.toolbar .search` のみツールバーの枠と重複しないよう透明枠）。
+- フォーカス: 検索欄は `box-shadow: inset 0 0 0 1px var(--text)`。フォーム内の入力欄（`.field`・`.select-control`・設定の操作列など）は `--line-accent` の 1px の線（`border-color: var(--line-accent)` + `box-shadow: 0 0 0 1px var(--line-accent)`）。
 - キーボードのフォーカスでは、入力欄に `2px solid var(--line-accent)`、`outline-offset: 2px` を付けます。
 - チェックボックスとラジオは `accent-color: var(--button)`。
 - 名前と短い説明を添えたチェックボックスの行（`.check-row`）：チェックと文字を横に並べ（間隔 `--space-2`、チェックは 4px 下げて名前の行にそろえる）、名前は 14px・650、説明は `.meta`。行全体がラベルなので、どこを押しても切り替わります。分類の編集の「汎用」で使います。以前は `.field` の縦並びで、920×640 ではチェックが幅 295px に伸び、四角が名前から約 150px 離れていました。
@@ -206,7 +206,7 @@ VRCLibMan の見た目の決まりを、ほかのプロジェクトへ持ち出�
 ### バッジ・チップ・件数
 
 - `.badge` / `.pill` / `.chip`: 角丸 `--radius-pill`、地 `--surface-secondary`、文字 `--text-secondary`、12px。
-- 状態つきのチップ（`.chip.warn` / `.chip.good`）は地を透明にして文字色だけ変えます。成人向けバッジは文字 `--warn`。
+- 状態つきのチップ（`.chip.warn` / `.chip.good`）と要確認バッジ（`.badge.attention`: 「詳細は未取得」「対応版未設定」など）は地を塗らず、枠線や文字色だけで示します（`.badge.attention` は透明地＋控えめな枠＋文字 `--warn`）。成人向けバッジは文字 `--warn`。エラー文言は `.error-text`（`--danger`）で警告（`.warn-text`、`--warn`）と使い分けます。
 - 件数 `.count` は地なし、12px、等幅数字。
 
 ### サイドバー・ジャンルナビゲーション
@@ -251,7 +251,7 @@ VRCLibMan の見た目の決まりを、ほかのプロジェクトへ持ち出�
 - 押すと、そのジャンルの見出しまでなめらかにスクロールします（`scrollIntoView({ behavior: "smooth" })`、reduced-motion では動きなし）。見出しは固定のバナーの下（狭い窓ではチップ帯の下）に止まります（`scroll-margin-top`）。URL は変えません。
 - スクロール位置から「今いるジャンル」を決め、列とチップ帯で選択中にします（`aria-current="location"`）。見出しが表示域の上 1/4 まで来たジャンルが今いるジャンルで、末尾までスクロールしたら最後のジャンルです。押したあとの移動の間は押したジャンルのまま動かさず、スクロールが止まるか（`scrollend`）利用者がホイールで動かすと、また位置で決めます。選択中の地と影は `--motion` でフェードします。
 - 汎用・対応版未設定・未対応の衣装は、これまでどおり見出しの下の別の欄に残し、列の件数には数えません。アバター本体（所持商品のカードとアセットファイル）とヒーローも見出しの外です。
-- 「対応アイテムへ（n）」は見出しの商品と汎用の数で、見出しと別の欄をまとめた先頭（`#avatar-items`）へ移ります。
+- 「対応アイテムへ（n件）」は見出しの商品と汎用の数で、見出しと別の欄をまとめた先頭（`#avatar-items`）へ移ります。
 - 件数は詳細画面が読み込んだ値を、App の描く列へ渡します（`AvatarGenreProvider`）。別のアバターを読み込む間は前のアバターの件数を出しません。
 
 #### 狭い窓
@@ -286,7 +286,7 @@ VRCLibMan の見た目の決まりを、ほかのプロジェクトへ持ち出�
 | `.chip-bar-label` / `.chip-bar-count` | 名前と件数。件数は 12px、`--faint`、等幅数字 |
 | `.chip-bar-sep` / `.chip-bar-kicker` | まとまりの区切り線（1px × 18px）と小見出し（12px、650、`--faint`） |
 
-- 部品は `src/components/ChipBar.tsx` の `ChipBar` です。`label`（`aria-label`）、`activeKey`（選択が変わったら選択中の項目が見えるよう横にだけスクロール）、`className`（追加のクラス）を受け取り、子に `.chip-bar-item` を並べます。
+- 部品は `src/components/ChipBar.tsx` の `ChipBar` です。`label`（`aria-label`）、`activeKey`（選択が変わったときだけ、選択中の項目が見えるよう横にだけスクロール。親の描き直しでは利用者が送った位置を動かさない）、`className`（追加のクラス）を受け取り、子に `.chip-bar-item` を並べます。あふれているときは縦ホイールを横スクロールに変換し（動かす向きの端に着いたら、ページの縦スクロールに任せる）、隠れた項目がある側の端に `--bg` へのフェード付き「‹」「›」ボタン（`.chip-bar-more`）を重ねます。
 
 ```tsx
 <ChipBar label="設定の目次" activeKey={current} className="settings-chip-bar">
@@ -314,17 +314,17 @@ VRCLibMan の見た目の決まりを、ほかのプロジェクトへ持ち出�
 - 選ぶと画面を移り、要素が現れるまで最大 3 秒待ってから（設定は節ごとに遅れて読み込まれるので、ページの高さが 150ms 変わらなくなるまで待つ）、閉じた `<details>` を開き、節は上端、行と開閉の欄は表示域の中ほどへスクロールします。スクロールが終わってもまだ見えていなければ一度だけ合わせ直します。途中で利用者がスクロール・キー操作をしたらやめます。移った先は 2 秒だけ全周の枠（`.search-jump-target`、[部品1](#線のアクセントの部品)）で示し、行・開閉の欄では最初の操作にフォーカスを移します（節のときは動かしません）。処理は `src/appSearchJump.ts`。
 - 移動先の `id` は各画面の要素に付けます（`SettingRow` の `id` など）。索引の `target` / `fallback` がソースに実在すること、設定の全カテゴリが入っていることは `test/search.test.mjs` が確かめます。設定やページに項目を足したら、索引にも足してください。
 
-### 設定画面
+### 設定画面・インポート画面
 
-アセット・ワールドと同じく、左サイドバーの隣に 2 本目の列（設定のカテゴリと設定内検索）を置き、本文には選んだ 1 カテゴリだけを出します（最大幅 980px）。インポート画面（`.import-page`）は引き続きカード単位の `.settings-section` を使います。
+アセット・ワールドと同じく、左サイドバーの隣に 2 本目の列（設定のカテゴリと設定内検索）を置き、本文には選んだ 1 カテゴリだけを出します（最大幅 980px）。インポート画面（`.import-page`）も設定画面と同じフラットな `.settings-section` 構造・行レイアウト・近接区切り線を共有します。
 
 - **面と階層**: 本文はほかの画面と同じ地（`--bg`）のままにし、枠・グラデーション・半透明の重ねは使いません（以前の Mica 調の外枠は、カテゴリ列と本文、上と下で地の色がずれて見えたのでやめました）。カテゴリごとに角丸カードを縦積みせず、見出し（20px・650、前に朱の縦棒）と細い水平線（`1px solid var(--line)`）で行を並べます。カテゴリ切替時とサブパネル展開時は `switch-rise`（`--motion`・`--ease-out`）で控えめに出します。
 - **サブ見出しと配下パネル**: 複数機能が同居するカテゴリ（ライブラリ・BOOTH・Unity・アプリ情報とデータ）は `.settings-subhead`（12.5px・650、`--text-secondary`）でブロック分けします。トグル ON で現れる配下設定（Unity の中から使う・AI エージェント連携）は `.settings-sub-panel`（左インデント＋左ガイド線 `2px solid var(--line)`）にまとめます。
-- **行レイアウト（`.settings-page .setting-row`）**: `grid-template-columns: minmax(0, 1fr) auto`・`align-items: center` とし、左側の項目名＋説明に十分な幅を取り、右側は操作部品の実寸だけを置きます。行ホバーで `--row-hover` を薄く敷き、左右の対応を追いやすくします。狭い幅（コンテナ幅 600px 以下）では 1 列にします。
-- **説明文と補足（近接の法則）**: 説明文 `.settings-page .setting-copy p` は 13px・`--text-note`（ライト約 6.2:1 / ダーク約 9.8:1）で読みやすいコントラストを保ちます。直後に `<details className="settings-details">` が続く `SettingRow` は下線を消し、`<details>` の下に区切り線を引くことで、補足が親項目に属することを視覚的に明示します。
-- **WinUI 3 調モノクロ・トグルスイッチ（`.settings-page .switch-label input[type="checkbox"]`）**: 無彩色原則を保ったまま即時保存の ON/OFF を示すため、40×20px のトグルスイッチにします（HTML はネイティブ `<input type="checkbox" role="switch">` のまま）。OFF 時は中抜け枠（`--toggle-border`）＋ 12px ノブ（`--toggle-knob-off`）、ON 時は `--button` 塗り＋ `--button-text` ノブ。ホバーでノブが 14px へ膨らみ、押し込み中（`:active`）は進行方向へ 18px 横に伸び、離すと `--winui-ease`（`cubic-bezier(0.1, 0.9, 0.2, 1)`）で滑らかにスライドします。`prefers-reduced-motion: reduce` では動きを止めます。
-- **セグメントコントロール（`.segment-control`）**: 2〜3 択の短い設定（「アバター詳細の見出し画像」「商品ページを開くブラウザ」）は、ラジオボタンを `--surface-secondary` の枠内に並べ、選択中を `--surface`＋650＋薄い影で示します。キーボードフォーカスは全周の朱枠（[部品1](#線のアクセントの部品)）。
-- **操作ボタンと入力欄**: 設定画面の操作ボタンは `.button.secondary` を標準にし、入力欄・選択欄には `1px solid var(--control-border)` を付けて境界を明確にします。
+- **行レイアウト（`:is(.settings-page, .import-page) .setting-row`）**: `grid-template-columns: minmax(0, 1fr) auto`・`align-items: center` とし、左側の項目名＋説明に十分な幅を取り、右側は操作部品の実寸だけを置きます。行ホバーで `--row-hover` を薄く敷き、左右の対応を追いやすくします。狭い幅（コンテナ幅 600px 以下）では 1 列にします。
+- **説明文と補足（近接の法則）**: 説明文 `:is(.settings-page, .import-page) .setting-copy p` は 13px・`--text-note`（ライト約 7.2:1 / ダーク約 9.8:1）で読みやすいコントラストを保ちます。直後に `<details className="settings-details">` が続く `SettingRow` は下線を消し、`<details>` の下に区切り線を引くことで、補足が親項目に属することを視覚的に明示します。
+- **WinUI 3 調モノクロ・トグルスイッチ（`.switch-label input[type="checkbox"]`）**: 無彩色原則を保ったまま即時保存・即時切替の ON/OFF を示すため、全画面で 40×20px のトグルスイッチに統一します（HTML はネイティブ `<input type="checkbox" role="switch">` のまま）。OFF 時は中抜け枠（`--toggle-border`）＋ 12px ノブ（`--toggle-knob-off`）、ON 時は `--button` 塗り＋ `--button-text` ノブ。ホバーでノブが 14px へ膨らみ、押し込み中（`:active`）は進行方向へ 18px 横に伸び、離すと `--winui-ease`（`cubic-bezier(0.1, 0.9, 0.2, 1)`）で滑らかにスライドします。`prefers-reduced-motion: reduce` では動きを止めます。
+- **セグメントコントロール（`.segment-control`）**: 2〜3 択の短い切替（アバター一覧の表示切替、プロジェクトの分類・表示切替、設定の見出し画像・ブラウザ選択、分類改善の書き出し範囲、セットアップの選択など）は、ラジオまたは `.segment-button[aria-pressed="true"]` を `--surface-secondary` の枠内に並べ、選択中を `--surface`＋650＋薄い影で示します。キーボードフォーカスは全周の朱枠（[部品1](#線のアクセントの部品)）。
+- **操作ボタンと入力欄**: 単独操作ボタンは `.button.secondary` を標準にし、全画面の単独入力欄・選択欄には `1px solid var(--control-border)` を付けて境界を明確にします。
 - **設定内検索**: カテゴリの列の見出しの下に、左サイドバーの検索欄と同じ部品（`.search`）の「設定を検索」を置き、`src/appSearchIndex.ts` の設定項目を絞り込みます。結果を押すと該当カテゴリへ切り替えて目的の行へ移ります。Esc で消します。列を閉じている間は出しません。
 
 #### アセットの更新設定（`#settings-asset-updates`）
@@ -349,7 +349,7 @@ VRCLibMan の見た目の決まりを、ほかのプロジェクトへ持ち出�
 - 列は `SettingsRail`（`src/components/SettingsNav.tsx`）で、ジャンル列と同じ部品・同じクラス（`.genre-rail`・`.genre-rail-head`・`.genre-rail-toggle`・`.genre-link`）を使い、App が左サイドバーの隣の列に置きます。見出しは「設定」、開閉・幅・閉じたときのアイコンだけの 52px の列・選択中の示し方（`--surface`＋650＋`--shadow`＋左端の朱の縦棒）はジャンル列と同じで、`ui_genre_collapsed` と `ui_genre_width` も共通です（[ジャンル列の開閉とアイコン](#ジャンル列の開閉とアイコン)）。
 - 今のカテゴリと検索語は `src/settingsNavContext.tsx` が持ち、列と本文（`SettingsPage`）が読みます。カテゴリを選ぶと本文がそのカテゴリに切り替わります（DOM はマウントしたまま `hidden` で切り替え、編集中の入力や読み込み済み状態を保持します）。他画面からの `openSettingsSection` や全体検索の `jumpToAppLocation` は `selectSettingsTarget` で該当カテゴリを自動で開いてから対象要素へ移ります。
 - 2 本目の列が入らない狭い窓（ジャンル列がチップ帯になるのと同じ判定、`src/uiLayout.ts` の `genreBar`）では、列の代わりに本文の上に `SettingsNav`（検索欄＋1行の帯）を出します。帯の見た目は設定ページの幅 800px 以下のコンテナクエリで決まります: 上に固定した検索欄＋1行の横スクロール帯にします。折り返さず横にスクロールし、地は `--bg`、下に `1px` の `--line`。選択中カテゴリは影を消し、`.tab.active` と同じ朱の直線の下線（[部品3](#線のアクセントの部品)、両端は 2px の丸み）にします。縦棒は出しません。帯からはみ出していれば帯の中で見える位置へ寄せます。
-- 帯がはみ出しているとき、帯の上でのホイール（縦の回転も横のスワイプも）は帯だけを横に動かし、ページは縦に動かしません（`settingsNavWheelDelta`）。帯がはみ出していないときと Ctrl＋ホイールは、通常どおりページのスクロールと拡大に任せます。
+- 帯がはみ出しているとき、帯の上でのホイール（縦の回転も横のスワイプも）は帯だけを横に動かし、ページは縦に動かしません（`settingsNavWheelDelta`）。動かす向きの端に着いたら、ホイールはページに任せます。帯がはみ出していないときと Ctrl＋ホイールは、通常どおりページのスクロールと拡大に任せます。
 - 帯で見出しが隠れないよう、帯の高さ（`--settings-nav-h`、部品が測る）＋12px を `scroll-margin-top` にします。他の画面から `scrollIntoView` で来たときも同じです。
 - 帯があふれているときは、隠れた項目がある側の端に「‹」「›」のボタン（`.settings-nav-more`、幅 32px、`position: sticky`）を `--bg` へのぼかしと一緒に重ね、続きがあることを示します。押すと帯の 7 割ぶん送ります。Tab の順番には入れません（項目のボタン自体に Tab で移れば、帯がその位置へ寄るため）。判定は `settingsNavEdges`（1px 未満の端数は続きとみなさない）です。
 - 選択肢の行 `.choice-row`: `1px solid var(--line)`、角丸 `--radius-control`。選択中は枠を `--line-selection`、地を `--surface-secondary`。
@@ -363,10 +363,10 @@ VRCLibMan の見た目の決まりを、ほかのプロジェクトへ持ち出�
 - **基準画像:** 2400×1200（2:1）。横長ケースでは `object-fit: cover` で中央切り抜き。低解像度の注意は横長ヒーローのみ（自然幅がおおよそ 2000px 未満）。
 - **コントラスト:** 覆いは `--bg` を 45% → 82% → 100%（上→下）。補足色は `--avatar-hero-sub`（ライト `#5d616c` / ダーク `#b4b4be`）。カード型スクリムは使わない。ライト／ダークとも名前と補足が 4.5:1 以上（`src/avatarHero.ts` と `test/avatar-hero.test.mjs`）。
 - **アバターごとの画像指定（ヒーロー上メニュー）:** 右上の「⋯」から「画像を変更」「サムネに戻す」。ポインターが乗ったときとフォーカス時だけ出す（ホバーの無い端末では常時）。指定が無いと「サムネに戻す」は無効。PNG / JPEG / WebP、20MB まで。幅 2400px を超えると縮小し、アプリデータの `hero_images` にコピーして持つ。レイアウトの判定はサムネイルと同じ。指定した画像は統合先へ引き継がず、旧デザインではメニューも出さない。
-- **操作:** ヒーロー直下の操作行は右寄せで、対応アイテムがあるときの「対応アイテムへ（N）」（`button secondary`）と「アイテムを追加」。「対応アイテムへ」は最初の対応アイテムの節（`#avatar-items`）へスクロールするだけで、ハッシュは変えません。移った先は sticky の帯の高さ（`--topbar-height`）だけ下げて止めます。Unity はファイル行、BOOTH は商品カードから開く。共通素体のアバターへの切り替えは一覧から行う。新版ダウンロード専用やバージョン選択の入口は作らない。更新を含む取得は、ほかのアセットと同じくダウンロード可能アセット一覧の流れのまま。
+- **操作:** ヒーロー直下の操作行は右寄せで、対応アイテムがあるときの「対応アイテムへ（N件）」（`button secondary`）と「アイテムを追加」。「対応アイテムへ」は最初の対応アイテムの節（`#avatar-items`）へスクロールするだけで、ハッシュは変えません。移った先は sticky の帯の高さ（`--topbar-height`）だけ下げて止めます。Unity はファイル行、BOOTH は商品カードから開く。共通素体のアバターへの切り替えは一覧から行う。新版ダウンロード専用やバージョン選択の入口は作らない。更新を含む取得は、ほかのアセットと同じくダウンロード可能アセット一覧の流れのまま。
 - **アセットファイル:** 見出し「アセットファイル」で開閉（件数と合計サイズは常に表示。初期は開。開閉は `localStorage` の `vrclibman.avatarDetail.assetsOpen`）。中身の行は従来のファイル一覧と同じ部品。
 - **動き:** スクロールでは `opacity` と `transform` だけ。`prefers-reduced-motion: reduce` では止める。`backdrop-filter` / `mask-image` が使えないときはグラデーションだけに落とす。開閉の chevron も控えめな遷移で、動きを減らすときは止める。
-- **配置:** sticky の `.topbar` の直下から、`.content` の左右パディングを打ち消してフルブリード（サイドバー端まで隙間なし）。左上の「アバター一覧へ」はボタンの見た目のリンクで、ヒーローをオフにしても同じ見た目で表示する。朱の縦棒はヒーローの見出しには付けない。曲線に沿うアクセント線は付けない。
+- **配置:** sticky の `.topbar` の直下から、`.content` の左右パディングを打ち消してフルブリード（サイドバー端まで隙間なし）。左上の「アバター一覧へ戻る」はボタンの見た目のリンク（`.back-link`。設定・プロジェクトの「〜へ戻る」と同じ）で、ヒーローをオフにしても同じ見た目で表示する。朱の縦棒はヒーローの見出しには付けない。曲線に沿うアクセント線は付けない。
 - **設定:** `settings-design`（デザイン）。旧 Liquid / `appearance` の復活ではない。
 
 
@@ -523,7 +523,7 @@ VRCLibMan の見た目の決まりを、ほかのプロジェクトへ持ち出�
 - 閉じるボタンなど記号だけのボタンには `aria-label` を付け、記号は `aria-hidden` にします。
 - 情報の帯は `role="status"`。3秒で消え（文字数によらない）、マウスやフォーカスがある間は止めます（`AGENTS.md`）。
 - 色だけに頼らない: 選択は面・太字・線を組み合わせ、エラーは時間で消しません。
-- 文字のコントラスト比を検証した記録は、今の main にはありません（#115 で 4.5:1 以上を目指した変更は #116 で取り消し）。持ち出す先で確認してください。**未確認**。補足の `--text-secondary`（白地で約 3.5:1）は全体では変えず、読み飛ばされると困る説明だけを `.note-strong`（`--text-note`、約 6.2:1）にしています。アバター名は `--text`（約 15:1）です。
+- 補足の `--text-secondary`（ライト `#686c78`）は白地で約 5.2:1、`--bg` で約 4.8:1、`--sidebar` で約 4.5:1 を満たし（WCAG AA）、操作結果や注意の `.note-strong`（`--text-note` `#4e525d`）は白地で約 7.8:1、`--bg` で約 7.2:1、アバター名は `--text`（約 15:1）です。
 - 「Unityで開く」の重ね表示は、Tab と Shift+Tab を中で回し、閉じると開いたボタンへフォーカスを戻します（`src/keyboard.ts` の `useModalFocus`）。
 - 内蔵ブラウザの別窓のタブ列は、選択中のタブだけが Tab で止まり（roving tabindex）、←/→・Home・End で選択とフォーカスを一緒に移します。× は選択中のタブのものだけが Tab で止まります。
 
