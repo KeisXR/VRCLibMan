@@ -2,7 +2,10 @@
  * 色・角丸・余白は ui.css（本体の src/styles.css の写し）の変数だけを使う。
  * カードにするのは開いているページだけで、ライブラリは地の上にそのまま並べる。
  * 色を持つのはアバターの顔と商品の画像で、まわりは無彩色のままにする。 */
+body { min-height: 100vh; display: flex; flex-direction: column; }
+main.body { flex: 1; }
 .top { position: sticky; top: 0; z-index: 2; background: var(--bg); }
+.foot { position: sticky; bottom: 0; z-index: 2; background: var(--bg); flex-direction: column; align-items: stretch; gap: var(--space-1); }
 .stack { display: flex; flex-direction: column; gap: var(--space-3); }
 .stack:empty { display: none; }
 .stack:not(:empty) + #panel-library { margin-top: var(--space-3); }
@@ -18,17 +21,24 @@
 .actions { gap: var(--space-2); }
 .actions .btn { padding-left: var(--space-2); padding-right: var(--space-2); }
 .files { max-height: 240px; overflow-y: auto; }
-.buy { display: flex; flex-direction: column; gap: var(--space-1); }
-.btn.link { text-decoration: underline; text-underline-offset: 2px; }
+.booth-bar { background: var(--surface); border-radius: var(--radius); box-shadow: var(--shadow); padding: var(--space-2) var(--space-3); display: flex; align-items: center; gap: var(--space-2); }
 
 /* ライブラリ */
 .lib { display: flex; flex-direction: column; gap: var(--space-3); }
+.empty-state { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); padding: var(--space-2) 0; }
 
 /* アバターの並び。顔を横に並べて流し、「すべて」「ワールド」は右端に固定する。 */
 .rail { display: flex; align-items: flex-start; }
+.rail-track { position: relative; flex: 1; min-width: 0; display: flex; align-items: flex-start; }
 .rail-scroll { flex: 1; min-width: 0; display: flex; gap: var(--space-1); overflow-x: auto; scrollbar-width: none; scroll-snap-type: x proximity; }
 .rail-scroll::-webkit-scrollbar { display: none; }
-.rail.has-more .rail-scroll { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); }
+.rail.has-more:not(.has-prev) .rail-scroll { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); }
+.rail.has-prev:not(.has-more) .rail-scroll { -webkit-mask-image: linear-gradient(to right, transparent, #000 24px); mask-image: linear-gradient(to right, transparent, #000 24px); }
+.rail.has-prev.has-more .rail-scroll { -webkit-mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent); }
+.rail-nav { position: absolute; top: 18px; z-index: 1; width: 24px; height: 24px; border: 0; border-radius: var(--radius-pill); background: var(--surface); box-shadow: var(--shadow), inset 0 0 0 1px var(--line); color: var(--text); font: 600 15px/1 var(--font); padding: 0; display: inline-grid; place-items: center; cursor: pointer; transition: background-color var(--motion) ease; }
+.rail-nav:hover { background: var(--hover); }
+.rail-prev { left: 2px; }
+.rail-next { right: 2px; }
 .rail-fixed { flex: none; display: flex; gap: var(--space-1); margin-left: var(--space-2); padding-left: var(--space-2); border-left: 1px solid var(--line); }
 .av { flex: none; width: 64px; display: flex; flex-direction: column; align-items: center; font: inherit; color: var(--text-secondary); background: transparent; border: 0; border-radius: var(--radius-sm); padding: var(--space-2) 2px; cursor: pointer; scroll-snap-align: start; transition: background-color var(--motion) ease, color var(--motion) ease; }
 .av:hover { background: var(--hover); color: var(--text); }

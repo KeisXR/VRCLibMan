@@ -47,12 +47,15 @@ pub(crate) enum Route {
     Thumb,
     /// プロジェクトのサムネイルを Unity から受け取って保存する（自動取得・手動撮影）。
     ProjectThumb,
+    /// アプリのメイン画面で該当商品またはプロジェクト詳細を前面に開く。
+    Open,
 }
 
-/// 問い合わせの答え。サムネイルだけ画像で返す。
+/// 問い合わせの答え。サムネイルだけ画像、開く操作は画面ルートで返す。
 pub(crate) enum BridgeReply {
     Json(Value),
     Png(Vec<u8>),
+    Open { route: String },
 }
 
 pub(crate) fn route(path: &str) -> Option<Route> {
@@ -65,6 +68,7 @@ pub(crate) fn route(path: &str) -> Option<Route> {
         "/unity/search" => Some(Route::Search),
         "/unity/thumb" => Some(Route::Thumb),
         "/unity/project-thumb" => Some(Route::ProjectThumb),
+        "/unity/open" => Some(Route::Open),
         _ => None,
     }
 }
@@ -80,6 +84,7 @@ impl Route {
             Route::Search => "search",
             Route::Thumb => "thumb",
             Route::ProjectThumb => "project-thumb",
+            Route::Open => "open",
         }
     }
 
@@ -474,6 +479,18 @@ struct SearchBody {
     /// 空なら絞らない。`asset`・`world`・`avatar`。
     #[serde(default)]
     kind: String,
+    /// 先頭から飛ばす件数（50 件超の「さらに読み込む」用）。
+    #[serde(default)]
+    offset: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenBody {
+    #[serde(default)]
+    booth_id: String,
+    #[serde(default)]
+    project: String,
 }
 
 /// 検索で返す数の上限（MCP と同じ）。
@@ -637,8 +654,9 @@ fn project_reply(
     }))
 }
 
-/// `finish_files` の結果のうち、手元にあって中に Unity パッケージがあるファイルだけ。Unity の窓が
-/// `JsonUtility` で読めるよう、省略や null の無い形にする。
+/// `finish_files` の結果のうち、手元にあって中に Unity パッケージがあるファイル、または
+/// `unity_wrap::LOOSE_EXTENSIONS` の単体ファイル（`.png` / `.mp3` / `.fbx` 等）。
+/// Unity の窓が `JsonUtility` で読めるよう、省略や null の無い形にする。
 pub(crate) fn importable_files(listed: &Value) -> Value {
     let files: Vec<Value> = listed
         .get("files")
@@ -647,24 +665,45 @@ pub(crate) fn importable_files(listed: &Value) -> Value {
         .flatten()
         .filter_map(|file| {
             let path = file.get("path")?.as_str()?;
-            let packages: Vec<Value> = file
-                .get("unityPackages")?
-                .as_array()?
-                .iter()
+            let filename = file.get("filename").and_then(Value::as_str).unwrap_or("");
+            let variation = file.get("variation").and_then(Value::as_str).unwrap_or("");
+            let mut packages: Vec<Value> = file
+                .get("unityPackages")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
                 .map(|package| {
                     json!({
                         "entry": package.get("entry").and_then(Value::as_str).unwrap_or(""),
                         "name": package.get("name").and_then(Value::as_str).unwrap_or(""),
                         "size": package.get("size").and_then(Value::as_u64).unwrap_or(0),
+                        "loose": false,
                     })
                 })
                 .collect();
             if packages.is_empty() {
+                let loose_name = Path::new(path)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .filter(|name| crate::unity_wrap::is_loose_name(name))
+                    .or_else(|| {
+                        crate::unity_wrap::is_loose_name(filename).then(|| filename.to_string())
+                    });
+                if let Some(name) = loose_name {
+                    packages.push(json!({
+                        "entry": "",
+                        "name": name,
+                        "size": file.get("sizeBytes").and_then(Value::as_u64).unwrap_or(0),
+                        "loose": true,
+                    }));
+                }
+            }
+            if packages.is_empty() {
                 return None;
             }
             Some(json!({
-                "filename": file.get("filename").and_then(Value::as_str).unwrap_or(""),
-                "variation": file.get("variation").and_then(Value::as_str).unwrap_or(""),
+                "filename": filename,
+                "variation": variation,
                 "path": path,
                 "packages": packages,
             }))
@@ -804,6 +843,7 @@ pub(crate) fn search_items(
         .collect();
     json!({
         "total": found.get("total").and_then(Value::as_u64).unwrap_or(0),
+        "offset": found.get("offset").and_then(Value::as_u64).unwrap_or(0),
         "items": items,
     })
 }
@@ -819,12 +859,46 @@ pub(crate) fn handle(
             serde_json::from_str(body).map_err(|_| bad_request("商品IDを読めません"))?;
         return thumbnail(app, body.booth_id.trim()).map(BridgeReply::Png);
     }
+    if route == Route::Open {
+        let body: OpenBody =
+            serde_json::from_str(body).map_err(|_| bad_request("開く対象を読めません"))?;
+        let booth_id = body.booth_id.trim();
+        let project_folder = body.project.trim();
+        if !booth_id.is_empty() {
+            if !mcp_api::valid_id(booth_id) {
+                return Err(bad_request("商品IDを読めません"));
+            }
+            let route = {
+                use tauri::Manager;
+                let state = app.state::<crate::AppState>();
+                let connection = state
+                    .db
+                    .lock()
+                    .map_err(|_| internal("データベースをロックできません".into()))?;
+                crate::extension_library::app_route(&connection, booth_id).map_err(internal)?
+            };
+            return match route {
+                Some(route) => Ok(BridgeReply::Open { route }),
+                None => Err((
+                    404,
+                    "この商品は VRCLibMan に登録されていないか除外中のため開けません".into(),
+                )),
+            };
+        }
+        if !project_folder.is_empty() {
+            let project = find_project(app, project_folder)?;
+            return Ok(BridgeReply::Open {
+                route: format!("#/projects/{}", project.id),
+            });
+        }
+        return Err(bad_request("開く対象を指定してください"));
+    }
     handle_json(app, route, body).map(BridgeReply::Json)
 }
 
 fn handle_json(app: &AppHandle, route: Route, body: &str) -> Result<Value, (u16, String)> {
     match route {
-        Route::Thumb => Err(bad_request("この操作には対応していません")),
+        Route::Thumb | Route::Open => Err(bad_request("この操作には対応していません")),
         Route::Project => {
             let body: ProjectBody = serde_json::from_str(body)
                 .map_err(|_| bad_request("プロジェクトのフォルダを読めません"))?;
@@ -905,9 +979,6 @@ fn handle_json(app: &AppHandle, route: Route, body: &str) -> Result<Value, (u16,
             let body: SearchBody =
                 serde_json::from_str(body).map_err(|_| bad_request("検索の指定を読めません"))?;
             let query = body.query.trim();
-            if query.is_empty() {
-                return Err(bad_request("探す言葉を入れてください"));
-            }
             let kind = match body.kind.trim() {
                 "" => None,
                 kind @ ("asset" | "world" | "avatar") => Some(kind),
@@ -928,8 +999,15 @@ fn handle_json(app: &AppHandle, route: Route, body: &str) -> Result<Value, (u16,
                     .lock()
                     .map_err(|_| internal("データベースをロックできません".into()))?;
                 // 自分の PC の Unity の窓なので、年齢制限の商品もアプリの画面と同じく並べる。
-                mcp_api::search_library(&connection, query, kind, SEARCH_LIMIT, true)
-                    .map_err(internal)?
+                mcp_api::search_library_page(
+                    &connection,
+                    query,
+                    kind,
+                    SEARCH_LIMIT,
+                    body.offset,
+                    true,
+                )
+                .map_err(internal)?
             };
             let found = match reply {
                 mcp_api::Reply::Json { status: 200, body } => body,
@@ -1217,16 +1295,97 @@ mod tests {
                   "unityPackages": [{ "entry": "x/a.unitypackage", "name": "a.unitypackage", "size": 10 }] },
                 { "filename": "b.zip", "variation": "", "sizeBytes": 5, "state": "notDownloaded" },
                 { "filename": "readme.pdf", "variation": "", "sizeBytes": 5, "state": "local", "path": "L/1234/readme.pdf" },
-                { "filename": "c.zip", "variation": "", "sizeBytes": 5, "state": "local", "path": "L/1234/c.zip", "unityPackages": [] }
+                { "filename": "c.zip", "variation": "", "sizeBytes": 5, "state": "local", "path": "L/1234/c.zip", "unityPackages": [] },
+                { "filename": "tex.png", "variation": "PNG", "sizeBytes": 2048, "state": "local", "path": "L/1234/tex.png" },
+                { "filename": "bgm.mp3", "variation": "", "sizeBytes": 4096, "state": "local", "path": "L/1234/bgm.mp3" },
+                { "filename": "prop.fbx", "variation": "", "sizeBytes": 8192, "state": "local", "path": "L/1234/prop.fbx" }
             ]
         });
         let files = importable_files(&listed);
         assert_eq!(files["title"], "衣装");
         let list = files["files"].as_array().unwrap();
-        assert_eq!(list.len(), 1);
+        assert_eq!(list.len(), 4);
         assert_eq!(list[0]["path"], "L/1234/a.zip");
         assert_eq!(list[0]["packages"][0]["entry"], "x/a.unitypackage");
+        assert_eq!(list[0]["packages"][0]["loose"], false);
+        assert_eq!(list[1]["path"], "L/1234/tex.png");
+        assert_eq!(list[1]["packages"][0]["entry"], "");
+        assert_eq!(list[1]["packages"][0]["name"], "tex.png");
+        assert_eq!(list[1]["packages"][0]["size"], 2048);
+        assert_eq!(list[1]["packages"][0]["loose"], true);
+        assert_eq!(list[2]["packages"][0]["name"], "bgm.mp3");
+        assert_eq!(list[2]["packages"][0]["loose"], true);
+        assert_eq!(list[3]["packages"][0]["name"], "prop.fbx");
+        assert_eq!(list[3]["packages"][0]["loose"], true);
         assert!(!files.to_string().contains("null"));
+    }
+
+    #[test]
+    fn open_route_requires_unity_gate_and_empty_search_supports_offset() {
+        let bearer = format!("Bearer {CODE}");
+        assert_eq!(
+            gate(
+                "POST",
+                "/unity/open",
+                None,
+                Some(&bearer),
+                true,
+                CODE,
+                false
+            ),
+            Ok(Route::Open)
+        );
+        assert_eq!(
+            gate(
+                "POST",
+                "/unity/open",
+                Some("chrome-extension://abc"),
+                Some(&bearer),
+                true,
+                CODE,
+                false
+            )
+            .unwrap_err()
+            .0,
+            403
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let connection = db::open(&dir.path().join("test.sqlite")).unwrap();
+        connection
+            .execute_batch(
+                "DELETE FROM product_avatars; DELETE FROM products; DELETE FROM avatars;
+                 INSERT INTO products(booth_id,title,shop,category,genre,imported_at,updated_at) VALUES
+                   ('1001','衣装A','店','outfit','outfit','2026-01-01','2026-01-01'),
+                   ('1002','衣装B','店','outfit','outfit','2026-01-02','2026-01-02'),
+                   ('1003','衣装C','店','outfit','outfit','2026-01-03','2026-01-03'),
+                   ('1004','ワールドA','店','world','world','2026-01-04','2026-01-04');",
+            )
+            .unwrap();
+        // 空検索で種類別ブラウズと offset ページングができる。
+        let first = match mcp_api::search_library_page(&connection, "", Some("asset"), 2, 0, true)
+            .unwrap()
+        {
+            mcp_api::Reply::Json { status: 200, body } => body,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        assert_eq!(first["total"], 3);
+        assert_eq!(first["offset"], 0);
+        assert_eq!(first["items"].as_array().unwrap().len(), 2);
+
+        let second = match mcp_api::search_library_page(&connection, "", Some("asset"), 2, 2, true)
+            .unwrap()
+        {
+            mcp_api::Reply::Json { status: 200, body } => body,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        assert_eq!(second["total"], 3);
+        assert_eq!(second["offset"], 2);
+        assert_eq!(second["items"].as_array().unwrap().len(), 1);
+        assert_ne!(first["items"][0]["boothId"], second["items"][0]["boothId"]);
+        let mapped = search_items(&second, &std::collections::HashMap::new());
+        assert_eq!(mapped["offset"], 2);
+        assert_eq!(mapped["total"], 3);
+        assert!(!mapped.to_string().contains("null"));
     }
 
     #[test]

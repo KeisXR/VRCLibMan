@@ -20,7 +20,10 @@ namespace VRCLibMan.Editor
         Action<string[]> onDone;
         bool scannedOnce;
         string search = "";
-        Vector2 scroll;
+        // 画面ごとに独立したスクロール位置を持ち、遷移時に引き継がない。
+        Vector2 projectScroll;
+        Vector2 choiceScroll;
+        Vector2 reviewScroll;
         bool showInstalled = true;
         bool showMissing = true;
 
@@ -31,8 +34,11 @@ namespace VRCLibMan.Editor
         int tab;
         string libraryQuery = "";
         int libraryKind;
-        SearchReply found;
-        string foundFor;
+        readonly List<SearchItem> foundItems = new List<SearchItem>();
+        long foundTotal;
+        bool hasFound;
+        string foundFor = "";
+        int foundKind;
         Vector2 libraryScroll;
         // 打つたびに探す。最後に打ってから少し待ち、前の問い合わせが終わってから送る。
         const double SearchDelay = 0.25;
@@ -81,16 +87,23 @@ namespace VRCLibMan.Editor
 
         void OnEnable()
         {
+            ImportQueue.AllCompleted += OnImportQueueCompleted;
             Reload();
         }
 
         void OnDisable()
         {
+            ImportQueue.AllCompleted -= OnImportQueueCompleted;
             foreach (var texture in thumbs.Values)
             {
                 if (texture != null) DestroyImmediate(texture);
             }
             thumbs.Clear();
+        }
+
+        void OnImportQueueCompleted()
+        {
+            Repaint();
         }
 
         void Update()
@@ -103,10 +116,16 @@ namespace VRCLibMan.Editor
                 queueShown = queue;
                 Repaint();
             }
+            // キュー全件の Import 画面が閉じたあと（スクリプトを含まない衣装等でも）、自動で再確認する。
+            if (pending == null && !EditorApplication.isCompiling && !EditorApplication.isUpdating && ImportQueue.ConsumeCompleted())
+            {
+                Scan();
+                return;
+            }
             if (searchDirty && pending == null && EditorApplication.timeSinceStartup - lastEdit >= SearchDelay)
             {
                 searchDirty = false;
-                SearchLibrary();
+                SearchLibrary(false);
             }
             if (pending == null || !pending.IsCompleted) return;
             var task = pending;
@@ -151,6 +170,7 @@ namespace VRCLibMan.Editor
 
         void Reload()
         {
+            doneNote = null;
             Run("project", new ProjectRequest { project = ProjectFolder() }, "読み込んでいます…", body =>
             {
                 reply = JsonUtility.FromJson<ProjectReply>(body);
@@ -194,46 +214,70 @@ namespace VRCLibMan.Editor
         void Scan()
         {
             scannedOnce = true;
+            doneNote = null;
             Run("scan", new ProjectRequest { project = ProjectFolder() }, "照らし合わせています。書き換えません…", body =>
             {
                 reply = JsonUtility.FromJson<ProjectReply>(body);
             });
         }
 
-        void StartImport(string boothId, string title)
+        void OpenInApp(string boothId, string project, string message)
         {
-            CloseImport();
-            importBoothId = boothId;
-            importTitle = title;
-            Run("files", new FilesRequest { boothId = boothId }, "ファイルを読んでいます…", body =>
+            doneNote = null;
+            Run("open", new OpenRequest { boothId = boothId ?? "", project = project ?? "" }, "VRCLibMan を開いています…", _ =>
             {
-                files = JsonUtility.FromJson<FilesReply>(body);
-                // 1 つしか無ければ、選んでおく。
-                var all = AllKeys();
-                if (all.Count == 1) selected.Add(all[0]);
+                doneNote = message;
             });
         }
 
-        void SearchLibrary()
+        void StartImport(string boothId, string title)
         {
-            var query = libraryQuery.Trim();
-            if (query.Length == 0)
+            CloseImport();
+            doneNote = null;
+            importBoothId = boothId;
+            importTitle = title;
+            choiceScroll = Vector2.zero;
+            reviewScroll = Vector2.zero;
+            Run("files", new FilesRequest { boothId = boothId }, "ファイルを読んでいます…", body =>
             {
-                found = null;
-                Repaint();
-                return;
-            }
-            var label = query;
-            // 打つたびに呼ぶので、待っている文は出さない（ちらつくため）。
-            Run("search", new SearchRequest { project = ProjectFolder(), query = query, kind = KindValues[libraryKind] }, null, body =>
-            {
-                found = JsonUtility.FromJson<SearchReply>(body);
-                foundFor = label;
-                libraryScroll = Vector2.zero;
-                // 新しい結果の分から頼み直す。
-                thumbQueue.Clear();
-                thumbQueued.Clear();
+                files = JsonUtility.FromJson<FilesReply>(body);
+                var all = AllKeys();
+                // 対象パッケージが 1 件だけなら、そのまま確認へ進め、問題が無ければワンクリックで Import 画面を開く。
+                if (all.Count == 1)
+                {
+                    selected.Add(all[0]);
+                    CheckSelected(true);
+                }
             });
+        }
+
+        void SearchLibrary(bool append)
+        {
+            var query = (libraryQuery ?? "").Trim();
+            var kindIndex = libraryKind;
+            var offset = append ? foundItems.Count : 0;
+            // 打つたびに呼ぶので、新規検索時は待っている文を出さない（ちらつくため）。
+            Run(
+                "search",
+                new SearchRequest { project = ProjectFolder(), query = query, kind = KindValues[kindIndex], offset = offset },
+                append ? "続きを読み込んでいます…" : null,
+                body =>
+                {
+                    var res = JsonUtility.FromJson<SearchReply>(body);
+                    if (!append)
+                    {
+                        foundItems.Clear();
+                        libraryScroll = Vector2.zero;
+                        // 新しい結果の分から頼み直す。
+                        thumbQueue.Clear();
+                        thumbQueued.Clear();
+                    }
+                    if (res?.items != null) foundItems.AddRange(res.items);
+                    foundTotal = res?.total ?? foundItems.Count;
+                    hasFound = true;
+                    foundFor = query;
+                    foundKind = kindIndex;
+                });
         }
 
         // ---- サムネイル ----
@@ -329,7 +373,8 @@ namespace VRCLibMan.Editor
 
         /// 選んだものを確かめる。ファイルごとの結果を 1 つにまとめ、要らない同梱版は渡すものから外しておく
         /// （アプリの「Unityで開く」と同じ。本人が選べば渡せる）。
-        void CheckSelected()
+        /// autoOpenIfClean が true のとき、確認事項が 0 件なら確認画面で止めずにそのまま Import 画面を開く。
+        void CheckSelected(bool autoOpenIfClean = false)
         {
             var chosen = AllKeys().Where(selected.Contains).ToList();
             if (chosen.Count == 0) return;
@@ -366,7 +411,13 @@ namespace VRCLibMan.Editor
                 reviewed.AddRange(chosen);
                 keep.Clear();
                 foreach (var key in chosen.Where(key => !bundledOwners.ContainsKey(key))) keep.Add(key);
+                reviewScroll = Vector2.zero;
                 check = merged;
+                var hasNotices = merged.installed || needs.Count > 0 || bundledOwners.Count > 0;
+                if (autoOpenIfClean && !hasNotices && !ImportQueue.Active(out _, out _, out _) && reviewed.Any(keep.Contains))
+                {
+                    OpenImport();
+                }
             });
         }
 
@@ -392,8 +443,8 @@ namespace VRCLibMan.Editor
                 ImportQueue.Enqueue(prepared.ToArray());
                 CloseImport();
                 doneNote = prepared.Count == 1
-                    ? "「" + prepared[0].name + "」の Import 画面を開きました。取り込んだあと「調べ直す」で確かめられます。"
-                    : prepared.Count + " 件の Import 画面を順に開きます。1 件を取り込むかキャンセルすると、次が開きます。終わったら「調べ直す」で確かめられます。";
+                    ? "「" + prepared[0].name + "」の Import 画面を開きました。閉じると自動で再確認します。"
+                    : prepared.Count + " 件の Import 画面を順に開きます。1 件を取り込むかキャンセルすると、次が開き、すべて閉じると自動で再確認します。";
                 if (reply != null) reply.stale = true;
             });
         }
@@ -404,6 +455,7 @@ namespace VRCLibMan.Editor
             importTitle = null;
             files = null;
             selected.Clear();
+            choiceScroll = Vector2.zero;
             ClearReview();
         }
 
@@ -413,6 +465,7 @@ namespace VRCLibMan.Editor
             reviewed.Clear();
             keep.Clear();
             bundledOwners.Clear();
+            reviewScroll = Vector2.zero;
         }
 
         // ---- 描画 ----
@@ -422,14 +475,33 @@ namespace VRCLibMan.Editor
             DrawHeader();
             if (!string.IsNullOrEmpty(busy)) EditorGUILayout.HelpBox(busy, MessageType.None);
             if (!string.IsNullOrEmpty(error)) EditorGUILayout.HelpBox(error, MessageType.Warning);
-            if (!string.IsNullOrEmpty(doneNote)) EditorGUILayout.HelpBox(doneNote, MessageType.Info);
+            if (!string.IsNullOrEmpty(doneNote))
+            {
+                using (new EditorGUILayout.HorizontalScope())
+                {
+                    EditorGUILayout.HelpBox(doneNote, MessageType.Info);
+                    if (GUILayout.Button("閉じる", GUILayout.Width(52), GUILayout.ExpandHeight(true)))
+                    {
+                        doneNote = null;
+                    }
+                }
+            }
             DrawQueue();
             if (importBoothId != null)
             {
                 DrawImport();
                 return;
             }
-            tab = GUILayout.Toolbar(tab, Tabs);
+            var nextTab = GUILayout.Toolbar(tab, Tabs);
+            if (nextTab != tab)
+            {
+                tab = nextTab;
+                doneNote = null;
+                if (tab == 1 && !hasFound && pending == null)
+                {
+                    SearchLibrary(false);
+                }
+            }
             if (tab == 1)
             {
                 DrawLibrary();
@@ -437,7 +509,7 @@ namespace VRCLibMan.Editor
             }
             if (reply == null) return;
             search = EditorGUILayout.TextField("絞り込み", search);
-            scroll = EditorGUILayout.BeginScrollView(scroll);
+            projectScroll = EditorGUILayout.BeginScrollView(projectScroll);
             DrawInstalled();
             DrawMissing();
             EditorGUILayout.EndScrollView();
@@ -458,8 +530,17 @@ namespace VRCLibMan.Editor
             }
             if (reply == null) return;
             EditorGUILayout.LabelField(ScannedLabel(), EditorStyles.miniLabel);
-            if (reply.stale) EditorGUILayout.HelpBox("調べたあとにパッケージを渡したか、ライブラリが変わりました。「調べ直す」を押してください。", MessageType.Info);
-            else if (reply.scannedAt != 0 && !reply.complete) EditorGUILayout.HelpBox("途中までしか調べられませんでした。ここに無い商品も、入っていないとは限りません。", MessageType.Info);
+            if (reply.stale)
+            {
+                var staleNote = ImportQueue.Active(out _, out _, out _)
+                    ? "取り込み後の再確認待ちです。Import 画面が閉じると自動で調べ直します（直前の結果を表示しています）。"
+                    : "取り込み後の再確認待ちです。直前の結果を表示しています。「調べ直す」で最新にできます。";
+                EditorGUILayout.HelpBox(staleNote, MessageType.Info);
+            }
+            else if (reply.scannedAt != 0 && !reply.complete)
+            {
+                EditorGUILayout.HelpBox("途中までしか調べられませんでした。ここに無い商品も、入っていないとは限りません。", MessageType.Info);
+            }
         }
 
         string ScannedLabel()
@@ -481,9 +562,11 @@ namespace VRCLibMan.Editor
 
         void DrawInstalled()
         {
-            if (reply.stale) return;
             var items = (reply.products ?? new InstalledProduct[0]).Where(item => Matches(item.title)).ToArray();
-            showInstalled = EditorGUILayout.Foldout(showInstalled, "入っている商品（" + items.Length + "）", true);
+            var heading = reply.stale
+                ? "入っている商品（" + items.Length + "・再確認待ち）"
+                : "入っている商品（" + items.Length + "）";
+            showInstalled = EditorGUILayout.Foldout(showInstalled, heading, true);
             if (!showInstalled) return;
             if (items.Length == 0 && reply.scannedAt != 0) EditorGUILayout.LabelField("見つかりませんでした", EditorStyles.miniLabel);
             foreach (var item in items)
@@ -518,9 +601,21 @@ namespace VRCLibMan.Editor
             if (items.Length == 0)
             {
                 var avatars = reply.project?.avatars ?? new string[0];
-                EditorGUILayout.LabelField(avatars.Length == 0
-                    ? "VRCLibMan の「プロジェクト」でアバターを結び付けると、対応アセットが並びます"
-                    : "ありません", EditorStyles.wordWrappedMiniLabel);
+                if (avatars.Length == 0)
+                {
+                    EditorGUILayout.LabelField("VRCLibMan の「プロジェクト」でアバターを結び付けると、対応アセットが並びます", EditorStyles.wordWrappedMiniLabel);
+                    using (new EditorGUI.DisabledScope(pending != null))
+                    {
+                        if (GUILayout.Button("VRCLibMan でこのプロジェクトを開く"))
+                        {
+                            OpenInApp("", ProjectFolder(), "VRCLibMan でこのプロジェクトを開きました。ウィンドウが前に出ないときはタスクバーの VRCLibMan を押してください。");
+                        }
+                    }
+                }
+                else
+                {
+                    EditorGUILayout.LabelField("ありません", EditorStyles.wordWrappedMiniLabel);
+                }
             }
             foreach (var item in items)
             {
@@ -568,14 +663,23 @@ namespace VRCLibMan.Editor
                     lastEdit = EditorApplication.timeSinceStartup;
                 }
             }
-            EditorGUILayout.LabelField("打つと、商品名・ショップ・説明・ジャンルから探します（空白で区切ると、すべてを含むもの）", EditorStyles.wordWrappedMiniLabel);
-            if (found == null) return;
-            var items = found.items ?? new SearchItem[0];
-            EditorGUILayout.LabelField(found.total > items.Length
-                ? "「" + foundFor + "」" + found.total + " 件のうち、先頭の " + items.Length + " 件"
-                : "「" + foundFor + "」" + items.Length + " 件", EditorStyles.miniLabel);
+            EditorGUILayout.LabelField("空のままでも種類ごとに一覧できます。打つと商品名・ショップ・説明・ジャンルから探します（空白区切りで AND 検索）。", EditorStyles.wordWrappedMiniLabel);
+            if (!hasFound)
+            {
+                if (pending == null && !searchDirty) SearchLibrary(false);
+                EditorGUILayout.LabelField("読み込んでいます…", EditorStyles.miniLabel);
+                return;
+            }
+            var heading = string.IsNullOrEmpty(foundFor) ? KindLabels[foundKind] : "「" + foundFor + "」";
+            EditorGUILayout.LabelField(foundTotal > foundItems.Count
+                ? heading + " " + foundTotal + " 件（先頭の " + foundItems.Count + " 件を表示）"
+                : heading + " " + foundItems.Count + " 件", EditorStyles.miniLabel);
             libraryScroll = EditorGUILayout.BeginScrollView(libraryScroll);
-            foreach (var item in items)
+            if (foundItems.Count == 0)
+            {
+                EditorGUILayout.LabelField("該当する商品がありません。", EditorStyles.miniLabel);
+            }
+            foreach (var item in foundItems)
             {
                 using (new EditorGUILayout.HorizontalScope(EditorStyles.helpBox))
                 {
@@ -585,10 +689,14 @@ namespace VRCLibMan.Editor
                         using (new EditorGUILayout.HorizontalScope())
                         {
                             EditorGUILayout.LabelField(item.title, EditorStyles.wordWrappedLabel);
-                            // 手元のファイルの記録が無くても、リモートにあれば取り込めるので、押せるままにする
-                            // （無ければ次の画面で「手元に Unity パッケージがありません」と出る）。
                             using (new EditorGUI.DisabledScope(pending != null))
                             {
+                                if (!item.hasFiles && GUILayout.Button("アプリで開く", GUILayout.Width(84)))
+                                {
+                                    OpenInApp(item.boothId, "", "VRCLibMan でこの商品を開きました。ウィンドウが前に出ないときはタスクバーの VRCLibMan を押してください。");
+                                }
+                                // 手元のファイルの記録が無くても、リモートにあれば取り込めるので、押せるままにする
+                                // （無ければ次の画面で案内し、本体アプリで開ける）。
                                 if (GUILayout.Button("取り込む…", GUILayout.Width(80))) StartImport(item.boothId, item.title);
                             }
                         }
@@ -601,6 +709,17 @@ namespace VRCLibMan.Editor
                         else if (item.generic) EditorGUILayout.LabelField("汎用", EditorStyles.wordWrappedMiniLabel);
                         if (item.installed == "installed") EditorGUILayout.LabelField("このプロジェクトに導入済み", EditorStyles.miniBoldLabel);
                         else if (item.installed == "partial") EditorGUILayout.LabelField("このプロジェクトに一部が入っています", EditorStyles.miniBoldLabel);
+                    }
+                }
+            }
+            if (foundTotal > foundItems.Count)
+            {
+                var rest = foundTotal - foundItems.Count;
+                using (new EditorGUI.DisabledScope(pending != null))
+                {
+                    if (GUILayout.Button("さらに読み込む（残り " + rest + " 件）"))
+                    {
+                        SearchLibrary(true);
                     }
                 }
             }
@@ -627,7 +746,10 @@ namespace VRCLibMan.Editor
             {
                 foreach (var package in file.packages ?? new PackageItem[0])
                 {
-                    if (Key(file, package) == key) return package.name;
+                    if (Key(file, package) == key)
+                    {
+                        return package.loose ? package.name + "（単体ファイル）" : package.name;
+                    }
                 }
             }
             return key;
@@ -644,7 +766,14 @@ namespace VRCLibMan.Editor
             var list = files.files ?? new FileItem[0];
             if (list.Length == 0)
             {
-                EditorGUILayout.HelpBox("手元に Unity パッケージがありません。VRCLibMan で「ダウンロード」を押してから、もう一度お試しください。", MessageType.Info);
+                EditorGUILayout.HelpBox("手元に取り込めるファイル（.unitypackage や .png / .mp3 / .fbx 等）がありません。VRCLibMan で「ダウンロード」を押してから、もう一度お試しください。", MessageType.Info);
+                using (new EditorGUI.DisabledScope(pending != null))
+                {
+                    if (GUILayout.Button("VRCLibMan でこの商品を開く"))
+                    {
+                        OpenInApp(importBoothId, "", "VRCLibMan でこの商品を開きました。ウィンドウが前に出ないときはタスクバーの VRCLibMan を押してください。");
+                    }
+                }
                 return;
             }
             if (check == null)
@@ -658,15 +787,16 @@ namespace VRCLibMan.Editor
         void DrawChoices(FileItem[] list)
         {
             var all = AllKeys();
-            EditorGUILayout.LabelField("取り込むパッケージを選んでください。いくつでも選べます。", EditorStyles.wordWrappedMiniLabel);
-            scroll = EditorGUILayout.BeginScrollView(scroll);
+            EditorGUILayout.LabelField("取り込むファイルを選んでください。いくつでも選べます。", EditorStyles.wordWrappedMiniLabel);
+            choiceScroll = EditorGUILayout.BeginScrollView(choiceScroll);
             foreach (var file in list)
             {
                 EditorGUILayout.LabelField(string.IsNullOrEmpty(file.variation) ? file.filename : file.filename + "（" + file.variation + "）", EditorStyles.boldLabel);
                 foreach (var package in file.packages ?? new PackageItem[0])
                 {
                     var key = Key(file, package);
-                    if (EditorGUILayout.ToggleLeft(package.name, selected.Contains(key))) selected.Add(key);
+                    var label = package.loose ? package.name + "（単体ファイル・パッケージ化して渡します）" : package.name;
+                    if (EditorGUILayout.ToggleLeft(label, selected.Contains(key))) selected.Add(key);
                     else selected.Remove(key);
                 }
             }
@@ -676,7 +806,7 @@ namespace VRCLibMan.Editor
             {
                 using (new EditorGUI.DisabledScope(pending != null || count == 0))
                 {
-                    if (GUILayout.Button(count == 0 ? "選んだものを確かめる" : "選んだものを確かめる（" + count + " 件）")) CheckSelected();
+                    if (GUILayout.Button(count == 0 ? "選んだものを確かめる" : "選んだものを確かめる（" + count + " 件）")) CheckSelected(false);
                 }
                 if (all.Count > 1)
                 {
@@ -694,16 +824,21 @@ namespace VRCLibMan.Editor
         {
             if (check.installed) EditorGUILayout.HelpBox("この商品は、このプロジェクトにもう入っています。", MessageType.Info);
             var needs = check.missing ?? new NeedItem[0];
-            var tools = needs.Where(need => need.kind != "product").Select(need => need.name).ToArray();
-            if (tools.Length > 0)
+            var missingVpm = needs.Where(need => need.kind == "vpm").Select(need => need.name).ToArray();
+            if (missingVpm.Length > 0)
             {
-                EditorGUILayout.HelpBox("このプロジェクトに無いもの: " + string.Join("、", tools) + "。無いまま取り込むと、マテリアルがピンク色になったり、コンポーネントが「Missing」になったりします。ALCOM で追加してから取り込んでください。", MessageType.Warning);
+                EditorGUILayout.HelpBox("このプロジェクトに無いもの: " + string.Join("、", missingVpm) + "。無いまま取り込むと、マテリアルがピンク色になったり、コンポーネントが「Missing」になったりします。ALCOM で追加してから取り込んでください。", MessageType.Warning);
+            }
+            var versionVpm = needs.Where(need => need.kind == "vpmVersion").Select(need => need.name).ToArray();
+            if (versionVpm.Length > 0)
+            {
+                EditorGUILayout.HelpBox("このプロジェクトの " + string.Join("、", versionVpm) + " には、このパッケージが使っているファイルがありません。入っている版が違う可能性があります。ALCOM で版を確かめてください。", MessageType.Warning);
             }
             foreach (var need in needs.Where(need => need.kind == "product"))
             {
                 EditorGUILayout.HelpBox("「" + need.name + "」のファイルを使っています。このプロジェクトには入っていないので、先に取り込んでください。", MessageType.Warning);
             }
-            scroll = EditorGUILayout.BeginScrollView(scroll);
+            reviewScroll = EditorGUILayout.BeginScrollView(reviewScroll);
             foreach (var key in reviewed)
             {
                 if (EditorGUILayout.ToggleLeft(PackageLabel(key), keep.Contains(key))) keep.Add(key);

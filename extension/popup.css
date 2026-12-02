@@ -1,3 +1,4 @@
 /* ポップアップは高さ 600px に収める。中身はページの種類ごとに主な操作 1 つ。 */
-body { width: 340px; }
+body { width: 360px; overflow-x: hidden; }
+.head { padding-left: var(--space-3); padding-right: var(--space-3); gap: 6px; }
 .files { max-height: 220px; overflow-y: auto; }

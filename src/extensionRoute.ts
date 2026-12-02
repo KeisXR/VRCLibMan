@@ -2,12 +2,16 @@ import { useEffect, useRef } from "react";
 import { api, isTauri } from "./api";
 
 /**
- * 拡張の「アプリで開く」で届く行き先。Rust が登録済みの商品から組み立てるが、画面でも形を確かめ、
- * アセット・ワールド・インポート（未分類等）の個別商品とアバターの画面以外へは移らない。
+ * 拡張・Unity 連携の「アプリで開く」で届く行き先。Rust が登録済みの商品またはプロジェクトから組み立てるが、
+ * 画面でも形を確かめ、アセット・ワールド・インポート（未分類等）の個別商品、アバター、プロジェクト詳細以外へは移らない。
  */
 export function extensionRoute(value: unknown): string | null {
   if (typeof value !== "string") return null;
-  return /^#\/(?:assets|worlds|import)\/item\/\d{4,12}$/.test(value) || /^#\/avatar\/[^/#?\s]+$/.test(value) ? value : null;
+  return /^#\/(?:assets|worlds|import)\/item\/\d{4,12}$/.test(value) ||
+    /^#\/avatar\/[^/#?\s]+$/.test(value) ||
+    /^#\/projects\/[0-9a-f]{16}$/.test(value)
+    ? value
+    : null;
 }
 
 /**

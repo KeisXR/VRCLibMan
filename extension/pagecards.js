@@ -1,6 +1,7 @@
-// 開いているページのカード（商品・ファイル・購入ライブラリ・購入履歴）。ポップアップとサイドパネルが同じものを出す。
-// view は画面の状態（tab・kind・products・pageStale・statuses・stored・busy）、
-// act は画面ごとの操作（startJob・send・say・openUrl・reloadPage・message）。
+// 開いているページのカード（商品・ファイル・購入ライブラリ・購入履歴）と共通カード（接続・更新）。
+// ポップアップとサイドパネルが同じものを出す。
+// view は画面の状態（tab・kind・products・pageStale・statuses・detail・stored・busy 等）、
+// act は画面ごとの操作（startJob・send・say・openUrl・reloadPage・message・fileMessage 等）。
 (function (root) {
   const shared = root.VrcLibManShared;
   const companion = root.VrcLibManCompanion;
@@ -20,10 +21,18 @@
   }
 
   // アプリのメイン画面で、その商品（アセット・ワールドの一覧の中の商品、またはアバターの画面）を開く。
-  async function openInApp(act, boothId) {
-    const result = await act.send({ type: "open-in-app", id: String(boothId) });
-    if (result?.ok) act.say("VRCLibMan でこの商品を開きました。ウィンドウが前に出ないときは、タスクバーの VRCLibMan を押してください。", "good");
-    else act.say(result?.error || "アプリで開けませんでした", "warn");
+  // target が "files" のときは 2 枚目カード（filesCard）直近へ結果を表示する。
+  async function openInApp(act, boothId, target = "item", fileId = "") {
+    if (act.setOpening) act.setOpening(fileId || String(boothId), true);
+    try {
+      const result = await act.send({ type: "open-in-app", id: String(boothId) });
+      const text = result?.ok
+        ? "VRCLibMan でこの商品を開きました。ウィンドウが前に出ないときは、タスクバーの VRCLibMan を押してください。"
+        : result?.error || "アプリで開けませんでした";
+      act.say(text, result?.ok ? "good" : "warn", target === "files" ? { target: "files", fileId } : "item");
+    } finally {
+      if (act.setOpening) act.setOpening(fileId || String(boothId), false);
+    }
   }
 
   function lastImport(view, kinds) {
@@ -33,6 +42,98 @@
       ? `新しい注文 ${entry.added ?? 0} 件`
       : `追加 ${entry.inserted ?? 0} 件`;
     return h("p", { class: "note num", text: `最後の取り込み：${shared.formatTime(entry.at)}（${counts}）` });
+  }
+
+  // 見ている商品の購入の記録と、購入した対応版。金額は出さない。ポップアップ・サイドパネル共通。
+  function purchaseLines(view, act) {
+    const detail = view.detail;
+    const product = view.products?.[0];
+    if (!detail || !product || detail.boothId !== String(product.boothId)) return null;
+    const lines = [];
+    const order = detail.orders?.[0];
+    if (order) {
+      const text = [
+        shared.formatDate(order.orderedAt) || "日付なし",
+        order.gift ? "ギフトとして贈った" : "",
+        detail.orderCount > 1 ? `ほか ${detail.orderCount - 1} 件` : "",
+      ].filter(Boolean).join("・");
+      const url = shared.orderUrl(order.orderId);
+      lines.push(h("div", { class: "row note num" },
+        h("span", { class: "grow", text: `購入：${text}` }),
+        url ? h("button", { class: "btn link", type: "button", text: "注文を開く", on: { click: () => act.openUrl(url) } }) : null,
+      ));
+    } else if (!detail.historyRead && view.statuses.get(String(product.boothId))?.registered) {
+      lines.push(h("p", { class: "note", text: "購入履歴を読み込むと、ここに購入日が出ます。" }));
+    }
+    const edition = detail.edition;
+    if (edition?.mode === "unknown") lines.push(h("p", { class: "note", text: "購入した対応版：未設定（アプリの「分類を編集」で選べます）" }));
+    else if (edition?.avatars?.length) lines.push(h("p", { class: "note", text: `購入した対応版：${edition.avatars.join("、")}` }));
+    return lines.length ? h("div", { class: "buy" }, lines) : null;
+  }
+
+  // 購入ライブラリページの件数と未登録件数。ポップアップ・サイドパネル共通。
+  function pageCountLine(view) {
+    const ids = [...new Set((view.products || []).map((product) => String(product.boothId)))];
+    if (ids.length === 0 || view.statuses.size === 0) return null;
+    const missing = ids.filter((id) => view.statuses.has(id) && !view.statuses.get(id).registered).length;
+    return h("p", { class: "note num", text: `このページの商品 ${ids.length} 件・アプリに未登録 ${missing} 件` });
+  }
+
+  // 未ペアリング時の接続カード。ポップアップでもサイドパネルでもその場でコード入力できる。
+  function pairingCard(view, status, { onSave, onDraft, onOpenSettings, message } = {}) {
+    const initial = view.pairingDraft != null
+      ? view.pairingDraft
+      : (view.stored.pairingToken ? shared.displayToken(view.stored.pairingToken) : "");
+    const hasToken = Boolean(view.stored.pairingToken);
+    const input = h("input", {
+      class: "field num",
+      type: "text",
+      value: initial,
+      placeholder: "XXXX-XXXX",
+      autocomplete: "off",
+      spellcheck: false,
+      "aria-label": "ペアリングコード",
+      on: {
+        input: (event) => onDraft?.(event.target.value),
+        keydown: (event) => {
+          if (event.key === "Enter") onSave?.(input.value);
+        },
+      },
+    });
+    return h("section", { class: "card" },
+      h("span", { class: "title", text: "アプリとつなぐ" }),
+      h("p", { class: `note ${hasToken ? "warn" : ""}`, text: status.message }),
+      input,
+      h("button", { class: "btn primary block", type: "button", text: "接続する", on: { click: () => onSave?.(input.value) } }),
+      onOpenSettings ? h("button", { class: "btn secondary block", type: "button", text: "設定を開く", on: { click: onOpenSettings } }) : null,
+      message ? message() : null,
+    );
+  }
+
+  // アプリが用意したフォルダに新しい版があるときの更新通知カード。ポップアップ・サイドパネル共通。
+  function updateCard(update, send, say, surfaceName = "ポップアップ") {
+    if (!update?.version) return null;
+    if (update.stuck) {
+      return h("section", { class: "card" },
+        h("span", { class: "title", text: `拡張機能の更新（v${update.version}）があります` }),
+        h("p", { class: "note warn", text: "この拡張機能は、アプリが用意したフォルダとは別の場所から入れられているため、自動では更新できません。アプリの「設定 → BOOTH → 拡張機能をつなぐ」に出るフォルダを、ブラウザの拡張機能の画面から入れ直してください。" }),
+      );
+    }
+    return h("section", { class: "card" },
+      h("span", { class: "title", text: `拡張機能を v${update.version} に更新できます` }),
+      h("p", { class: "note", text: `更新すると、この${surfaceName}はいったん閉じます。` }),
+      h("button", {
+        class: "btn secondary block",
+        type: "button",
+        text: "更新する",
+        on: {
+          click: async () => {
+            const result = await send({ type: "reload-extension" });
+            if (result?.error) say(result.error, "warn");
+          },
+        },
+      }),
+    );
   }
 
   function itemCard(view, act, extra) {
@@ -57,7 +158,7 @@
     });
     const actions = row?.registered
       ? [
-        h("button", { class: "btn primary grow", type: "button", text: "アプリで開く", on: { click: () => openInApp(act, product.boothId) } }),
+        h("button", { class: "btn primary grow", type: "button", text: "アプリで開く", on: { click: () => openInApp(act, product.boothId, "item") } }),
         send("secondary", "商品情報を更新"),
       ]
       : [send("primary", row ? "VRCLibMan に登録" : "VRCLibMan に送る")];
@@ -76,36 +177,57 @@
     const files = pageFiles(view.products);
     if (files.length === 0) return null;
     const routeOn = view.stored.routeDownloads === true;
+    const activeIntents = new Set((view.stored.downloadIntents || []).map((row) => String(row.file?.downloadableId || "")));
     const rows = files.map(({ product, file }) => {
+      const id = String(file.downloadableId);
       const saved = companion.saved(view.statuses.get(String(product.boothId)), file.downloadableId);
+      const busy = Boolean(view.busyDownloads?.has(id));
+      const started = Boolean(view.startedDownloads?.has(id) || activeIntents.has(id));
+      const opening = Boolean(view.openingFileId && view.openingFileId === id);
       const sub = [file.variation, shared.formatBytes(file.size), saved ? "保存記録あり" : ""].filter(Boolean).join("・");
       let action = null;
       // 保存記録のあるファイルは、取得の代わりにアプリのその商品を開ける。
       if (saved) {
-        action = h("button", { class: "btn secondary small", type: "button", text: "アプリで開く", on: { click: () => openInApp(act, product.boothId) } });
+        action = h("button", {
+          class: "btn secondary small",
+          type: "button",
+          text: opening ? "開いています…" : "アプリで開く",
+          disabled: opening,
+          on: { click: () => openInApp(act, product.boothId, "files", id) },
+        });
       } else if (routeOn) {
         action = h("button", {
           class: "btn secondary small",
           type: "button",
-          text: "取得",
+          text: busy ? "開始中…" : started ? "取得待ち" : "取得",
+          disabled: busy || started,
           on: {
-            click: async (event) => {
-              event.currentTarget.disabled = true;
+            click: async () => {
+              if (act.setDownloadState) act.setDownloadState(id, "busy");
               const result = await act.send({ type: "start-download", tabId: view.tab.id, downloadableId: file.downloadableId });
-              act.say(result?.ok ? "ブラウザで取得を始めました。終わるとアプリへ知らせます。" : result?.error || "取得を開始できません", result?.ok ? "good" : "warn");
+              if (act.setDownloadState) act.setDownloadState(id, result?.ok ? "started" : "idle");
+              act.say(
+                result?.ok ? "ブラウザで取得を始めました。終わるとアプリへ知らせます。" : result?.error || "取得を開始できません",
+                result?.ok ? "good" : "warn",
+                { target: "files", fileId: id },
+              );
             },
           },
         });
       }
       return h("div", { class: "item" },
-        h("div", { class: "file" }, h("b", { text: file.filename, title: file.filename }), sub ? h("span", { text: sub }) : null),
+        h("div", { class: "file" },
+          h("b", { text: file.filename, title: file.filename }),
+          sub ? h("span", { text: sub }) : null,
+        ),
         action,
       );
     });
-    return h("section", { class: "card" },
+    return h("section", { class: "card", "data-card": "files" },
       h("span", { class: "sec", text: "このページのファイル" }),
       h("div", { class: "list files" }, rows),
       routeOn ? null : h("p", { class: "note", text: routeHint }),
+      act.fileMessage ? act.fileMessage() : null,
     );
   }
 
@@ -145,5 +267,17 @@
     );
   }
 
-  root.VrcLibManPageCards = { pageFiles, openInApp, itemCard, filesCard, libraryCard, ordersCard, otherCard };
+  root.VrcLibManPageCards = {
+    pageFiles,
+    openInApp,
+    purchaseLines,
+    pageCountLine,
+    pairingCard,
+    updateCard,
+    itemCard,
+    filesCard,
+    libraryCard,
+    ordersCard,
+    otherCard,
+  };
 })(globalThis);

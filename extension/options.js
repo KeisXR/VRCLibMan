@@ -2,7 +2,9 @@
 const shared = globalThis.VrcLibManShared;
 const policy = globalThis.VrcLibManRequestPolicy;
 const $ = (selector) => document.querySelector(selector);
+const statusBar = $("#status-bar");
 const statusLine = $("#status");
+const statusClose = $("#status-close");
 const tokenInput = $("#token");
 const intervalInput = $("#booth-interval");
 
@@ -12,9 +14,30 @@ function send(message) {
   return chrome.runtime.sendMessage(message).catch((error) => ({ error: error.message || String(error) }));
 }
 
-function say(text, tone = "") {
-  statusLine.textContent = text || "";
+function clearCardNotes() {
+  for (const note of document.querySelectorAll(".card-status")) note.remove();
+}
+
+function say(text, tone = "", sourceEl = null) {
+  clearCardNotes();
+  const message = text || "";
+  statusLine.textContent = message;
   statusLine.className = tone ? `note ${tone}` : "note";
+  if (statusBar) {
+    statusBar.className = tone ? `status-bar ${tone}` : "status-bar";
+    statusBar.hidden = !message;
+  }
+  const card = sourceEl?.closest?.(".card");
+  if (message && card) {
+    const inline = document.createElement("p");
+    inline.className = tone ? `note ${tone} card-status` : "note card-status";
+    inline.textContent = message;
+    card.append(inline);
+  }
+}
+
+if (statusClose) {
+  statusClose.addEventListener("click", () => say(""));
 }
 
 function showConnection(result, stored) {
@@ -25,6 +48,7 @@ function showConnection(result, stored) {
     ? `最後の通信：${shared.formatTime(stored.lastConnection.at)}`
     : "";
   $("#link-note").textContent = [status.message, seen].filter(Boolean).join(" ");
+  return status;
 }
 
 async function load() {
@@ -42,19 +66,20 @@ async function checkConnection() {
   showConnection(undefined, await load());
   const result = await send({ type: "connection" });
   const stored = await load();
-  showConnection(result?.error ? { status: null } : result, stored);
+  return showConnection(result?.error ? { status: null } : result, stored);
 }
 
-$("#save-token").addEventListener("click", async () => {
+$("#save-token").addEventListener("click", async (event) => {
   await chrome.storage.local.set({ pairingToken: shared.displayToken(tokenInput.value) });
   say("");
-  await checkConnection();
+  const status = await checkConnection();
+  say(status.reachable ? "ペアリングコードを保存し、VRCLibMan に接続しました" : status.message || "接続を確認しました", status.reachable ? "good" : "warn", event.currentTarget);
 });
 tokenInput.addEventListener("keydown", (event) => {
   if (event.key === "Enter") $("#save-token").click();
 });
 
-intervalInput.addEventListener("change", async () => {
+intervalInput.addEventListener("change", async (event) => {
   const next = policy.normalizeIntervalMs(intervalInput.value);
   const stored = await chrome.storage.local.get({ boothIntervalMs: policy.DEFAULT_INTERVAL_MS });
   const old = policy.normalizeIntervalMs(stored.boothIntervalMs);
@@ -65,29 +90,29 @@ intervalInput.addEventListener("change", async () => {
   }
   await chrome.storage.local.set({ boothIntervalMs: next });
   intervalInput.value = String(next);
-  say(`BOOTH へのアクセス間隔を ${next / 1000} 秒にしました`);
+  say(`BOOTH へのアクセス間隔を ${next / 1000} 秒にしました`, "good", event.currentTarget);
 });
 
 $("#auto-purchase").addEventListener("change", async (event) => {
   await chrome.storage.local.set({ autoPurchase: event.target.checked });
-  say(event.target.checked ? "購入完了ページを自動で登録します" : "購入完了ページの自動登録をオフにしました");
+  say(event.target.checked ? "購入完了ページを自動で登録します" : "購入完了ページの自動登録をオフにしました", "good", event.currentTarget);
 });
 
 $("#show-badges").addEventListener("change", async (event) => {
   await chrome.storage.local.set({ showBadges: event.target.checked });
-  say("開いている BOOTH のページは、再読み込みすると反映されます");
+  say("開いている BOOTH のページは、再読み込みすると反映されます", "good", event.currentTarget);
 });
 
 $("#follow-page-avatar").addEventListener("change", async (event) => {
   await chrome.storage.local.set({ followPageAvatar: event.target.checked });
-  say(event.target.checked ? "見ている商品の対応アバターを先頭に出して選びます" : "ページを移っても、選んだアバターのままにします");
+  say(event.target.checked ? "見ている商品の対応アバターを先頭に出して選びます" : "ページを移っても、選んだアバターのままにします", "good", event.currentTarget);
 });
 
 $("#route-downloads").addEventListener("change", async (event) => {
   const result = await send({ type: "set-route", enabled: event.target.checked });
   event.target.checked = result?.enabled === true;
-  if (result?.error) say(result.error, "warn");
-  else say(result?.note || (result?.enabled ? "ダウンロードしたファイルを自動整理します" : "自動整理をオフにしました"));
+  if (result?.error) say(result.error, "warn", event.currentTarget);
+  else say(result?.note || (result?.enabled ? "ダウンロードしたファイルを自動整理します" : "自動整理をオフにしました"), result?.note ? "" : "good", event.currentTarget);
 });
 
 async function lastBoothTab() {
@@ -95,7 +120,7 @@ async function lastBoothTab() {
   return tabs.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0))[0] || null;
 }
 
-$("#diagnose").addEventListener("click", async () => {
+$("#diagnose").addEventListener("click", async (event) => {
   try {
     const tab = await lastBoothTab();
     if (!tab) throw new Error("BOOTH のページを開いてから、もう一度押してください");
@@ -111,12 +136,12 @@ $("#diagnose").addEventListener("click", async () => {
     box.value = text;
     try {
       await navigator.clipboard.writeText(text);
-      say("診断情報をコピーしました。商品名やファイル名は含めていません");
+      say("診断情報をコピーしました。商品名やファイル名は含めていません", "good", event.currentTarget);
     } catch {
-      say("診断情報を下の欄に出しました。商品名やファイル名は含めていません");
+      say("診断情報を下の欄に出しました。商品名やファイル名は含めていません", "good", event.currentTarget);
     }
   } catch (error) {
-    say(error.message || String(error), "warn");
+    say(error.message || String(error), "warn", event.currentTarget);
   }
 });
 

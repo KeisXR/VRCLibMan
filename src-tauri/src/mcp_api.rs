@@ -1256,14 +1256,16 @@ fn find_avatar<'a>(snapshot: &'a view::Snapshot, raw: &str) -> Option<&'a crate:
 }
 
 /// Unity のエディタ拡張の検索（`unity_bridge`）。MCP の `search_library` と同じ規則で、言葉と種類だけで探す。
-pub(crate) fn search_library(
+/// 空の検索語でも種類ごとの一覧（ブラウズ）ができ、`offset` で続きを読める。
+pub(crate) fn search_library_page(
     connection: &Connection,
     query: &str,
     kind: Option<&str>,
     limit: usize,
+    offset: usize,
     adult_ok: bool,
 ) -> Result<Reply, String> {
-    search(
+    search_inner(
         connection,
         SearchBody {
             query: query.to_string(),
@@ -1273,10 +1275,22 @@ pub(crate) fn search_library(
             limit: Some(limit),
         },
         adult_ok,
+        true,
+        offset,
     )
 }
 
 fn search(connection: &Connection, body: SearchBody, adult_ok: bool) -> Result<Reply, String> {
+    search_inner(connection, body, adult_ok, false, 0)
+}
+
+fn search_inner(
+    connection: &Connection,
+    body: SearchBody,
+    adult_ok: bool,
+    allow_empty: bool,
+    offset: usize,
+) -> Result<Reply, String> {
     let snapshot = visible_snapshot(connection, adult_ok)?;
     let facts = Facts::new(&snapshot);
     let query = body.query.trim();
@@ -1313,7 +1327,7 @@ fn search(connection: &Connection, body: SearchBody, adult_ok: bool) -> Result<R
         .as_deref()
         .map(str::trim)
         .filter(|g| !g.is_empty());
-    if query.is_empty() && avatar.is_none() && genre.is_none() {
+    if !allow_empty && query.is_empty() && avatar.is_none() && genre.is_none() {
         return Ok(Reply::error(
             400,
             "query・avatar・genre のどれかを指定してください",
@@ -1373,17 +1387,18 @@ fn search(connection: &Connection, body: SearchBody, adult_ok: bool) -> Result<R
             },
             None => None,
         };
-        total += 1;
-        if items.len() < limit {
+        if total >= offset && items.len() < limit {
             let mut value = facts.item(product);
             if let Some(via) = via {
                 value["viaBaseBody"] = json!(via);
             }
             items.push(value);
         }
+        total += 1;
     }
     Ok(Reply::ok(json!({
         "total": total,
+        "offset": offset,
         "returned": items.len(),
         "items": items,
     })))

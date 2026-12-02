@@ -200,6 +200,14 @@ namespace VRCLibMan.Editor
         public string project;
         public string query;
         public string kind;
+        public int offset;
+    }
+
+    [Serializable]
+    internal class OpenRequest
+    {
+        public string boothId;
+        public string project;
     }
 
     [Serializable]
@@ -221,6 +229,7 @@ namespace VRCLibMan.Editor
     internal class SearchReply
     {
         public long total;
+        public int offset;
         public SearchItem[] items;
     }
 
@@ -269,6 +278,7 @@ namespace VRCLibMan.Editor
         public string entry;
         public string name;
         public long size;
+        public bool loose;
     }
 
     [Serializable]

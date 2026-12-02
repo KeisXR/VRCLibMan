@@ -1,5 +1,5 @@
 // BOOTH のページに入るスクリプト。商品の読み取り、アプリに登録済みの商品への印と絞り込み、
-// ダウンロード欄の「LibMan で取得」を受け持つ。表示は閉じた Shadow DOM に入れ、文字は textContent で出す。
+// ダウンロード欄の「VRCLibMan で取得」を受け持つ。表示は閉じた Shadow DOM に入れ、文字は textContent で出す。
 // ペアリングコードとアプリの応答はページ側に置かない（サービスワーカー経由で、必要な項目だけを受け取る）。
 (function () {
   const api = globalThis.VrcLibManCompanion;
@@ -7,27 +7,64 @@
   if (!api || !extract || !api.boothUrl(location.href)) return;
 
   const STYLE = `
-    :host { all: initial; display: block; font: 12px/1.5 -apple-system, system-ui, "Segoe UI", "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", "Meiryo", sans-serif; color: #20222b; }
+    :host {
+      all: initial;
+      display: block;
+      color-scheme: light dark;
+      --surface: #ffffff;
+      --surface-secondary: #f7f7f9;
+      --badge-bg: #f2f3f6;
+      --text: #20222b;
+      --text-secondary: #858995;
+      --text-note: #5d616c;
+      --good: #2f6f4e;
+      --warn: #8a6a12;
+      --line: #e1e3e9;
+      --hover: #eef0f3;
+      --icon-hover: #f4f5f8;
+      --line-accent: #a6361f;
+      --shadow: 0 4px 16px rgba(0, 0, 0, 0.06);
+      font: 12px/1.5 -apple-system, system-ui, "Segoe UI", "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", "Meiryo", sans-serif;
+      color: var(--text);
+    }
+    @media (prefers-color-scheme: dark) {
+      :host {
+        --surface: #1c1c1f;
+        --surface-secondary: #26262b;
+        --badge-bg: #26262b;
+        --text: #f3f3f5;
+        --text-secondary: #9b9ba6;
+        --text-note: #c4c4cc;
+        --good: #8fceab;
+        --warn: #e2c36a;
+        --line: #2e2e34;
+        --hover: #2f2f37;
+        --icon-hover: #2a2a30;
+        --line-accent: #d97757;
+        --shadow: 0 4px 16px rgba(0, 0, 0, 0.36);
+      }
+    }
     :host([data-inline]) { display: inline-flex; vertical-align: middle; margin-left: 8px; }
     .wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 6px 0 2px; }
-    .chip { display: inline-flex; align-items: center; border: 1px solid currentColor; border-radius: 9999px; padding: 0 7px; font-size: 11px; line-height: 1.7; white-space: nowrap; color: #858995; }
-    .chip.good { color: #2f6f4e; }
-    .chip.warn { color: #8a6a12; }
-    .badge { display: inline-flex; align-items: center; border-radius: 9999px; background: #f2f3f6; color: #5d616c; padding: 0 7px; font-size: 11px; line-height: 1.85; white-space: nowrap; }
-    .btn { font: inherit; font-size: 12px; color: #20222b; background: #f7f7f9; border: 0; box-shadow: inset 0 0 0 1px #e1e3e9; border-radius: 10px; padding: 3px 10px; white-space: nowrap; cursor: pointer; }
-    .btn:hover { background: #eef0f3; }
+    .chip { display: inline-flex; align-items: center; border: 1px solid currentColor; border-radius: 9999px; padding: 0 7px; font-size: 11px; line-height: 1.7; white-space: nowrap; color: var(--text-secondary); }
+    .chip.good { color: var(--good); }
+    .chip.warn { color: var(--warn); }
+    .badge { display: inline-flex; align-items: center; border-radius: 9999px; background: var(--badge-bg); color: var(--text-note); padding: 0 7px; font-size: 11px; line-height: 1.85; white-space: nowrap; }
+    .btn { font: inherit; font-size: 12px; color: var(--text); background: var(--surface-secondary); border: 0; box-shadow: inset 0 0 0 1px var(--line); border-radius: 10px; padding: 3px 10px; white-space: nowrap; cursor: pointer; }
+    .btn:hover { background: var(--hover); }
     .btn:disabled { opacity: 0.45; cursor: default; }
-    .btn:focus-visible, .icon:focus-visible { outline: 2px solid #20222b; outline-offset: 2px; }
-    .status { font-size: 11.5px; color: #8a6a12; margin-left: 6px; }
-    .status.good { color: #2f6f4e; }
-    .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; background: #ffffff; border-radius: 12px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.06); padding: 6px 8px 6px 10px; margin: 12px 0; font-size: 13px; }
-    .bar label { color: #5d616c; font-size: 12px; }
-    .bar .grow { flex: 1; min-width: 0; }
+    .btn:focus-visible, .icon:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+    .status { font-size: 11.5px; color: var(--warn); margin-left: 6px; }
+    .status.good { color: var(--good); }
+    .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; background: var(--surface); color: var(--text); border-radius: 12px; box-shadow: var(--shadow), inset 0 0 0 1px var(--line); padding: 6px 8px 6px 10px; margin: 12px 0; font-size: 13px; }
+    .bar label { color: var(--text-note); font-size: 12px; }
+    .bar-note { color: var(--text-secondary); font-size: 11.5px; }
+    .bar .grow { flex: 1; min-width: 0; font-size: 12px; color: var(--text-note); }
     .bar svg.mark { width: 20px; height: 20px; flex: none; }
-    select { font: inherit; color: #20222b; background: #f7f7f9; border: 0; border-radius: 10px; padding: 5px 10px; }
-    select:focus-visible { outline: 2px solid #a6361f; outline-offset: 2px; }
-    .icon { width: 28px; height: 28px; display: inline-grid; place-items: center; border: 0; border-radius: 9999px; background: transparent; color: #858995; cursor: pointer; padding: 0; }
-    .icon:hover { background: #f4f5f8; color: #20222b; }
+    select { font: inherit; color: var(--text); background: var(--surface-secondary); border: 0; box-shadow: inset 0 0 0 1px var(--line); border-radius: 10px; padding: 5px 10px; }
+    select:focus-visible { outline: 2px solid var(--line-accent); outline-offset: 2px; }
+    .icon { width: 28px; height: 28px; display: inline-grid; place-items: center; border: 0; border-radius: 9999px; background: transparent; color: var(--text-secondary); cursor: pointer; padding: 0; }
+    .icon:hover { background: var(--icon-hover); color: var(--text); }
     .icon svg { width: 16px; height: 16px; }
   `;
   const SVG = "http://www.w3.org/2000/svg";
@@ -177,16 +214,16 @@
   }
 
   function registerButton(id, status) {
-    const button = el("button", "btn", "LibMan に登録");
+    const button = el("button", "btn", "VRCLibMan に登録");
     button.type = "button";
     button.addEventListener("click", async (event) => {
       if (!event.isTrusted) return;
       button.disabled = true;
       status.className = "status";
-      status.textContent = "LibMan を開いています…";
+      status.textContent = "VRCLibMan を開いています…";
       try {
         const result = await send({ type: "import-product", boothId: id });
-        status.textContent = result?.error || "LibMan へ送りました";
+        status.textContent = result?.error || "VRCLibMan へ送りました";
         status.className = result?.error ? "status" : "status good";
         if (!result?.error) refresh();
       } catch {
@@ -257,6 +294,7 @@
       label.htmlFor = select.id;
       const status = el("span", "grow");
       status.setAttribute("role", "status");
+      const note = el("span", "bar-note", "未登録・対応不明の商品は表示したままにします");
       const again = el("button", "icon");
       again.type = "button";
       again.setAttribute("aria-label", "状態を更新");
@@ -267,7 +305,7 @@
         selected = select.value;
         applyFilter();
       });
-      box.append(brandMark(), label, select, status, again);
+      box.append(brandMark(), label, select, status, note, again);
       made.root.append(box);
       bar = { ...made, select, status };
     }
@@ -316,7 +354,7 @@
     if (connected && api.saved(row, info.id)) {
       parts.push(el("span", "chip good", "保存記録あり"));
     } else if (pageState.routeDownloads) {
-      const button = el("button", "btn", "LibMan で取得");
+      const button = el("button", "btn", "VRCLibMan で取得");
       button.type = "button";
       button.addEventListener("click", async (event) => {
         if (!event.isTrusted) return;
@@ -457,9 +495,9 @@
     if (!id) return;
     send({ type: "remember-download", downloadableId: id }).catch(() => {});
     if (!pageState.paired) return;
-    showFileStatus(anchor, "LibMan を開いています…");
+    showFileStatus(anchor, "VRCLibMan を開いています…");
     send({ type: "import-download", downloadableId: id })
-      .then((result) => showFileStatus(anchor, result?.error || "LibMan へ送りました", !result?.error))
+      .then((result) => showFileStatus(anchor, result?.error || "VRCLibMan へ送りました", !result?.error))
       .catch(() => showFileStatus(anchor, "拡張機能を更新した場合はページを再読み込みしてください"));
   }, true);
 

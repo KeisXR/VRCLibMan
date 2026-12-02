@@ -494,7 +494,7 @@ async function onResult(message) {
   }
 }
 
-// ---- ページからの登録（ダウンロードリンク、「LibMan に登録」） ----
+// ---- ページからの登録（ダウンロードリンク、「VRCLibMan に登録」） ----
 
 async function importSelected(tabId, pick) {
   const tab = await chrome.tabs.get(tabId);
