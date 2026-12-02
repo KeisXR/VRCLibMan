@@ -1,0 +1,221 @@
+//! 「プロジェクト同期」と、ウィンドウを閉じたとき・終了するとき・トレイ（docs/project-sync.md の段階 5）。
+//!
+//! 閉じたときの動き（`presence.rs`）は変えない。バックグラウンド動作がオフなら閉じると終了して同期も止まり、
+//! オンなら窓だけが消えて同期は続く。ここが足すのは次の 3 つだけで、どれもこの機能がオンの間だけ働く。
+//!
+//! - `hold_first_close`: バックグラウンド動作がオフで、同期がオンのプロジェクトがあるとき、
+//!   **初めて**閉じたときだけ閉じるのを止め、画面に「閉じると同期も止まる」を出させる。
+//!   覚えるのは設定の行 [`CLOSE_TOLD_KEY`]（端末ごと。データ移行には載せない）で、止めた時点で
+//!   メモリにも立てるので、2 回目からは（画面が応えなくても）必ず閉じる。
+//! - `spawn_tray_loop`: Windows と macOS で、トレイがあるときだけ、トレイのヒントにエンジンの
+//!   まとめ（`同期済み 1 件` など）を足す。オフにすると元のヒントに戻す。Linux のトレイには触れない。
+//! - `shutdown`: 本当に終了するとき（`RunEvent::Exit`）、同期のハブを止める。動いている 1 周を
+//!   待つことがあるので、[`EXIT_WAIT`] だけ待って先に進む（終了は止めない）。
+
+use std::sync::atomic::Ordering;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use rusqlite::Connection;
+use tauri::{AppHandle, Emitter, Manager, Runtime};
+
+use super::ProjectSyncState;
+use crate::db;
+
+/// 初めて閉じたときの案内を出したか。端末ごとの設定で、データ移行には載せない
+/// （`sync_meta::config_entries` に足さない）。
+pub(crate) const CLOSE_TOLD_KEY: &str = "project_sync_close_told";
+/// 画面に「閉じると同期も止まる」を出させるイベント。
+pub(crate) const CLOSE_EVENT: &str = "project-sync-close-notice";
+/// 終了するとき、同期のハブが止まるのを待つ長さ。過ぎたら待たずに終了する。
+pub(crate) const EXIT_WAIT: Duration = Duration::from_secs(3);
+/// トレイのヒントを読み直す間隔。
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+const TRAY_EVERY: Duration = Duration::from_secs(5);
+
+pub(crate) fn close_told(connection: &Connection) -> Result<bool, String> {
+    Ok(db::setting(connection, CLOSE_TOLD_KEY)?.as_deref() == Some("1"))
+}
+
+pub(crate) fn save_close_told(connection: &Connection) -> Result<(), String> {
+    db::set_setting(connection, CLOSE_TOLD_KEY, "1")
+}
+
+/// 初めて閉じたときに止めるか（純粋な判断）。バックグラウンド動作で窓だけ消えるときは止めない
+/// （呼ぶ側の `presence.rs` は終了するときにだけ呼ぶ）。
+pub(crate) fn should_hold_close(feature_on: bool, syncing_projects: usize, told: bool) -> bool {
+    feature_on && syncing_projects > 0 && !told
+}
+
+/// `presence::handle_main_close` の「終了する」側から呼ぶ。止めるときは true を返し、呼んだ側が
+/// `prevent_close` する。オフの間・案内済み・同期がオンのプロジェクトが無いときは false
+/// （いつもどおり終了する）。DB は読まない（案内済みかはメモリに持つ）。
+pub(crate) fn hold_first_close<R: Runtime>(app: &AppHandle<R>) -> bool {
+    let Some(state) = app.try_state::<ProjectSyncState>() else {
+        return false;
+    };
+    if state.close_told.load(Ordering::SeqCst) {
+        return false;
+    }
+    let Some(service) = state.current() else {
+        return false;
+    };
+    let syncing = service.statuses().len();
+    drop(service);
+    if !should_hold_close(true, syncing, false) {
+        return false;
+    }
+    // 先にメモリに立てる。画面が応えなくても、次に閉じたときは終了する。
+    if state.close_told.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        if let Some(app_state) = handle.try_state::<crate::AppState>()
+            && let Ok(connection) = app_state.db.lock()
+            && let Err(error) = save_close_told(&connection)
+        {
+            eprintln!("{error}");
+        }
+    });
+    let _ = app.emit_to("main", CLOSE_EVENT, ());
+    crate::presence::show_main_later(app);
+    true
+}
+
+/// 案内の「このまま閉じる」。メイン画面を閉じ直す（案内済みなので、いつもの終了の処理が動く）。
+#[tauri::command]
+pub async fn project_sync_close_window(view: tauri::Webview, app: AppHandle) -> Result<(), String> {
+    if view.label() != "main" {
+        return Err(super::NOT_MAIN.into());
+    }
+    if let Some(window) = app.get_window(crate::presence::MAIN_WINDOW) {
+        window
+            .close()
+            .map_err(|_| "ウィンドウを閉じられませんでした".to_string())?;
+    }
+    Ok(())
+}
+
+/// トレイのヒント。
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub(crate) fn tray_tooltip(label: Option<&str>) -> String {
+    match label {
+        Some(label) if !label.is_empty() => {
+            format!(
+                "{}（プロジェクト同期：{label}）",
+                crate::presence::TRAY_TOOLTIP
+            )
+        }
+        _ => crate::presence::TRAY_TOOLTIP.to_string(),
+    }
+}
+
+/// オンの間、トレイのヒントにエンジンのまとめを出す（Windows・macOS だけ）。送り手を捨てると、
+/// 元のヒントに戻して抜ける。トレイが無い（バックグラウンド動作がオフ）ときは何もしない。
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn spawn_tray_loop(
+    app: &AppHandle,
+    service: std::sync::Weak<vcc_git_sync::service::AppService>,
+) -> Option<mpsc::Sender<()>> {
+    use std::sync::mpsc::RecvTimeoutError;
+    let (stop, stopped) = mpsc::channel::<()>();
+    let app = app.clone();
+    std::thread::Builder::new()
+        .name("project-sync-tray".into())
+        .spawn(move || {
+            loop {
+                let label = service.upgrade().map(|service| {
+                    let statuses = service.statuses();
+                    service.tray(statuses.len()).label
+                });
+                let Some(label) = label else {
+                    break;
+                };
+                if let Some(tray) = app.tray_by_id(crate::presence::TRAY_ID) {
+                    let _ = tray.set_tooltip(Some(tray_tooltip(Some(&label))));
+                }
+                match stopped.recv_timeout(TRAY_EVERY) {
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
+                }
+            }
+            if let Some(tray) = app.tray_by_id(crate::presence::TRAY_ID) {
+                let _ = tray.set_tooltip(Some(tray_tooltip(None)));
+            }
+        })
+        .ok()?;
+    Some(stop)
+}
+
+/// Linux のトレイ（`presence_linux.rs`）には触れない。
+#[cfg(target_os = "linux")]
+pub(crate) fn spawn_tray_loop(
+    _app: &AppHandle,
+    _service: std::sync::Weak<vcc_git_sync::service::AppService>,
+) -> Option<mpsc::Sender<()>> {
+    None
+}
+
+/// `presence::handle_run_event` の `RunEvent::Exit` から。同期のハブを止める。オフなら何もしない。
+/// `stop()` は動いている 1 周（Git の送受信）が終わるまで待つので、別のスレッドで呼び、
+/// [`EXIT_WAIT`] を過ぎたら待たずに終了へ進む（そのときはプロセスの終わりで 1 周が打ち切られる。
+/// 段階 4 までの、何も止めずに終了していたときと同じで、エンジンは次の起動でやり直す）。
+pub(crate) fn shutdown<R: Runtime>(app: &AppHandle<R>) {
+    let Some(state) = app.try_state::<ProjectSyncState>() else {
+        return;
+    };
+    state.shut_down_within(EXIT_WAIT);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_close_is_held_only_while_syncing_and_not_yet_told() {
+        assert!(should_hold_close(true, 1, false));
+        assert!(!should_hold_close(false, 1, false), "feature off");
+        assert!(!should_hold_close(true, 0, false), "no project syncing");
+        assert!(!should_hold_close(true, 2, true), "told once already");
+    }
+
+    #[test]
+    fn the_close_notice_is_remembered_on_this_device_only() {
+        let connection = db::open_memory().unwrap();
+        assert!(!close_told(&connection).unwrap());
+        save_close_told(&connection).unwrap();
+        assert!(close_told(&connection).unwrap());
+        let settings = db::settings(&connection).unwrap();
+        assert!(
+            crate::sync_meta::config_entries(&settings)
+                .iter()
+                .all(|(key, _, _)| *key != CLOSE_TOLD_KEY),
+            "not carried by the data migration export"
+        );
+    }
+
+    #[test]
+    fn a_held_close_never_holds_twice_and_feature_off_never_holds() {
+        let app = tauri::test::mock_app();
+        app.manage(ProjectSyncState::default());
+        // Off: no service, the close goes through.
+        assert!(!hold_first_close(app.handle()));
+        let state = app.state::<ProjectSyncState>();
+        state.close_told.store(true, Ordering::SeqCst);
+        assert!(
+            !hold_first_close(app.handle()),
+            "told: the close goes through"
+        );
+    }
+
+    #[test]
+    fn the_tray_tooltip_adds_the_summary_and_restores_the_plain_one() {
+        assert_eq!(
+            tray_tooltip(Some("同期済み 1 件")),
+            "VRCLibMan（プロジェクト同期：同期済み 1 件）"
+        );
+        assert_eq!(tray_tooltip(Some("")), "VRCLibMan");
+        assert_eq!(tray_tooltip(None), "VRCLibMan");
+    }
+}

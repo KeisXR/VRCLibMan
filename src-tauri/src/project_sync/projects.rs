@@ -51,6 +51,9 @@ pub struct ProjectSyncSnapshot {
     pub running: bool,
     /// 同期を始められなかったときのエンジンの文。
     pub start_error: Option<String>,
+    /// バックグラウンド動作が効いている（窓を閉じても同期が続く）。オフなら、タブに
+    /// 「閉じると同期も止まる」を出す。
+    pub background_mode: bool,
 }
 
 /// 切り替え・移動の結果と、そのあとの一覧。
@@ -139,6 +142,7 @@ fn snapshot(service: &AppService, start_error: Option<String>) -> ProjectSyncSna
         detail: tray.detail,
         running: service.is_running(),
         start_error,
+        background_mode: false,
     }
 }
 
@@ -175,11 +179,19 @@ pub async fn project_sync_projects(
 /// 同期の状態と知らせ。画面が数秒ごとに読む（Git もネットワークも使わない）。
 #[tauri::command]
 pub async fn project_sync_sync_status(
+    app: tauri::AppHandle,
     sync: State<'_, ProjectSyncState>,
 ) -> Result<ProjectSyncSnapshot, String> {
     let service = sync.require()?;
     let start_error = sync.start_error();
-    blocking(move || Ok(snapshot(&service, start_error))).await
+    let background_mode = crate::presence::background_mode_enabled(&app);
+    blocking(move || {
+        Ok(ProjectSyncSnapshot {
+            background_mode,
+            ..snapshot(&service, start_error)
+        })
+    })
+    .await
 }
 
 /// 知らせを消す。`id` が無いときはすべて。

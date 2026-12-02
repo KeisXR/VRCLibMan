@@ -182,6 +182,13 @@ const POWERSHELL_APP_ID: &str =
 
 #[cfg(windows)]
 fn show(app: &AppHandle, title: &str, body: &str) -> Result<(), String> {
+    show_toast(app, &toast_xml(title, body))
+}
+
+/// Shows a prepared toast under the app's identity. Also used by the 「プロジェクト同期」
+/// notifications (`project_sync/notify.rs`), whose toasts open their own URL.
+#[cfg(windows)]
+pub(crate) fn show_toast(app: &AppHandle, xml: &str) -> Result<(), String> {
     use windows::Data::Xml::Dom::XmlDocument;
     use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
     use windows::core::HSTRING;
@@ -197,9 +204,7 @@ fn show(app: &AppHandle, title: &str, body: &str) -> Result<(), String> {
     };
     let failed = |error: windows::core::Error| error.message().to_string();
     let document = XmlDocument::new().map_err(failed)?;
-    document
-        .LoadXml(&HSTRING::from(toast_xml(title, body)))
-        .map_err(failed)?;
+    document.LoadXml(&HSTRING::from(xml)).map_err(failed)?;
     let toast = ToastNotification::CreateToastNotification(&document).map_err(failed)?;
     ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id))
         .and_then(|notifier| notifier.Show(&toast))
@@ -209,12 +214,19 @@ fn show(app: &AppHandle, title: &str, body: &str) -> Result<(), String> {
 /// A Windows toast that opens `OPEN_URL` when clicked, on screen or in the Action Center.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn toast_xml(title: &str, body: &str) -> String {
+    toast_xml_launching(title, body, OPEN_URL)
+}
+
+/// A Windows toast that opens `launch` when clicked.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn toast_xml_launching(title: &str, body: &str, launch: &str) -> String {
+    let launch = escape(launch);
     let lines = std::iter::once(title)
         .chain(body.lines())
         .map(|line| format!("<text>{}</text>", escape(line)))
         .collect::<String>();
     format!(
-        r#"<toast activationType="protocol" launch="{OPEN_URL}"><visual><binding template="ToastGeneric">{lines}</binding></visual></toast>"#
+        r#"<toast activationType="protocol" launch="{launch}"><visual><binding template="ToastGeneric">{lines}</binding></visual></toast>"#
     )
 }
 

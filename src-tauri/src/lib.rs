@@ -202,13 +202,15 @@ pub fn run() {
             }
             let handle = app.handle().clone();
             app.deep_link().on_open_url(move |event| {
-                let ours = event
-                    .urls()
+                let urls = event.urls();
+                let ours = urls
                     .iter()
                     .any(|url| url.as_str().to_ascii_lowercase().starts_with("vrclibman:"));
                 if ours {
                     presence::show_main_later(&handle);
                 }
+                // 「プロジェクト同期」の通知を押したとき（覚えている番号の URL だけ。オフなら何もしない）。
+                project_sync::notify::open_urls(&handle, urls.iter().map(|url| url.as_str()));
             });
             let (background_mode, launch_at_login, left) = {
                 let state = app.state::<AppState>();
@@ -466,6 +468,8 @@ pub fn run() {
             project_sync::resolve::project_sync_history,
             project_sync::resolve::project_sync_restore_view,
             project_sync::resolve::project_sync_restore_apply,
+            project_sync::notify::project_sync_take_route,
+            project_sync::background::project_sync_close_window,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

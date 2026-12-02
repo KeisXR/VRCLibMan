@@ -137,6 +137,8 @@ function snapshot(): ProjectSyncSnapshot {
     detail: "競合しています。一覧を開いて、ファイルごとにどちらを採用するか選んでください",
     running: true,
     startError: null,
+    // 見本の設定は「バックグラウンドで動作」がオフ（タブに「閉じると同期も止まる」が出る）。
+    backgroundMode: false,
   };
 }
 
@@ -268,6 +270,8 @@ export function previewProjectSyncDispatch(command: string, args: Record<string,
     if (preview.enabled) resetNotices();
     return { value: { enabled: preview.enabled } satisfies ProjectSyncStatus };
   }
+  // 本物と同じく、押された OS の通知の行き先はオフの間も null（見本には通知が無い）。
+  if (command === "project_sync_take_route") return { value: null };
   if (!preview.enabled) {
     throw new Error("プロジェクト同期はオフです。設定の「Unity」→「プロジェクト同期」をオンにしてください");
   }
@@ -319,6 +323,8 @@ export function previewProjectSyncDispatch(command: string, args: Record<string,
     case "project_sync_recover_open":
     case "project_sync_restore_apply":
       throw new Error(PREVIEW_ONLY_PROJECTS);
+    case "project_sync_close_window":
+      throw new Error(PREVIEW_ONLY);
     default:
       return null;
   }

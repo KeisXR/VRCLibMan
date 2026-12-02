@@ -6,7 +6,9 @@
 //! オフにすると止めて（`stop()`）捨てる。
 //!
 //! サーバーとの登録（合言葉・接続の文字列）はこのファイル、プロジェクトの一覧・同期・受け取りは
-//! `project_sync/projects.rs`、競合の解決・復帰・履歴から戻す操作は `project_sync/resolve.rs`。同期はアプリのプロセスが動いている間だけ行う（常駐は後の段階）。
+//! `project_sync/projects.rs`、競合の解決・復帰・履歴から戻す操作は `project_sync/resolve.rs`、
+//! OS の通知は `project_sync/notify.rs`、閉じたとき・終了・トレイのヒントは `project_sync/background.rs`。
+//! 同期はアプリのプロセスが動いている間だけ行う（バックグラウンド動作がオンなら、窓を閉じても続く）。
 //! エンジンの `spawn_off_retry_loop` は止める手段が無く、オン・オフのたびにスレッドが残るので使わない。
 //! 代わりに、同じ公開の `AppService::retry_off_releases` を、オフで止まる自前の小さなループで呼ぶ。
 //!
@@ -14,9 +16,12 @@
 //! 既存のデータ移行（`sync_export.rs` / `sync_meta.rs` / `remote_sync.rs`）とは別物で、混ぜない。
 //! 合言葉・トークン・接続の文字列は、ログにもエラーの文にも出さない。
 
+pub(crate) mod background;
+pub(crate) mod notify;
 pub(crate) mod projects;
 pub(crate) mod resolve;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, Once, Weak};
 use std::time::{Duration, Instant};
@@ -32,7 +37,7 @@ use crate::AppState;
 use crate::db;
 
 /// 同期の知らせ（競合・ロック・オフライン・エラー）が届いたときにメイン画面へ送るイベント。
-/// 中身はエンジンの `SyncNotice` のまま。画面は一覧を読み直す。OS の通知はまだ出さない。
+/// 中身はエンジンの `SyncNotice` のまま。画面は一覧を読み直す。OS の通知は `notify.rs` が選んで出す。
 pub(crate) const NOTICE_EVENT: &str = "project-sync-notice";
 
 /// `library.sqlite` の設定の行。端末ごとの設定で、データ移行には載せない
@@ -51,10 +56,16 @@ const TOOL_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 pub struct ProjectSyncState {
     service: Mutex<Option<Arc<AppService>>>,
     /// いまの `AppService` の、オフにしたプロジェクトのロック解放をやり直すループ。送り手を捨てると止まる。
-    /// ロックの順は `service` → `retry` → `start_error`。
+    /// ロックの順は `service` → `retry` → `start_error` → `tray` → `notify`。
     retry: Mutex<Option<mpsc::Sender<()>>>,
     /// 同期を始められなかったときのエンジンの文。画面にそのまま出す。
     start_error: Mutex<Option<String>>,
+    /// トレイのヒントを更新するループ（Windows・macOS）。送り手を捨てると元のヒントに戻して止まる。
+    tray: Mutex<Option<mpsc::Sender<()>>>,
+    /// OS の通知を出した知らせと、押したときの行き先（`notify.rs`）。オフにすると空に戻す。
+    notify: Mutex<notify::Ledger>,
+    /// 初めて閉じたときの案内を出したか（`background.rs`）。オンにしたときに設定から読む。
+    close_told: AtomicBool,
 }
 
 fn unpoisoned<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -118,11 +129,40 @@ impl ProjectSyncState {
             // 送り手を捨てると、やり直しのループは待っている途中でも抜ける。
             unpoisoned(&self.retry).take();
             unpoisoned(&self.start_error).take();
+            // トレイのヒントのループも同じく（元のヒントに戻して抜ける）。
+            unpoisoned(&self.tray).take();
+            *unpoisoned(&self.notify) = notify::Ledger::default();
             slot.take()
         };
         if let Some(service) = taken {
             service.stop();
         }
+    }
+
+    /// 終了するとき（`background::shutdown`）。オフにするのと同じく止めて捨てるが、`stop()` は別の
+    /// スレッドで呼び、`limit` を過ぎたら待たずに戻る。止められたら true。
+    fn shut_down_within(&self, limit: Duration) -> bool {
+        if self.current().is_none() {
+            return true;
+        }
+        let (done, finished) = mpsc::channel::<()>();
+        // `turn_off` は `&self` を借りるので、スレッドへは `AppService` だけを渡す。
+        let taken = {
+            let mut slot = self.slot();
+            unpoisoned(&self.retry).take();
+            unpoisoned(&self.tray).take();
+            slot.take()
+        };
+        let Some(service) = taken else {
+            return true;
+        };
+        let spawned = std::thread::Builder::new()
+            .name("project-sync-exit".into())
+            .spawn(move || {
+                service.stop();
+                let _ = done.send(());
+            });
+        spawned.is_ok() && finished.recv_timeout(limit).is_ok()
     }
 }
 
@@ -168,7 +208,9 @@ fn new_service(app: &AppHandle) -> AppService {
         std::env::current_exe().unwrap_or_default(),
     )
     .with_notice_hook(Arc::new(move |notice: SyncNotice| {
+        // 窓が無い（常駐中・ログイン時の起動）ときは届く先が無いだけで、害は無い。
         let _ = hook_app.emit_to("main", NOTICE_EVENT, &notice);
+        notify::queue(&hook_app, &notice);
     }))
 }
 
@@ -211,10 +253,30 @@ fn apply(state: &ProjectSyncState, on: bool, make: impl FnOnce() -> AppService) 
 /// アプリの中での切り替え。オンのときだけ、先に `PATH` を整える。ディスク・Git を読み、
 /// オフでは動いている同期の 1 周を待つことがあるので、UI スレッドの外で呼ぶ。
 fn switch(app: &AppHandle, on: bool) {
+    let state = app.state::<ProjectSyncState>();
     if on {
         prepare_tool_dirs();
+        // 初めて閉じたときの案内を出したか（閉じるときに DB を読まないよう、ここで読んでおく）。
+        let told = app
+            .try_state::<AppState>()
+            .and_then(|app_state| {
+                let connection = app_state.db.lock().ok()?;
+                background::close_told(&connection).ok()
+            })
+            .unwrap_or(false);
+        state.close_told.store(told, Ordering::SeqCst);
     }
-    apply(&app.state::<ProjectSyncState>(), on, || new_service(app));
+    apply(&state, on, || new_service(app));
+    if on {
+        // `turn_off` と同じ順（`service` → `tray`）でロックし、オフにされた後には作らない。
+        let slot = state.slot();
+        if let Some(service) = slot.as_ref() {
+            let mut tray = unpoisoned(&state.tray);
+            if tray.is_none() {
+                *tray = background::spawn_tray_loop(app, Arc::downgrade(service));
+            }
+        }
+    }
 }
 
 /// 起動時。設定がオンのときだけ `AppService` を作り、同期を裏で始める（起動を待たせない）。
@@ -551,6 +613,67 @@ mod tests {
         assert_eq!(state.require().err().unwrap(), DISABLED);
         // The hub is stopped and the service (with its retry loop) is gone.
         wait_dropped(&weak);
+    }
+
+    #[test]
+    fn exiting_stops_the_hub_within_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = ProjectSyncState::default();
+        assert!(
+            state.shut_down_within(Duration::from_millis(10)),
+            "off: nothing to stop"
+        );
+        apply(&state, true, || isolated_service(dir.path()));
+        let weak = Arc::downgrade(&state.require().unwrap());
+        assert!(state.shut_down_within(background::EXIT_WAIT));
+        assert!(state.current().is_none());
+        assert!(unpoisoned(&state.retry).is_none());
+        wait_dropped(&weak);
+    }
+
+    #[test]
+    fn switching_off_forgets_notified_notices_and_routes() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = ProjectSyncState::default();
+        apply(&state, true, || isolated_service(dir.path()));
+        let token = unpoisoned(&state.notify).remember("#/project-sync".into());
+        apply(&state, false, || panic!("not built when switching off"));
+        assert!(!unpoisoned(&state.notify).open(token));
+        assert!(unpoisoned(&state.tray).is_none());
+    }
+
+    /// `presence.rs` keeps its close and tray logic; this feature only adds two calls into
+    /// `project_sync/background.rs`, and the tray keeps its menu.
+    #[test]
+    fn presence_is_only_extended_by_the_hooks() {
+        let source = include_str!("presence.rs").replace("\r\n", "\n");
+        let code = &source[..source.find("#[cfg(test)]").unwrap()];
+        assert_eq!(
+            code.matches("project_sync").count(),
+            2,
+            "only the two hooks"
+        );
+        assert!(code.contains(
+            "            if crate::project_sync::background::hold_first_close(app) {\n                api.prevent_close();\n                return;\n            }\n"
+        ));
+        assert!(code.contains(
+            "    if let tauri::RunEvent::Exit = event {\n        // 「プロジェクト同期」の同期を止める（オフなら何もしない。待つのは長くても数秒）。\n        crate::project_sync::background::shutdown(app);\n    }\n"
+        ));
+        // The hold sits only on the quitting side, not on the background side.
+        let quit = &code[code.find("CloseDecision::Quit => {").unwrap()..];
+        let keep = quit
+            .find("CloseDecision::DestroyWindowKeepProcess => {")
+            .unwrap();
+        assert!(quit[..keep].contains("hold_first_close"));
+        assert!(!quit[keep..].contains("hold_first_close"));
+        // The tray menu is still 「開く」「終了」.
+        assert!(code.contains(r#"MenuItem::with_id(app, "tray-open", "開く""#));
+        assert!(code.contains(r#"MenuItem::with_id(app, "tray-quit", "終了""#));
+        assert!(code.contains(".tooltip(TRAY_TOOLTIP)"));
+        assert!(code.contains(r#"pub(crate) const TRAY_TOOLTIP: &str = "VRCLibMan";"#));
+        // Linux's tray is untouched.
+        let linux = include_str!("presence_linux.rs");
+        assert!(!linux.contains("project_sync"));
     }
 
     #[test]

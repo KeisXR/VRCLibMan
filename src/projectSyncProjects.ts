@@ -82,6 +82,8 @@ export interface ProjectSyncSnapshot {
   detail: string;
   running: boolean;
   startError: string | null;
+  /** バックグラウンド動作が効いている（窓を閉じても同期が続く）。 */
+  backgroundMode: boolean;
 }
 
 export interface ProjectSyncMutation {

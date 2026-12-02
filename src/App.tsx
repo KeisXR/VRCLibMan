@@ -12,6 +12,8 @@ import { AgentPermissionsPage } from "./pages/AgentPermissionsPage";
 import { WorldsPage } from "./pages/WorldsPage";
 import { ProjectsPage } from "./pages/ProjectsPage";
 import { ProjectSyncPage } from "./pages/ProjectSyncPage";
+import { ProjectSyncCloseNotice } from "./components/projectSync/ProjectSyncCloseNotice";
+import { useProjectSyncRoute } from "./projectSyncBackground";
 import { ProjectDetailPage } from "./pages/ProjectDetailPage";
 import { AssetsPage } from "./pages/AssetsPage";
 import { SearchPage } from "./pages/SearchPage";
@@ -371,6 +373,8 @@ export default function App() {
   useEffect(() => {
     if (projectSyncEnabled === false && route.page === "project-sync") window.location.hash = "#/";
   }, [projectSyncEnabled, route.page]);
+  // OS の通知を押したときの行き先（オンのときだけ聞く）。
+  useProjectSyncRoute(projectSyncEnabled === true);
 
   useEffect(() => {
     let cancelled = false;
@@ -612,6 +616,7 @@ export default function App() {
     <RightPanelProvider value={rightPanel}>
       <BrowserAutoClassification railInset={railInset} />
       <AssetUpdatePrompt />
+      <ProjectSyncCloseNotice enabled={projectSyncEnabled === true} />
       {unityOpen.dialog}
       {setupComplete === false && (
         <SetupWizard

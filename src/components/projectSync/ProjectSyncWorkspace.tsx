@@ -15,7 +15,9 @@ import {
   type ProjectSyncSnapshot,
   type ProjectSyncSwitchOff,
 } from "../../projectSyncProjects";
+import { CLOSE_STOPS_SYNC_NOTE, closeStopsSync } from "../../projectSyncBackground";
 import { errorText } from "../../ui";
+import { SettingsLink } from "../SettingsLink";
 import { ProjectSyncConflict, type ProjectSyncResolveDeps } from "./ProjectSyncConflict";
 import { ProjectSyncEngineSettings } from "./ProjectSyncEngineSettings";
 import { ProjectSyncHistory } from "./ProjectSyncHistory";
@@ -395,12 +397,18 @@ export function ProjectSyncWorkspace({ focus }: { focus: string | null }) {
         <header>
           <h2 id="project-sync-projects-title">プロジェクト</h2>
           <p>
-            ALCOM / VCC の一覧と、手動で足したフォルダです。スイッチをオンにしたプロジェクトは、VRCLibMan が動いている間、変更を見つけて自動で送り、定期的に取得します（終了すると止まります）。Unity が開いている間は何もしません。
+            ALCOM / VCC の一覧と、手動で足したフォルダです。スイッチをオンにしたプロジェクトは、VRCLibMan が動いている間、変更を見つけて自動で送り、定期的に取得します（終了すると止まります。「バックグラウンドで動作」がオンなら、ウィンドウを閉じても続きます）。Unity が開いている間は何もしません。
           </p>
         </header>
         <p className="note-strong" id="project-sync-unity-note">
           既存の「Unityで開く」（プロジェクトの画面など）は、開く前に同期しません。同期してから開くときは、この一覧の「同期してから Unity を開く」を使ってください。
         </p>
+        {closeStopsSync(snap, rows) && (
+          <div className="project-sync-close-note" id="project-sync-close-note">
+            <p className="note-strong">{CLOSE_STOPS_SYNC_NOTE}</p>
+            <SettingsLink section="settings-startup">起動と常駐の設定を開く</SettingsLink>
+          </div>
+        )}
         {snap?.startError && (
           <p className="note-strong error-text" role="alert" id="project-sync-start-error">{`同期を始められませんでした。${snap.startError}`}</p>
         )}
