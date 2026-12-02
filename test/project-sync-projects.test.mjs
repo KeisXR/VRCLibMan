@@ -1,0 +1,524 @@
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import test from "node:test";
+import { parseHTML } from "linkedom";
+import { createServer } from "vite";
+
+// 「プロジェクト同期」の一覧・同期・受け取り（段階 3、docs/project-sync.md）。
+// 値はすべて架空のもの（forgejo.example.test / alice / MyWorld / pc-a）。同期エンジンの画面の
+// テスト（vcc-git-sync の apps/desktop/ui/app.test.cjs）のうち、この段階に当てはまるものを写している。
+
+const delay = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+function setupDom(url = "http://127.0.0.1:1420/#/project-sync") {
+  const { window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+  window.location = new URL(url);
+  window.history = { replaceState: (_state, _title, next) => { if (next) window.location.hash = next; } };
+  window.confirm = () => true;
+  for (const name of ["window", "document", "location", "HTMLElement", "HTMLInputElement", "Event", "CustomEvent", "EventTarget"]) {
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: window[name] });
+  }
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { userAgent: "test" } });
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  return window;
+}
+
+const ROOT = "C:\\Example\\UnityProjects";
+const SANDBOX = "C:\\Example\\vcc-git-sync-projects";
+
+function row(name, folder, overrides = {}) {
+  const path = `${folder}\\${name}`;
+  return {
+    path, normalized_path: path.toLowerCase(), name, source: "alcom", source_label: "ALCOM", registration: "unmanaged",
+    list_label: "", enabled: false, stored: false, stored_enabled: false, switch_enabled: false, switch_reason: "",
+    can_disable: false, can_remove: false, sandbox: false, real_project: false, in_place: false, repo_ready: false,
+    folder_exists: true, record_only: false, remote: null, project_id: null, onboard: "", unpushed: 0,
+    release_pending: false, can_relocate: false, ...overrides,
+  };
+}
+
+function registry(projects) {
+  return {
+    config_path: "", vcc_root: "", message: "", used_source: null, warnings: [], projects,
+    tray: { label: "", detail: "", enabled_count: 0 }, config_readable: true, config_writable: true,
+  };
+}
+
+function status(path, name, state, overrides = {}) {
+  return {
+    path, name, state, phase: "", message: "", dirty: false, unity_running: false, unity_source: "",
+    unity_process_check: "ok", last_run: null, last_ok: null, ...overrides,
+  };
+}
+
+function snapshot(projects, notices = []) {
+  return { projects, notices, label: "同期オン 1 件", detail: "状態を確認しています", running: true, startError: null };
+}
+
+function plan(overrides = {}) {
+  return {
+    folder_name: "MyAvatar", repo_name: "MyAvatar", owner: "alice", can_run: true,
+    files: 9, bytes: 2048, lfs_files: 1, lfs_bytes: 1024, unity_version: "2022.3.22f1",
+    integrity: { blocking: false, findings: [] }, stop_reasons: [], warnings: [],
+    ignored: [{ path: "Library/", kind: "unity" }], leftovers: [],
+    name_taken: null, alternative_name: null, ...overrides,
+  };
+}
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+
+/** Renders the tab's project part with a stubbed api. Returns helpers and the call log. */
+async function mount(t, stubs, focus = null) {
+  const window = setupDom();
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  const { act } = await import("react");
+  const { createElement } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const { api } = await server.ssrLoadModule("/src/api.ts");
+  const { ProjectSyncWorkspace } = await server.ssrLoadModule("/src/components/projectSync/ProjectSyncWorkspace.tsx");
+  const calls = [];
+  const log = (name, fn) => async (...args) => { calls.push([name, ...args]); return fn(...args); };
+  let noticeHook = null;
+  const defaults = {
+    projectSyncProjects: () => registry([]),
+    projectSyncSyncStatus: () => snapshot([]),
+    projectSyncSettings: () => ({ debounce_seconds: 20, pull_interval_seconds: 600, retry_seconds: 60, server_url: "", username: "", clone_root: "", unity_path: "", plain_http_allowed: [] }),
+  };
+  for (const [name, fn] of Object.entries({ ...defaults, ...stubs })) api[name] = log(name, fn);
+  api.onProjectSyncNotice = (hook) => { noticeHook = hook; return () => { noticeHook = null; }; };
+  const root = createRoot(document.getElementById("root"));
+  t.after(async () => {
+    await act(async () => { root.render(null); });
+    await server.close();
+  });
+  await act(async () => root.render(createElement(ProjectSyncWorkspace, { focus })));
+  const wait = async (check, what = "") => {
+    for (let i = 0; i < 300; i++) {
+      if (await check()) return;
+      await act(delay);
+    }
+    assert.fail(`DOM did not settle ${what}: ${document.body.textContent.slice(0, 600)}`);
+  };
+  const click = async (node) => {
+    assert.ok(node, "click target exists");
+    assert.ok(!node.disabled, "click target is enabled");
+    await act(async () => {
+      node.dispatchEvent(new window.Event("click", { bubbles: true }));
+      await delay();
+    });
+  };
+  const typeInto = async (node, value) => {
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+      setter.call(node, value);
+      const propsKey = Object.keys(node).find((name) => name.startsWith("__reactProps$"));
+      node[propsKey].onChange({ target: node, currentTarget: node });
+      await delay();
+    });
+  };
+  const rowOf = (name) => [...document.querySelectorAll(".project-sync-row")].find((node) => node.querySelector("strong")?.textContent === name);
+  const button = (scope, label) => [...scope.querySelectorAll("button")].find((node) => node.textContent.trim() === label);
+  const count = (name) => calls.filter((call) => call[0] === name).length;
+  return { window, act, api, calls, wait, click, typeInto, rowOf, button, count, notice: (payload) => act(async () => { noticeHook?.(payload); await delay(); }) };
+}
+
+test("the list shows rows, live states, and what each row can do; a conflict says resolving it comes next", async (t) => {
+  const rows = [
+    row("MyWorld", ROOT, { enabled: true, can_disable: true, list_label: "同期オン", real_project: true, repo_ready: true }),
+    row("SharedWorld", SANDBOX, { source: "manual", source_label: "手動", enabled: true, can_disable: true, sandbox: true }),
+    row("CrashWorld", SANDBOX, { enabled: true, can_disable: true }),
+    row("MyAvatar", SANDBOX, { onboard: "onboard", can_remove: true }),
+    row("TestWorld", ROOT, { onboard: "copy", in_place: true }),
+    row("HasGit", ROOT, { onboard: "copy", in_place: false }),
+    row("HalfWorld", SANDBOX, { onboard: "retry" }),
+    row("OldWorld", SANDBOX, { folder_exists: false, can_relocate: true, can_remove: true, list_label: "一時停止（フォルダなし）" }),
+  ];
+  const a = await mount(t, {
+    projectSyncProjects: () => registry(rows),
+    projectSyncSyncStatus: () => snapshot([
+      status(rows[0].path, "MyWorld", "idle", { last_ok: "2026-12-01T00:00:00Z" }),
+      status(rows[1].path, "SharedWorld", "paused-conflict", { message: "競合として退避しました。" }),
+      status(rows[2].path, "CrashWorld", "unity-crash-suspected", { unity_process_check: "unavailable" }),
+    ]),
+  });
+  await a.wait(() => a.rowOf("SharedWorld")?.querySelector(".project-sync-state"), "for the states");
+  assert.equal(document.querySelectorAll("#project-sync-projects > .project-sync-row").length, rows.length);
+  assert.match(document.querySelector("#project-sync-status").textContent, /同期オン 1 件。状態を確認しています/);
+  assert.equal(document.querySelector("#project-sync-status").getAttribute("role"), "status");
+  assert.match(document.querySelector("#project-sync-unity-note").textContent, /既存の「Unityで開く」.*開く前に同期しません/);
+
+  const my = a.rowOf("MyWorld");
+  assert.equal(my.querySelector(".project-sync-state").textContent, "同期済み");
+  assert.ok(a.button(my, "同期してから Unity を開く"), "a synced row offers the launch");
+  assert.match(my.textContent, new RegExp(`ALCOM.*${ROOT.replaceAll("\\", "\\\\")}`));
+
+  const shared = a.rowOf("SharedWorld");
+  assert.match(shared.querySelector(".project-sync-state").textContent, /競合（選択が必要）/);
+  assert.ok(shared.querySelector(".project-sync-state").classList.contains("attention"));
+  assert.match(shared.querySelector(".project-sync-next-stage").textContent, /次の段階でこのタブに追加します/);
+  assert.equal(a.button(shared, "同期してから Unity を開く"), undefined, "no launch while in conflict");
+
+  const crash = a.rowOf("CrashWorld");
+  assert.match(crash.textContent, /要確認（Unity の異常終了の疑い）/);
+  assert.match(crash.textContent, /一度開き、Unity を普通に閉じて/);
+  assert.match(crash.textContent, /プロセス確認は使えません（lockfile で判定中）/);
+  assert.equal(a.button(crash, "同期してから Unity を開く"), undefined);
+  assert.doesNotMatch(my.textContent, /プロセス確認は使えません/);
+
+  assert.ok(a.button(a.rowOf("MyAvatar"), "取り込む…"));
+  assert.equal(a.rowOf("MyAvatar").querySelector(".project-sync-switch"), null, "no switch before the import");
+  assert.ok(a.button(a.rowOf("TestWorld"), "この場所で同期を始める…"));
+  assert.ok(a.button(a.rowOf("TestWorld"), "コピーを作って取り込む…"));
+  assert.equal(a.button(a.rowOf("HasGit"), "この場所で同期を始める…"), undefined);
+  assert.ok(a.button(a.rowOf("HasGit"), "コピーを作って取り込む…"));
+  assert.ok(a.button(a.rowOf("HalfWorld"), "続きから取り込む…"));
+  assert.ok(a.button(a.rowOf("HalfWorld"), "取り込みをやめる"));
+  const old = a.rowOf("OldWorld");
+  assert.ok(a.button(old, "新しい場所を指定…"));
+  assert.ok(a.button(old, "設定から外す"));
+  assert.equal(a.button(old, "フォルダを開く"), undefined, "a missing folder cannot be opened");
+});
+
+test("the sync switch turns on and off through the service with the row's path, asking before off", async (t) => {
+  const on = row("MyWorld", ROOT, { enabled: true, can_disable: true });
+  const off = row("SharedWorld", SANDBOX, { switch_enabled: true });
+  let asked = "";
+  const replies = {
+    ask: { state: "choose", path: on.path, unpushed: 2, conflict: false, last_commit_at: "2026-12-01T20:47:05+09:00", message: "このPCに未送信の変更が 2 件あります。" },
+    push: { state: "failed", path: on.path, unpushed: 2, conflict: false, message: "送信できなかったので、オンのままです（offline）。" },
+    keep: { state: "off", path: on.path, unpushed: 2, message: "同期をオフにしました。未送信 2 件はこのPCの main に残しています（送っていません）。" },
+  };
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([on, off]),
+    projectSyncSwitchOn: () => ({ result: { message: "同期をオンにしました。" }, registry: registry([on, off]) }),
+    projectSyncSwitchOff: (_path, mode) => ({ result: replies[mode], registry: registry([on, off]) }),
+  });
+  a.window.confirm = (text) => { asked = text; return true; };
+  await a.wait(() => a.rowOf("SharedWorld"), "for the rows");
+
+  const offSwitch = a.rowOf("SharedWorld").querySelector(".project-sync-switch");
+  assert.equal(offSwitch.getAttribute("role"), "switch");
+  assert.equal(offSwitch.getAttribute("aria-label"), "SharedWorld の同期");
+  offSwitch.checked = true;
+  await a.click(offSwitch);
+  await a.wait(() => document.querySelector("#project-sync-message").textContent.includes("同期をオンにしました。"), "for switch on");
+  assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncSwitchOn"), ["projectSyncSwitchOn", off.path]);
+
+  const onSwitch = a.rowOf("MyWorld").querySelector(".project-sync-switch");
+  onSwitch.checked = false;
+  await a.click(onSwitch);
+  await a.wait(() => document.querySelector("#project-sync-switch-off"), "for the unsent question");
+  assert.match(asked, /「MyWorld」の同期をオフにします。.*消しません/);
+  assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncSwitchOff"), ["projectSyncSwitchOff", on.path, "ask"]);
+  assert.match(document.querySelector("#project-sync-switch-off").textContent, /未送信の変更が 2 件あります（最終：/);
+  assert.doesNotMatch(document.querySelector("#project-sync-switch-off").textContent, /T20:47|\+09:00/);
+
+  await a.click(document.querySelector("#project-sync-switch-off-push"));
+  await a.wait(() => document.querySelector("#project-sync-switch-off")?.textContent.includes("オンのまま"), "for the failed send");
+  await a.click(document.querySelector("#project-sync-switch-off-keep"));
+  await a.wait(() => !document.querySelector("#project-sync-switch-off"), "for the panel to close");
+  assert.match(document.querySelector("#project-sync-message").textContent, /未送信 2 件はこのPCの main に残しています/);
+  assert.deepEqual(a.calls.filter((call) => call[0] === "projectSyncSwitchOff").map((call) => call[2]), ["ask", "push", "keep"]);
+});
+
+test("a declined confirmation turns nothing off and removes nothing", async (t) => {
+  const on = row("MyWorld", ROOT, { enabled: true, can_disable: true, can_remove: true });
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([on]),
+    projectSyncSwitchOff: () => assert.fail("not called"),
+    projectSyncRemove: () => assert.fail("not called"),
+  });
+  a.window.confirm = () => false;
+  await a.wait(() => a.rowOf("MyWorld"), "for the row");
+  const toggle = a.rowOf("MyWorld").querySelector(".project-sync-switch");
+  toggle.checked = false;
+  await a.click(toggle);
+  await a.click(a.button(a.rowOf("MyWorld"), "設定から外す"));
+  await a.act(delay);
+  assert.equal(a.count("projectSyncSwitchOff") + a.count("projectSyncRemove"), 0);
+});
+
+test("the onboarding plan shows what is sent; one confirmation runs the import once", async (t) => {
+  const avatar = row("MyAvatar", SANDBOX, { onboard: "onboard" });
+  const work = deferred();
+  let asked = "";
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([avatar]),
+    projectSyncOnboardPlan: () => ({ mode: "onboard", server_url: "http://forgejo.example.test:3000/", suggested_dest: `${SANDBOX}\\MyAvatar`, plan: plan() }),
+    projectSyncOnboardRun: () => work.promise,
+  });
+  a.window.confirm = (text) => { asked = text; return true; };
+  await a.wait(() => a.rowOf("MyAvatar"), "for the row");
+  await a.click(a.button(a.rowOf("MyAvatar"), "取り込む…"));
+  await a.wait(() => document.querySelector("#project-sync-onboard"), "for the plan");
+  assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncOnboardPlan"), ["projectSyncOnboardPlan", avatar.path, null, false]);
+  const body = document.querySelector("#project-sync-onboard-body").textContent;
+  assert.match(body, /送るファイル 9 件/);
+  assert.match(body, /LFS 1 件/);
+  assert.match(body, /Library\/（Unity が作り直すもの）/);
+  assert.match(body, /forgejo\.example\.test.*alice/);
+  assert.equal(document.querySelector("#project-sync-onboard-dest"), null, "no destination outside copy mode");
+
+  await a.click(document.querySelector("#project-sync-onboard-run"));
+  await a.wait(() => a.count("projectSyncOnboardRun") === 1, "for the run");
+  assert.match(asked, /初回送信.*非公開リポジトリの作成/);
+  assert.equal(document.querySelector("#project-sync-onboard").getAttribute("aria-busy"), "true");
+  assert.match(document.querySelector("#project-sync-onboard-progress").textContent, /取り込んでいます/);
+  assert.ok([...document.querySelectorAll("#project-sync-onboard button, #project-sync-onboard input")].every((node) => node.disabled));
+  assert.ok(a.button(a.rowOf("MyAvatar"), "取り込む…").disabled, "rows wait while it runs");
+  assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncOnboardRun"), ["projectSyncOnboardRun", avatar.path, "MyAvatar"]);
+  work.resolve({ status: "done", message: "取り込みが終わりました。", path: avatar.path, plan: null, leftovers: [], warnings: [] });
+  await a.wait(() => !document.querySelector("#project-sync-onboard"), "for the panel to close");
+  assert.match(document.querySelector("#project-sync-message").textContent, /取り込みが終わりました/);
+  assert.equal(a.count("projectSyncOnboardRun"), 1);
+});
+
+test("a stop or a taken name cannot be sent; another name re-plans; copy mode sends source, destination and name", async (t) => {
+  const real = row("TestWorld", ROOT, { onboard: "copy" });
+  const names = [];
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([real]),
+    projectSyncOnboardPlan: (_path, name) => {
+      names.push(name);
+      return name === "TestWorld-2"
+        ? { mode: "copy", server_url: "https://forgejo.example.test/", suggested_dest: `${SANDBOX}\\TestWorld-2`, plan: plan({ folder_name: "TestWorld", repo_name: "TestWorld-2" }) }
+        : {
+          mode: "copy", server_url: "https://forgejo.example.test/", suggested_dest: `${SANDBOX}\\TestWorld`,
+          plan: plan({
+            folder_name: "TestWorld", repo_name: "TestWorld", can_run: false, name_taken: { name: "TestWorld" }, alternative_name: "TestWorld-2",
+            integrity: { blocking: true, findings: [{ severity: "block", code: "missing-meta", path: "Assets/x", detail: "d" }] },
+          }),
+        };
+    },
+    projectSyncOnboardCopy: () => ({ status: "partial", message: "途中で止まりました", path: `${SANDBOX}\\TestWorld-2`, plan: null, leftovers: [".git"], warnings: [] }),
+  });
+  await a.wait(() => a.rowOf("TestWorld"), "for the row");
+  await a.click(a.button(a.rowOf("TestWorld"), "コピーを作って取り込む…"));
+  await a.wait(() => document.querySelector("#project-sync-onboard"), "for the plan");
+  assert.ok(document.querySelector("#project-sync-onboard-run").disabled);
+  const body = document.querySelector("#project-sync-onboard-body").textContent;
+  assert.match(body, /missing-meta: Assets\/x/);
+  assert.match(body, /同じ名前のリポジトリ「TestWorld」/);
+  assert.equal(document.querySelector("#project-sync-onboard-dest").value, `${SANDBOX}\\TestWorld`);
+
+  await a.click(document.querySelector("#project-sync-onboard-rename"));
+  await a.wait(() => document.querySelector("#project-sync-onboard-name").value === "TestWorld-2", "for the new name");
+  assert.deepEqual(names, [null, "TestWorld-2"]);
+  assert.equal(document.querySelector("#project-sync-onboard-dest").value, `${SANDBOX}\\TestWorld-2`, "an untouched proposal follows the name");
+  // A typed name must be checked again before sending.
+  await a.typeInto(document.querySelector("#project-sync-onboard-name"), "other");
+  await a.click(document.querySelector("#project-sync-onboard-run"));
+  await a.act(delay);
+  assert.equal(a.count("projectSyncOnboardCopy"), 0);
+  assert.match(document.querySelector("#project-sync-message").textContent, /もう一度確認/);
+  await a.typeInto(document.querySelector("#project-sync-onboard-name"), "TestWorld-2");
+  await a.click(document.querySelector("#project-sync-onboard-run"));
+  await a.wait(() => a.count("projectSyncOnboardCopy") === 1, "for the copy");
+  assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncOnboardCopy"),
+    ["projectSyncOnboardCopy", real.path, `${SANDBOX}\\TestWorld-2`, "TestWorld-2"]);
+  await a.wait(() => document.querySelector("#project-sync-message").textContent.includes("残っているもの：.git"), "for the partial result");
+});
+
+test("the in-place start sends the in-place command, and stopping an import waits while one runs", async (t) => {
+  const real = row("MyWorld", ROOT, { onboard: "copy", in_place: true });
+  const half = row("HalfWorld", SANDBOX, { onboard: "retry" });
+  const work = deferred();
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([real, half]),
+    projectSyncOnboardPlan: (path, name, inPlace) => ({
+      mode: inPlace ? "in-place" : "retry", server_url: "https://forgejo.example.test/", suggested_dest: "",
+      plan: plan({ folder_name: "MyWorld", repo_name: name || "MyWorld", writes: [".git/（新しく作ります）"] }),
+    }),
+    projectSyncOnboardInPlace: () => work.promise,
+    projectSyncOnboardAbandon: () => ({ status: "abandoned", message: "やめました", path: half.path, plan: null, leftovers: [".git"], warnings: [] }),
+  });
+  await a.wait(() => a.rowOf("MyWorld"), "for the rows");
+  await a.click(a.button(a.rowOf("MyWorld"), "この場所で同期を始める…"));
+  await a.wait(() => document.querySelector("#project-sync-onboard"), "for the plan");
+  assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncOnboardPlan"), ["projectSyncOnboardPlan", real.path, null, true]);
+  assert.match(document.querySelector("#project-sync-onboard-body").textContent, /このフォルダに書くもの.*\.git\/（新しく作ります）/);
+  assert.match(document.querySelector("#project-sync-onboard-body").textContent, /コピーを作らず/);
+  assert.match(document.querySelector("#project-sync-onboard-run").textContent, /この場所で始める/);
+  // Checking another name keeps the in-place mode.
+  await a.typeInto(document.querySelector("#project-sync-onboard-name"), "MyWorld-2");
+  await a.click(document.querySelector("#project-sync-onboard-check"));
+  await a.wait(() => document.querySelector("#project-sync-onboard-name").value === "MyWorld-2" && a.count("projectSyncOnboardPlan") === 2, "for the re-plan");
+  assert.deepEqual(a.calls.filter((call) => call[0] === "projectSyncOnboardPlan")[1], ["projectSyncOnboardPlan", real.path, "MyWorld-2", true]);
+  await a.click(document.querySelector("#project-sync-onboard-run"));
+  await a.wait(() => a.count("projectSyncOnboardInPlace") === 1, "for the in-place start");
+  assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncOnboardInPlace"), ["projectSyncOnboardInPlace", real.path, "MyWorld-2"]);
+  // 取り込みをやめる is refused while an import runs (its button waits too).
+  assert.ok(a.button(a.rowOf("HalfWorld"), "取り込みをやめる").disabled);
+  work.resolve({ status: "done", message: "この場所で同期を始めました。", path: real.path, plan: null, leftovers: [], warnings: [] });
+  await a.wait(() => !document.querySelector("#project-sync-onboard"), "for the panel to close");
+  let asked = "";
+  a.window.confirm = (text) => { asked = text; return true; };
+  await a.click(a.button(a.rowOf("HalfWorld"), "取り込みをやめる"));
+  await a.wait(() => document.querySelector("#project-sync-message").textContent.includes("やめました"), "for the abandon");
+  assert.match(asked, /消さずに残します/);
+  assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncOnboardAbandon"), ["projectSyncOnboardAbandon", half.path]);
+  assert.match(document.querySelector("#project-sync-message").textContent, /残っているもの：\.git/);
+});
+
+test("the server list clones into the default folder and shows the ALCOM step", async (t) => {
+  const a = await mount(t, {
+    projectSyncServerProjects: () => ({
+      server_url: "http://forgejo.example.test:3000/", clone_root: SANDBOX, owner: "alice", here: [], skipped: 0, warnings: [],
+      projects: [{ repo: { name: "MyWorld", updated_at: "2026-12-01T00:00:00Z", size_kb: 25 }, created_by: "pc-a", created_at: "2026-12-01T00:00:00Z" }],
+    }),
+    projectSyncClone: () => ({ status: "done", message: "復元まで終わりました。", path: `${SANDBOX}\\MyWorld`, alcom_hint: "ALCOM を開いて「既存のプロジェクトを追加」", warnings: [], enabled: true, registry_note: null }),
+  });
+  await a.act(delay);
+  assert.equal(a.count("projectSyncServerProjects"), 0, "the server is asked only on request");
+  await a.click(document.querySelector("#project-sync-server-load"));
+  await a.wait(() => document.querySelector("#project-sync-server-list .project-sync-clone"), "for the server list");
+  const entry = document.querySelector('#project-sync-server-list [data-repo="MyWorld"]');
+  assert.match(entry.textContent, /作成：pc-a/);
+  assert.equal(entry.querySelector(".project-sync-clone-dest").value, `${SANDBOX}\\MyWorld`);
+  await a.click(entry.querySelector(".project-sync-clone"));
+  await a.wait(() => document.querySelector("#project-sync-clone-result"), "for the clone result");
+  assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncClone"), ["projectSyncClone", "MyWorld", `${SANDBOX}\\MyWorld`]);
+  assert.match(document.querySelector("#project-sync-clone-result").textContent, /同期をオンにしました/);
+  assert.match(document.querySelector("#project-sync-clone-result").textContent, /既存のプロジェクトを追加/);
+  assert.match(document.querySelector("#project-sync-message").textContent, /復元まで終わりました/);
+  assert.equal(a.count("projectSyncServerProjects"), 2, "the list is read again after the clone");
+});
+
+test("a notice event reads the state again, and a notice links to its row", async (t) => {
+  const shared = row("SharedWorld", SANDBOX, { enabled: true, can_disable: true });
+  let notices = [];
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([shared]),
+    projectSyncSyncStatus: () => snapshot([status(shared.path, "SharedWorld", notices.length ? "paused-conflict" : "idle")], notices),
+    projectSyncDismiss: () => { notices = []; },
+  }, shared.path);
+  await a.wait(() => a.rowOf("SharedWorld")?.querySelector(".project-sync-state"), "for the row");
+  assert.ok(a.rowOf("SharedWorld").classList.contains("is-focused"), "the route's row is shown");
+  assert.equal(a.rowOf("SharedWorld").getAttribute("aria-current"), "true");
+  assert.match(document.querySelector("#project-sync-notices").textContent, /通知はありません/);
+  const before = a.count("projectSyncSyncStatus");
+  notices = [{ id: 7, project: "SharedWorld", kind: "conflict", title: "競合しました", message: "pc-a と同じファイルを変更していました。", at: "2026-12-01T09:31:00Z" }];
+  await a.notice({ project: "SharedWorld", kind: "conflict", title: "競合しました", message: "", at: "2026-12-01T09:31:00Z" });
+  await a.wait(() => document.querySelector("#project-sync-notices").textContent.includes("SharedWorld：競合しました"), "for the notice");
+  assert.ok(a.count("projectSyncSyncStatus") > before);
+  assert.match(a.rowOf("SharedWorld").textContent, /次の段階/);
+  const link = document.querySelector("#project-sync-notices a");
+  assert.equal(link.getAttribute("href"), `#/project-sync/item/${encodeURIComponent(shared.path)}`);
+  await a.click(document.querySelector("#project-sync-notices-clear"));
+  await a.wait(() => document.querySelector("#project-sync-notices").textContent.includes("通知はありません"), "for the clear");
+  assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncDismiss"), ["projectSyncDismiss", null]);
+});
+
+test("the launch runs once, says that it waits, and reports why Unity did not start", async (t) => {
+  const one = row("MyWorld", ROOT, { enabled: true, can_disable: true });
+  const two = row("SharedWorld", SANDBOX, { enabled: true, can_disable: true });
+  const work = deferred();
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([one, two]),
+    projectSyncSyncStatus: () => snapshot([status(one.path, "MyWorld", "idle"), status(two.path, "SharedWorld", "idle")]),
+    projectSyncLaunchUnity: () => work.promise,
+  });
+  await a.wait(() => a.rowOf("MyWorld") && a.button(a.rowOf("MyWorld"), "同期してから Unity を開く"), "for the rows");
+  await a.click(a.button(a.rowOf("MyWorld"), "同期してから Unity を開く"));
+  assert.match(a.rowOf("MyWorld").querySelector(".project-sync-row-busy").textContent, /取得と送信が終わるまでお待ちください/);
+  assert.equal(a.rowOf("SharedWorld").querySelector(".project-sync-row-busy"), null);
+  assert.ok([...document.querySelectorAll(".project-sync-row button")].every((node) => node.disabled));
+  assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncLaunchUnity"), ["projectSyncLaunchUnity", one.path]);
+  work.resolve({ launched: false, reason: "サーバーに届かないため、最新にできませんでした。（offline）", editor: "C:\\Example\\Unity.exe" });
+  await a.wait(() => document.querySelector("#project-sync-message").textContent.includes("Unity は起動していません。サーバーに届かない"), "for the reason");
+  assert.equal(a.count("projectSyncLaunchUnity"), 1);
+  assert.ok([...document.querySelectorAll(".project-sync-row button")].every((node) => !node.disabled));
+});
+
+test("a start error is shown, not swallowed; a folder is added only from the picker", async (t) => {
+  const a = await mount(t, {
+    projectSyncSyncStatus: () => ({ ...snapshot([]), running: false, startError: "設定ファイルを読めません。" }),
+    projectSyncChooseFolder: () => `${SANDBOX}\\MyWorld`,
+    projectSyncAdd: (path) => ({ message: "手動で追加しました。", changed: true, project: null, registry: registry([row("MyWorld", SANDBOX, { source: "manual" })]) }),
+  });
+  await a.wait(() => document.querySelector("#project-sync-start-error"), "for the start error");
+  assert.match(document.querySelector("#project-sync-start-error").textContent, /同期を始められませんでした。設定ファイルを読めません。/);
+  await a.click(document.querySelector("#project-sync-add"));
+  await a.wait(() => a.rowOf("MyWorld"), "for the added row");
+  assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncAdd"), ["projectSyncAdd", `${SANDBOX}\\MyWorld`]);
+  assert.match(document.querySelector("#project-sync-message").textContent, /手動で追加しました/);
+});
+
+test("pure helpers: busy rows re-list once they settle, times, paths and the next-stage text", async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  try {
+    const m = await server.ssrLoadModule("/src/projectSyncProjects.ts");
+    const busy = row("MyWorld", ROOT, { enabled: true, can_disable: false });
+    const settled = new Map();
+    assert.equal(m.needsRelist(new Map(), [status(busy.path, "MyWorld", "starting")], [busy], settled), false, "still starting");
+    assert.equal(m.needsRelist(new Map([[busy.path, "starting"]]), [status(busy.path, "MyWorld", "idle")], [busy], settled), true);
+    assert.equal(m.needsRelist(new Map([[busy.path, "idle"]]), [status(busy.path, "MyWorld", "idle")], [busy], settled), false, "once per state");
+    assert.equal(m.needsRelist(new Map([[busy.path, "idle"]]), [status(busy.path, "MyWorld", "unity-running")], [], new Map()), true);
+    assert.equal(m.needsRelist(new Map([[busy.path, "idle"]]), [status(busy.path, "MyWorld", "offline")], [], new Map()), false);
+    assert.equal(m.joinPath("C:\\Example\\vcc-git-sync-projects", "MyWorld"), "C:\\Example\\vcc-git-sync-projects\\MyWorld");
+    assert.equal(m.joinPath("/home/alice/vcc-git-sync-projects/", "MyWorld"), "/home/alice/vcc-git-sync-projects/MyWorld");
+    // UTC and offset timestamps of the same moment read the same.
+    assert.equal(m.formatLocalTime("2026-12-01T11:47:05Z"), m.formatLocalTime("2026-12-01T20:47:05+09:00"));
+    assert.equal(m.formatLocalTime("not a time"), "—");
+    assert.equal(m.formatSize(2048), "2.0 KB");
+    assert.match(m.nextStageText("paused-conflict"), /次の段階/);
+    assert.match(m.nextStageText("paused-open-unsynced"), /次の段階/);
+    assert.equal(m.nextStageText("idle"), null);
+    assert.equal(m.launchText({ launched: true, reason: "", editor: "C:\\Example\\Unity.exe" }), "同期が終わったので Unity を起動しました（C:\\Example\\Unity.exe）。");
+    // A notice finds its row by the project name, and not when two rows share it.
+    const rows = [row("MyWorld", ROOT), row("MyWorld", SANDBOX), row("SharedWorld", SANDBOX)];
+    assert.equal(m.noticeRowPath({ project: "SharedWorld" }, rows, []), rows[2].path);
+    assert.equal(m.noticeRowPath({ project: "MyWorld" }, rows, []), null);
+    assert.equal(m.noticeRowPath({ project: "MyWorld" }, rows, [status(rows[1].path, "MyWorld", "idle")]), rows[1].path);
+    assert.equal(m.noticeRowPath({ project: rows[0].path }, rows, []), rows[0].path);
+  } finally {
+    await server.close();
+  }
+});
+
+test("the preview lists believable fictional projects while on and refuses changes", async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  try {
+    const { dispatch } = await server.ssrLoadModule("/src/preview/api.ts");
+    await assert.rejects(dispatch("project_sync_projects", {}), /オフ/);
+    await dispatch("project_sync_set_enabled", { enabled: true });
+    const list = await dispatch("project_sync_projects", {});
+    assert.ok(list.projects.length >= 3);
+    assert.ok(list.projects.some((entry) => entry.name === "MyWorld"));
+    const snap = await dispatch("project_sync_sync_status", {});
+    assert.ok(snap.projects.some((entry) => entry.state === "paused-conflict"));
+    assert.equal(snap.notices.length, 1);
+    await dispatch("project_sync_dismiss", { id: null });
+    assert.equal((await dispatch("project_sync_sync_status", {})).notices.length, 0);
+    assert.equal((await dispatch("project_sync_server_projects", {})).projects[0].created_by, "pc-a");
+    await assert.rejects(dispatch("project_sync_switch_on", { path: list.projects[0].path }), /見本/);
+    await assert.rejects(dispatch("project_sync_clone", { repoName: "MyWorld", dest: null }), /見本/);
+    await dispatch("project_sync_set_enabled", { enabled: false });
+  } finally {
+    await server.close();
+  }
+});
+
+test("the project part stays inside its own tab and stores or logs nothing", () => {
+  const dir = "src/components/projectSync";
+  for (const file of [...readdirSync(dir).map((name) => `${dir}/${name}`), "src/projectSyncProjects.ts"]) {
+    const text = readFileSync(file, "utf8");
+    assert.doesNotMatch(text, /localStorage|sessionStorage|console\./, file);
+    assert.doesNotMatch(text, /window\.confirm\(/, `${file} uses confirmAction`);
+    assert.doesNotMatch(text, /ProjectsPage|ProjectDetailPage|UnityProjects|openUnityProject|syncExport|remoteSync/, file);
+  }
+  for (const file of ["src/pages/ProjectsPage.tsx", "src/pages/ProjectDetailPage.tsx", "src/components/UnityProjects.tsx", "src/components/UnityOpenDialog.tsx"]) {
+    assert.doesNotMatch(readFileSync(file, "utf8"), /projectSync|project_sync|ProjectSync/, file);
+  }
+  // Every command the front calls is registered on the Rust side.
+  const api = readFileSync("src/api.ts", "utf8");
+  const lib = readFileSync("src-tauri/src/lib.rs", "utf8");
+  const names = [...api.matchAll(/"(project_sync_[a-z_]+)"/g)].map((match) => match[1]);
+  assert.ok(names.length >= 25, String(names.length));
+  for (const name of names) assert.match(lib, new RegExp(`::${name},`), name);
+});

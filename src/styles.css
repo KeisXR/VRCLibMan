@@ -4084,3 +4084,29 @@ a.chip:hover { color: var(--text); }
 .search-project-link:hover { background: var(--hover); text-decoration: none; }
 .search-project-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 
+
+/* プロジェクト同期（docs/project-sync.md）の一覧・知らせ・確認の欄。部品は既存の .badge / .row-actions / .switch-label /
+   .import-subpanel / .field を使い、ここは並べ方だけを決める。色の変数は足さない。 */
+.project-sync-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.project-sync-list > li.meta { padding: 12px 0; }
+.project-sync-row,
+.project-sync-notice { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 14px 10px; margin: 0 -10px; border-bottom: 1px solid var(--line); border-radius: var(--radius-sm); }
+.project-sync-row > p,
+.project-sync-notice > p,
+.project-sync-message p,
+.project-sync-panel p,
+.project-sync-plan p { margin: 0; }
+.project-sync-row.is-focused { box-shadow: inset 0 0 0 1px var(--selection-outline); }
+.project-sync-row-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-width: 0; }
+.project-sync-row-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.project-sync-row-title .badge { margin-left: 0; }
+.project-sync-path { overflow-wrap: anywhere; }
+.project-sync-row > .row-actions,
+.project-sync-notice > .row-actions { margin-top: 6px; }
+.project-sync-row .button,
+.project-sync-notice .button { padding: 3px 10px; font-size: 12px; line-height: 1.5; }
+.project-sync-inline > input { flex: 1 1 220px; min-width: 0; }
+.project-sync-section-actions { margin: var(--space-3) 0; }
+.project-sync-message:not(:empty) { margin: var(--space-2) 0; }
+.project-sync-plan h4 { margin: 6px 0 0; font-size: 13px; font-weight: 650; }
+.project-sync-lines { margin: 2px 0 4px; padding-left: 1.3em; display: grid; gap: 2px; font-size: 13px; overflow-wrap: anywhere; }

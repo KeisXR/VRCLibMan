@@ -36,7 +36,7 @@ export function ProjectSyncSettings({ onFail, onChanged }: { onFail: (message: s
       id="settings-unity-project-sync"
       label="プロジェクト同期"
       badge={<span className="badge">試験的</span>}
-      help="Unity プロジェクトを、自分で用意したサーバー（Forgejo）を通して PC の間で同期するための試験的な機能です。Git と Git LFS のインストールと、自前のサーバーが要ります。いまはサーバーへの登録までで、オフの間は何も動きません。"
+      help="Unity プロジェクトを、自分で用意したサーバー（Forgejo）を通して PC の間で同期するための試験的な機能です。Git と Git LFS のインストールと、自前のサーバーが要ります。オンの間は、同期をオンにしたプロジェクトを、このアプリが動いている間だけ同期します。オフの間は何も動きません。"
       note={status?.enabled ? "サイドバーの「プロジェクト同期」から使います。" : undefined}
     >
       <label className="switch-label">

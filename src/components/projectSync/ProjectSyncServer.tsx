@@ -1,0 +1,114 @@
+import { useState } from "react";
+import { api } from "../../api";
+import {
+  formatLocalTime,
+  formatSize,
+  joinPath,
+  type ProjectSyncCloneOutcome,
+  type ProjectSyncServerView,
+} from "../../projectSyncProjects";
+import { errorText } from "../../ui";
+
+/**
+ * サーバーにあって、この PC に無いプロジェクト（同期エンジンの画面の「一覧②」）と、その clone。
+ * サーバーへの問い合わせは、利用者が「サーバーの一覧を読み込む」を押したときだけ行う。
+ */
+export function ProjectSyncServer({
+  view,
+  loadError,
+  loading,
+  cloneBusy,
+  cloneResult,
+  onLoad,
+  onClone,
+  onOpenFolder,
+  onError,
+}: {
+  view: ProjectSyncServerView | null;
+  loadError: string | null;
+  loading: boolean;
+  /** clone の途中なら、その説明。 */
+  cloneBusy: string;
+  cloneResult: ProjectSyncCloneOutcome | null;
+  onLoad: () => void;
+  onClone: (repoName: string, dest: string) => void;
+  onOpenFolder: (path: string) => void;
+  onError: (text: string) => void;
+}) {
+  const [dests, setDests] = useState<Record<string, string>>({});
+  const busy = Boolean(cloneBusy);
+  const destFor = (name: string) => dests[name] ?? (view ? joinPath(view.clone_root, name) : name);
+
+  async function choose(name: string) {
+    try {
+      const folder = await api.projectSyncChooseFolder("clone 先のフォルダを選ぶ（存在しないか空のフォルダ）");
+      if (folder) setDests((current) => ({ ...current, [name]: folder }));
+    } catch (err) {
+      onError(errorText(err));
+    }
+  }
+
+  return (
+    <section className="settings-section" aria-labelledby="project-sync-server-title" aria-busy={busy || loading || undefined}>
+      <header>
+        <h2 id="project-sync-server-title">サーバーにあるプロジェクト</h2>
+        <p>
+          ほかの PC で取り込まれ、この PC にまだ無いプロジェクトです。clone 先は存在しないか空のフォルダだけを使います。LFS と VPM の復元が終わるまで「同期完了」にはしません。
+        </p>
+      </header>
+      <div className="row-actions project-sync-section-actions">
+        <button className="button secondary" type="button" id="project-sync-server-load" disabled={busy || loading} onClick={onLoad}>
+          {loading ? "読み込んでいます…" : "サーバーの一覧を読み込む"}
+        </button>
+      </div>
+      {loadError && <p className="note-strong error-text" role="alert">{loadError}</p>}
+      {cloneBusy && <p className="note-strong" role="status">{cloneBusy}</p>}
+      {view && (
+        <ul className="project-sync-list" id="project-sync-server-list">
+          {view.projects.length === 0 && <li className="meta">この PC に無いプロジェクトはサーバーにありません。</li>}
+          {view.projects.map((entry) => {
+            const name = entry.repo.name;
+            const inputId = `project-sync-clone-dest-${name}`;
+            return (
+              <li key={name} className="project-sync-row project-sync-server-row" data-repo={name}>
+                <div className="project-sync-row-title"><strong>{name}</strong></div>
+                <p className="meta">
+                  {`作成：${entry.created_by}・${formatLocalTime(entry.created_at)}　更新：${formatLocalTime(entry.repo.updated_at)}　約 ${formatSize((entry.repo.size_kb || 0) * 1024)}`}
+                </p>
+                <label className="field" htmlFor={inputId}>
+                  <span>clone 先（存在しないか空のフォルダ）</span>
+                </label>
+                <div className="row-actions project-sync-inline">
+                  <input
+                    id={inputId}
+                    className="project-sync-clone-dest"
+                    type="text"
+                    spellCheck={false}
+                    value={destFor(name)}
+                    disabled={busy}
+                    onChange={(event) => setDests((current) => ({ ...current, [name]: event.target.value }))}
+                  />
+                  <button className="button secondary" type="button" disabled={busy} onClick={() => void choose(name)}>選ぶ…</button>
+                  <button className="button primary project-sync-clone" type="button" disabled={busy} onClick={() => onClone(name, destFor(name).trim())}>
+                    clone して同期を始める
+                  </button>
+                </div>
+              </li>
+            );
+          })}
+          {view.warnings.map((warning) => <li key={warning} className="meta">{`注意：${warning}`}</li>)}
+        </ul>
+      )}
+      {cloneResult && (
+        <div className="import-subpanel" id="project-sync-clone-result">
+          <p className="note-strong">{cloneResult.enabled ? "同期をオンにしました。" : "スイッチはオフのままです。"}</p>
+          <p className="meta project-sync-path">{cloneResult.path}</p>
+          {cloneResult.alcom_hint && <p className="meta">{cloneResult.alcom_hint}</p>}
+          <div className="row-actions">
+            <button className="button secondary" type="button" onClick={() => onOpenFolder(cloneResult.path)}>フォルダを開く</button>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}

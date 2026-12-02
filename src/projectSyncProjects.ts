@@ -1,0 +1,394 @@
+/**
+ * 「プロジェクト同期」のプロジェクトの一覧・同期・受け取り（docs/project-sync.md）の型と、表示の文の組み立て。
+ * 同期エンジン（vcc-git-sync）が返すものは、エンジンの形（snake_case）のまま受け取る。
+ * 言い方は同期エンジンの画面（apps/desktop/ui/app.js）に合わせている。
+ */
+
+/** エンジンの一覧の 1 行（`registry::ProjectRow`）。 */
+export interface ProjectSyncRow {
+  path: string;
+  normalized_path: string;
+  name: string;
+  /** `alcom` か `manual`。 */
+  source: string;
+  source_label: string;
+  registration: string;
+  list_label: string;
+  enabled: boolean;
+  stored: boolean;
+  stored_enabled: boolean;
+  /** オンにできるときだけ true。 */
+  switch_enabled: boolean;
+  switch_reason: string;
+  can_disable: boolean;
+  can_remove: boolean;
+  sandbox: boolean;
+  real_project: boolean;
+  in_place: boolean;
+  repo_ready: boolean;
+  folder_exists: boolean;
+  record_only: boolean;
+  remote: string | null;
+  project_id: string | null;
+  /** `onboard`（取り込む）、`copy`（コピーを作って取り込む）、`retry`（続きから）、または空。 */
+  onboard: string;
+  unpushed: number;
+  release_pending: boolean;
+  can_relocate: boolean;
+}
+
+export interface ProjectSyncRegistry {
+  config_path: string;
+  vcc_root: string;
+  message: string;
+  used_source: string | null;
+  warnings: string[];
+  projects: ProjectSyncRow[];
+  tray: { label: string; detail: string; enabled_count: number };
+  config_readable: boolean;
+  config_writable: boolean;
+}
+
+/** 同期の状態の 1 件（`autosync::ProjectStatus`）。 */
+export interface ProjectSyncLiveStatus {
+  path: string;
+  name: string;
+  state: string;
+  phase: string;
+  message: string;
+  dirty: boolean;
+  unity_running: boolean;
+  unity_source: string;
+  unity_process_check: string;
+  last_run: string | null;
+  last_ok: string | null;
+}
+
+/** 同期の知らせ（`service::StoredNotice`）。`project` はプロジェクトの名前（始められなかったときはパス）。 */
+export interface ProjectSyncNotice {
+  id: number;
+  project: string;
+  kind: "conflict" | "lock" | "offline" | "error" | string;
+  title: string;
+  message: string;
+  at: string;
+}
+
+/** `project_sync_sync_status`。このアプリの形（camelCase）。 */
+export interface ProjectSyncSnapshot {
+  projects: ProjectSyncLiveStatus[];
+  notices: ProjectSyncNotice[];
+  label: string;
+  detail: string;
+  running: boolean;
+  startError: string | null;
+}
+
+export interface ProjectSyncMutation {
+  message: string;
+  changed: boolean;
+  project: ProjectSyncRow | null;
+  registry: ProjectSyncRegistry;
+}
+
+export interface ProjectSyncSwitched<T> {
+  result: T;
+  registry: ProjectSyncRegistry;
+}
+
+export interface ProjectSyncSwitchOff {
+  path: string;
+  /** `off`、`choose`（未送信があるので聞く。まだオン）、`failed`（送れなかった。まだオン）。 */
+  state: string;
+  unpushed: number;
+  last_commit_at: string | null;
+  committed: boolean;
+  conflict: boolean;
+  lock: string;
+  message: string;
+  details: string[];
+}
+
+export interface ProjectSyncSwitchOn {
+  message: string;
+  resume: unknown;
+}
+
+export interface ProjectSyncServerRepo {
+  id?: number;
+  owner?: string;
+  name: string;
+  clone_url?: string;
+  updated_at: string;
+  size_kb: number;
+}
+
+export interface ProjectSyncPlan {
+  path?: string;
+  folder_name: string;
+  repo_name: string;
+  owner: string;
+  can_run: boolean;
+  name_taken: ProjectSyncServerRepo | null;
+  alternative_name: string | null;
+  integrity: { blocking: boolean; findings: { severity: string; code: string; path: string; detail: string }[] };
+  stop_reasons: string[];
+  files: number;
+  bytes: number;
+  lfs_files: number;
+  lfs_bytes: number;
+  ignored: { path: string; kind: string }[];
+  warnings: string[];
+  unity_version: string | null;
+  leftovers: string[];
+  in_place?: boolean;
+  writes?: string[];
+}
+
+export interface ProjectSyncPlanView {
+  /** `onboard`、`copy`、`retry`、`in-place`。 */
+  mode: string;
+  plan: ProjectSyncPlan;
+  suggested_dest: string;
+  server_url: string;
+}
+
+export interface ProjectSyncOnboardReport {
+  /** `done`、`partial`、`blocked`、`name-taken` など。 */
+  status: string;
+  message: string;
+  path: string;
+  plan: ProjectSyncPlan | null;
+  leftovers: string[];
+  warnings: string[];
+  steps?: string[];
+}
+
+export interface ProjectSyncServerProject {
+  repo: ProjectSyncServerRepo;
+  project_id?: string;
+  created_by: string;
+  created_at: string;
+  local_path?: string | null;
+}
+
+export interface ProjectSyncServerView {
+  server_url: string;
+  clone_root: string;
+  owner: string;
+  projects: ProjectSyncServerProject[];
+  here: ProjectSyncServerProject[];
+  skipped: number;
+  warnings: string[];
+}
+
+export interface ProjectSyncCloneOutcome {
+  status: string;
+  message: string;
+  path: string;
+  alcom_hint: string;
+  warnings: string[];
+  enabled: boolean;
+  registry_note: string | null;
+}
+
+export interface ProjectSyncLaunchOutcome {
+  launched: boolean;
+  reason: string;
+  editor: string;
+}
+
+/** エンジンの設定（`autosync::AutoSettings`）。サーバーとユーザー名は登録の欄が持つ。 */
+export interface ProjectSyncEngineSettings {
+  debounce_seconds: number;
+  pull_interval_seconds: number;
+  retry_seconds: number;
+  server_url: string;
+  username: string;
+  clone_root: string;
+  unity_path: string;
+  plain_http_allowed: string[];
+}
+
+export const NOTICE_KIND_LABEL: Record<string, string> = {
+  conflict: "競合",
+  lock: "ロック",
+  offline: "オフライン",
+  error: "エラー",
+};
+
+export const STATE_LABEL: Record<string, string> = {
+  starting: "確認中",
+  idle: "同期済み",
+  waiting: "保存が落ち着くまで待機中",
+  "unity-running": "Unity 起動中（待機）",
+  "paused-conflict": "競合（選択が必要）",
+  "paused-open-unsynced": "要対応（同期の途中で Unity が開かれました）",
+  "paused-missing": "一時停止（フォルダなし）",
+  "unity-crash-suspected": "要確認（Unity の異常終了の疑い）",
+  offline: "オフライン",
+  locked: "ロック待ち",
+  error: "エラー",
+};
+
+export function stateLabel(state: string): string {
+  return STATE_LABEL[state] ?? state;
+}
+
+/** 止まっていて利用者の操作が要る状態。表示は注意の色にする。 */
+export const ATTENTION_STATES = new Set(["paused-conflict", "paused-open-unsynced", "paused-missing", "unity-crash-suspected", "error"]);
+
+/** 「同期してから Unity を開く」を出さない状態（代わりに何をするかを出す）。 */
+export const NO_LAUNCH = new Set(["paused-conflict", "paused-open-unsynced", "paused-missing", "unity-crash-suspected", "unity-running"]);
+
+/**
+ * 解決の画面がまだこのタブに無い状態（競合と、同期の途中で Unity が開かれた状態）。
+ * 隠さずに、次の段階で追加することを行に書く。
+ */
+export function nextStageText(state: string): string | null {
+  if (state === "paused-conflict") {
+    return "競合しているため、このプロジェクトの同期を止めています（このPCと相手のPCの両方の内容は残っています）。ファイルごとにどちらを採用するか選ぶ画面は、次の段階でこのタブに追加します。それまでは止めたままです。";
+  }
+  if (state === "paused-open-unsynced") {
+    return "同期の途中で Unity が開かれたため、同期を止めています。「同期をやり直す」か「この状態を記録する」を選ぶ画面は、次の段階でこのタブに追加します。それまでは止めたままで、自動では commit しません。";
+  }
+  return null;
+}
+
+export const CRASH_TEXT =
+  "対処：Unity Hub か ALCOM でこのプロジェクトを一度開き、Unity を普通に閉じてください。Unity が Temp/UnityLockfile を片付けると、同期が自動で再開します（このアプリは lockfile を消しません）。";
+
+export const LAUNCH_WAIT_TEXT =
+  "同期してから Unity を起動します。取得と送信が終わるまでお待ちください（自動同期の途中なら、その終わりを待ちます）。";
+
+/** 「同期してから Unity を開く」の結果の 1 行。 */
+export function launchText(outcome: ProjectSyncLaunchOutcome): string {
+  return outcome.launched
+    ? `同期が終わったので Unity を起動しました（${outcome.editor}）。`
+    : `Unity は起動していません。${outcome.reason}`;
+}
+
+export function formatSize(size: number | null | undefined): string {
+  if (size === null || size === undefined) return "—";
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+  return `${(size / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** 時刻はこの PC の時刻とタイムゾーン名で出す（相手の PC のタイムゾーンでも同じに読める）。 */
+export function formatLocalTime(value: string | null | undefined): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleString("ja-JP", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+    timeZoneName: "short",
+  });
+}
+
+/** clone 先の既定（`clone_root` の下にリポジトリ名）。区切りは既定のフォルダの書き方に合わせる。 */
+export function joinPath(root: string, name: string): string {
+  if (!root) return name;
+  const sep = root.includes("\\") && !root.includes("/") ? "\\" : "/";
+  return root.endsWith(sep) ? `${root}${name}` : `${root}${sep}${name}`;
+}
+
+export function ignoredLabel(entry: { path: string; kind: string }): string {
+  if (entry.kind === "unity") return `${entry.path}（Unity が作り直すもの）`;
+  if (entry.kind === "packages") return `${entry.path}（各PCで vrc-get resolve が復元するもの）`;
+  return entry.path;
+}
+
+/** 取り込み・取り込みをやめたときの結果の文。 */
+export function reportText(report: Pick<ProjectSyncOnboardReport, "message" | "warnings" | "leftovers">): string {
+  const parts = [report.message, ...(report.warnings ?? []).map((warning) => `注意：${warning}`)];
+  if (report.leftovers && report.leftovers.length) parts.push(`残っているもの：${report.leftovers.join("、")}`);
+  return parts.filter(Boolean).join("\n");
+}
+
+export const ONBOARD_TITLES: Record<string, string> = {
+  onboard: "取り込み",
+  copy: "コピーを作って取り込み",
+  retry: "取り込みの再開",
+  "in-place": "この場所で同期を始める",
+};
+
+/** 「初回送信」の前の確認（同期エンジンの画面の説明と同じ）。 */
+export const ONBOARD_CONFIRM =
+  "「初回送信」を押すと、git init と雛形の配置、サーバーへの非公開リポジトリの作成、初回送信（ロック → LFS → main → 解放）までを続けて行います。途中で止まっても作ったものは消さず、続きから再開できます。";
+
+/** オフにする前の確認（同期エンジンの画面のオフの欄の説明と同じ）。 */
+export const SWITCH_OFF_NOTE =
+  "オフにしても、ファイル、.git、未送信の commit、退避ブランチ、サーバーのデータは消しません。このPCが持っているロックは、未送信の有無にかかわらず解放します（他のPCのロックは消しません）。";
+
+/** オフにしようとして未送信があったときの問い。最終の commit の時刻はこの PC の時刻で出す。 */
+export function switchOffText(result: ProjectSyncSwitchOff): string {
+  if (result.state === "choose" && result.unpushed > 0 && result.last_commit_at) {
+    return `このPCに未送信の変更が ${result.unpushed} 件あります（最終：${formatLocalTime(result.last_commit_at)}）。`;
+  }
+  return result.message;
+}
+
+/** 途中で止まっている行（起動時の Git のロックなど）。状態が落ち着いたら一覧を読み直す。 */
+export function isBusyRow(row: ProjectSyncRow): boolean {
+  return Boolean((row.enabled && !row.can_disable) || row.switch_reason?.includes("途中"));
+}
+
+/** スイッチを使えるかが変わりうる状態。 */
+export function isSwitchBlockingState(state: string): boolean {
+  return state === "starting" || state === "unity-running" || state === "paused-missing";
+}
+
+/**
+ * 同期の状態が変わったときに、一覧（スイッチを使えるか）を読み直すか。同期エンジンの画面の
+ * `maybeRefreshProjects` と同じ判断。`settled` は、途中だった行が落ち着いた状態を覚えておく（同じ状態で何度も読まない）。
+ */
+export function needsRelist(
+  previous: Map<string, string>,
+  next: ProjectSyncLiveStatus[],
+  rows: ProjectSyncRow[] | null,
+  settled: Map<string, string>,
+): boolean {
+  let need = false;
+  const states = new Map(next.map((status) => [status.path, status.state]));
+  for (const [path, state] of states) {
+    const prev = previous.get(path);
+    if (prev !== undefined && prev !== state && (isSwitchBlockingState(prev) || isSwitchBlockingState(state))) need = true;
+  }
+  for (const row of rows ?? []) {
+    if (!isBusyRow(row)) {
+      settled.delete(row.path);
+      continue;
+    }
+    const state = states.get(row.path);
+    if (state && state !== "starting" && state !== "unity-running" && settled.get(row.path) !== state) {
+      settled.set(row.path, state);
+      need = true;
+    }
+  }
+  return need;
+}
+
+/**
+ * 知らせから、その行を探す。知らせの `project` はプロジェクトの名前（同期を始められなかったときはパス）。
+ * 同じ名前の行が 2 つ以上あるときは決めない（null）。
+ */
+export function noticeRowPath(notice: ProjectSyncNotice, rows: ProjectSyncRow[], statuses: ProjectSyncLiveStatus[]): string | null {
+  const byPath = rows.find((row) => row.path === notice.project);
+  if (byPath) return byPath.path;
+  const live = statuses.filter((status) => status.name === notice.project);
+  if (live.length === 1) return live[0].path;
+  const named = rows.filter((row) => row.name === notice.project);
+  return named.length === 1 ? named[0].path : null;
+}
+
+/** 行への行き先（ほかの画面や、のちの OS の通知から、その行を開く）。 */
+export function projectSyncRowHref(path: string): string {
+  return `#/project-sync/item/${encodeURIComponent(path)}`;
+}
