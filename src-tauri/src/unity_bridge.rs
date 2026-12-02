@@ -528,11 +528,20 @@ struct ProjectThumbBody {
     /// `"manual"`（窓のボタンから撮影）または `"auto"`（アップロード時の自動取得）。
     #[serde(default)]
     mode: String,
-    /// 真のときは画像を送らず、自動取得を受け付けるかだけ確認する。
+    /// 真のときは画像を送らず、取得を受け付けるかだけ確認する。
     #[serde(default)]
     check_only: bool,
+    /// アプリの画面で選んだサムネイルを、Unity 窓からの撮影で置き換えてよいか（利用者が確認済みなら真）。
+    /// この欄を送らない古い版の Unity 拡張は確認の流れを持たないため、従来どおり置き換える。
+    #[serde(default)]
+    overwrite: Option<bool>,
     #[serde(default)]
     image_base64: String,
+}
+
+/// Unity 窓からの撮影が、アプリで選んだサムネイルを置き換えてよいか。自動取得では常に偽。
+fn allow_manual_thumb_overwrite(manual: bool, overwrite: Option<bool>) -> bool {
+    manual && overwrite.unwrap_or(true)
 }
 
 /// 1 回の `prepare` で受けるファイルの数の上限。
@@ -1171,26 +1180,38 @@ fn handle_json(app: &AppHandle, route: Route, body: &str) -> Result<Value, (u16,
             let body: ProjectThumbBody =
                 serde_json::from_str(body).map_err(|_| bad_request("指定を読めません"))?;
             let manual = body.mode.trim() == "manual";
+            let allow_overwrite = allow_manual_thumb_overwrite(manual, body.overwrite);
             let project = find_project(app, &body.project)?;
             let state = app.state::<crate::AppState>();
-            if !manual {
-                let (auto_on, current_source) = {
-                    let connection = state
-                        .db
-                        .lock()
-                        .map_err(|_| internal("データベースをロックできません".into()))?;
-                    (
-                        auto_thumb_enabled(&connection).map_err(internal)?,
-                        db::unity_project_thumbnail_source(&connection, &project.id)
-                            .map_err(internal)?,
-                    )
-                };
-                if !auto_on {
-                    return Ok(json!({ "accept": false, "saved": false, "reason": "disabled" }));
-                }
-                if current_source.as_deref() == Some(crate::project_thumb::SOURCE_MANUAL) {
-                    return Ok(json!({ "accept": false, "saved": false, "reason": "manual" }));
-                }
+            let (auto_on, current_source) = {
+                let connection = state
+                    .db
+                    .lock()
+                    .map_err(|_| internal("データベースをロックできません".into()))?;
+                (
+                    if manual {
+                        true
+                    } else {
+                        auto_thumb_enabled(&connection).map_err(internal)?
+                    },
+                    db::unity_project_thumbnail_source(&connection, &project.id)
+                        .map_err(internal)?,
+                )
+            };
+            if !manual && !auto_on {
+                return Ok(json!({ "accept": false, "saved": false, "reason": "disabled" }));
+            }
+            let source = if manual {
+                crate::project_thumb::SOURCE_UNITY_MANUAL
+            } else {
+                crate::project_thumb::SOURCE_UNITY
+            };
+            if crate::project_thumb::keeps_current(
+                current_source.as_deref(),
+                source,
+                allow_overwrite,
+            ) {
+                return Ok(json!({ "accept": false, "saved": false, "reason": "manual" }));
             }
             if body.check_only {
                 return Ok(json!({ "accept": true, "saved": false, "reason": "" }));
@@ -1202,11 +1223,6 @@ fn handle_json(app: &AppHandle, route: Route, body: &str) -> Result<Value, (u16,
             .map_err(|error| bad_request(&error))?;
             let prepared =
                 crate::project_thumb::prepare_bytes(&raw).map_err(|error| bad_request(&error))?;
-            let source = if manual {
-                crate::project_thumb::SOURCE_MANUAL
-            } else {
-                crate::project_thumb::SOURCE_UNITY
-            };
             let outcome = {
                 let mut connection = state
                     .db
@@ -1219,7 +1235,7 @@ fn handle_json(app: &AppHandle, route: Route, body: &str) -> Result<Value, (u16,
                     &project.path,
                     &prepared,
                     source,
-                    manual,
+                    allow_overwrite,
                 )
                 .map_err(internal)?
             };
@@ -1846,6 +1862,7 @@ mod tests {
             &[],
             Some("1234"),
             &mut taken,
+            None,
         )
         .unwrap();
         assert_eq!(prepared.len(), 1);
@@ -1880,8 +1897,27 @@ mod tests {
                 &[],
                 Some("1234"),
                 &mut taken,
+                None,
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn manual_thumb_overwrite_follows_confirmation_and_old_extensions() {
+        // 今の Unity 拡張は確認の結果を必ず送る。
+        let unconfirmed: ProjectThumbBody =
+            serde_json::from_str(r#"{"project":"C:/Plum","mode":"manual","overwrite":false}"#)
+                .unwrap();
+        assert!(!allow_manual_thumb_overwrite(true, unconfirmed.overwrite));
+        assert!(allow_manual_thumb_overwrite(true, Some(true)));
+        // 欄を送らない古い版は確認の流れを持たないので、撮影が何も起きないままにしない。
+        let old_extension: ProjectThumbBody =
+            serde_json::from_str(r#"{"project":"C:/Plum","mode":"manual"}"#).unwrap();
+        assert_eq!(old_extension.overwrite, None);
+        assert!(allow_manual_thumb_overwrite(true, old_extension.overwrite));
+        // 自動取得は確認の有無によらず置き換えない。
+        assert!(!allow_manual_thumb_overwrite(false, Some(true)));
+        assert!(!allow_manual_thumb_overwrite(false, None));
     }
 }

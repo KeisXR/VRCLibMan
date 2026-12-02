@@ -22,15 +22,17 @@ function GenreChipStrip({
   other,
   activeKey,
   onShowIcons,
+  label = "ジャンル",
 }: {
   entries: GenreEntry[];
   other: GenreOtherGroup | null;
   activeKey: string;
   onShowIcons?: () => void;
+  label?: string;
 }) {
   const iconsLabel = "ジャンルをアイコンの列で表示";
   return (
-    <ChipBar label="ジャンル" activeKey={activeKey} className="genre-chip-bar">
+    <ChipBar label={label} activeKey={activeKey} className="genre-chip-bar">
       {onShowIcons && (
         <>
           <button type="button" className="chip-bar-icon" aria-label={iconsLabel} title={iconsLabel} onClick={onShowIcons}>
@@ -62,10 +64,10 @@ export function GenreChipBar() {
   return <GenreChipStrip entries={entries} other={other} activeKey={activeKey} onShowIcons={showGenreIcons} />;
 }
 
-/** One avatar's item genres as a chip bar. */
+/** One avatar's item genres as a chip bar (in-page table of contents). */
 export function AvatarGenreChipBar() {
   const avatar = useAvatarGenre();
   const { entries, activeKey } = useAvatarGenreEntries();
-  return <GenreChipStrip entries={entries} other={null} activeKey={activeKey} onShowIcons={avatar?.showGenreIcons} />;
+  return <GenreChipStrip entries={entries} other={null} activeKey={activeKey} onShowIcons={avatar?.showGenreIcons} label="ジャンルの目次" />;
 }
 

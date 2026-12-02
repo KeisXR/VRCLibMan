@@ -84,10 +84,17 @@ export interface RemoteProductProbe {
   downloads: DownloadView[];
 }
 
+export interface AvatarLink {
+  id: string;
+  displayName: string;
+}
+
 export interface ItemView {
   purchasedEditions: PurchasedEditions;
   /** 「対応版未設定」の印を出すか（Rust が決める）。対応先があって、買った対応版を判定できないときだけ。 */
   editionUnset: boolean;
+  /** 対応先として登録されているアバター（所持アバター先頭・表示名順）。 */
+  compatibleAvatars?: AvatarLink[];
   boothId: string;
   title: string;
   shop: string;
@@ -404,6 +411,8 @@ export interface FileLabel {
   title: string;
   /** BOOTH の年齢制限。ライブラリ一覧と同じ「R-18」バッジを出す。 */
   adult: boolean;
+  /** 該当商品へジャンプするための商品 ID。 */
+  boothId?: string;
 }
 
 export interface DirListing {
@@ -519,6 +528,8 @@ export interface PurchaseItemView {
   amountYen: number | null;
   quantity: number;
   inLibrary: boolean;
+  excluded?: boolean;
+  uncategorized?: boolean;
   libraryLink: PurchaseLibraryLink | null;
   thumbnailPath: string | null;
   thumbnailUrl: string | null;
@@ -1014,8 +1025,8 @@ export interface UnityProject {
   thumbnailPath?: string | null;
   /** サムネイルの更新時刻（UNIX ミリ秒） */
   thumbnailVersion?: number | null;
-  /** サムネイルの出どころ（manual: 手動設定 / unity: Unity 拡張から取得） */
-  thumbnailSource?: "manual" | "unity" | null;
+  /** サムネイルの出どころ（manual: アプリの画面で選んだ / unity_manual: Unity 窓の「サムネを撮影」 / unity: Unity 拡張が自動で取得） */
+  thumbnailSource?: "manual" | "unity" | "unity_manual" | null;
   /** 調べ済みの導入済み・一部導入済みの商品数。未調査・古い結果のときは null */
   installedCount?: number | null;
   /** このプロジェクトに VRCLibMan の Unity エディタ拡張が入っているか */

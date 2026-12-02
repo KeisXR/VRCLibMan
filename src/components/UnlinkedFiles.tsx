@@ -2,6 +2,7 @@ import { memo, useCallback, useDeferredValue, useEffect, useMemo, useState } fro
 import { api, openLocal } from "../api";
 import { useShell } from "../App";
 import { formatBytes } from "../media";
+import { matchesSearch } from "../searchUtils";
 import type { ProductOption, UnlinkedFile } from "../types";
 import { Pager, errorText } from "../ui";
 
@@ -24,11 +25,11 @@ const FileEditor = memo(function FileEditor({
   const deferred = useDeferredValue(query);
   const [productId, setProductId] = useState(file.candidateProductId ?? "");
   const visible = useMemo(() => {
-    const needle = deferred.trim().toLowerCase();
-    if (!needle) return options.slice(0, 30);
+    const trimmed = deferred.trim();
+    if (!trimmed) return options.slice(0, 30);
     const matched: OptionHit[] = [];
     for (const option of options) {
-      if (!option.haystack.includes(needle)) continue;
+      if (!matchesSearch(option.haystack, trimmed)) continue;
       matched.push(option);
       if (matched.length >= 30) break;
     }
@@ -54,18 +55,18 @@ const FileEditor = memo(function FileEditor({
         <div className="meta">
           {file.isDir ? "フォルダ" : "ファイル"} ・ {formatBytes(file.size)}
         </div>
-        <button className="button" type="button" onClick={() => void openLocal(file.path).catch((err: unknown) => onError(errorText(err)))}>
+        <button className="button secondary" type="button" onClick={() => void openLocal(file.path).catch((err: unknown) => onError(errorText(err)))}>
           開く
         </button>
       </div>
       {file.candidateProductId && (
-        <button className="button" type="button" onClick={() => void link(file.candidateProductId)}>
+        <button className="button secondary" type="button" onClick={() => void link(file.candidateProductId)}>
           候補「{file.candidateTitle ?? file.candidateProductId}」に結び付ける
         </button>
       )}
       <div className="form-grid">
-        <input className="search" value={query} placeholder="商品を検索" onChange={(event) => setQuery(event.target.value)} />
-        <select value={productId} onChange={(event) => setProductId(event.target.value)}>
+        <input className="search" type="search" value={query} placeholder="商品を検索" onChange={(event) => setQuery(event.target.value)} />
+        <select className="select-control" aria-label={`${file.filename} を結び付ける商品`} value={productId} onChange={(event) => setProductId(event.target.value)}>
           <option value="">商品を選ぶ</option>
           {visible.map((option) => (
             <option key={option.boothId} value={option.boothId}>
@@ -136,7 +137,7 @@ export function UnlinkedFiles() {
 
   if (total === 0) return null;
   return (
-    <details className="settings-details" onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <details id="import-unlinked-files" className="settings-details" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>商品未設定のファイル {total} 件</summary>
       {open && (
         <div className="stack">

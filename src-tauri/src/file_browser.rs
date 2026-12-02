@@ -50,6 +50,9 @@ pub(crate) struct EntryLabel {
     pub title: String,
     /// BOOTH's age-restriction flag. The tab shows the same「R-18」badge as the library list.
     pub adult: bool,
+    /// Product ID for jumping from the file tab to the product in the library.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub booth_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -335,9 +338,17 @@ pub(crate) fn apply_labels(
     titles: &HashMap<String, EntryLabel>,
 ) {
     let plan = label_plan(listing, linked);
-    listing.label = plan.folder.and_then(|id| titles.get(&id).cloned());
+    let attach = |id: String| {
+        titles.get(&id).cloned().map(|mut label| {
+            if label.booth_id.is_none() {
+                label.booth_id = Some(id);
+            }
+            label
+        })
+    };
+    listing.label = plan.folder.and_then(&attach);
     for (entry, id) in listing.entries.iter_mut().zip(plan.entries) {
-        entry.label = id.and_then(|id| titles.get(&id).cloned());
+        entry.label = id.and_then(&attach);
     }
 }
 
@@ -554,6 +565,15 @@ mod tests {
         EntryLabel {
             title: title.into(),
             adult,
+            booth_id: None,
+        }
+    }
+
+    fn labelled(booth_id: &str, title: &str, adult: bool) -> EntryLabel {
+        EntryLabel {
+            title: title.into(),
+            adult,
+            booth_id: Some(booth_id.into()),
         }
     }
 
@@ -597,15 +617,24 @@ mod tests {
                 "loose.zip"
             ]
         );
-        assert_eq!(listing.entries[0].label, Some(label("架空の服", false)));
+        assert_eq!(
+            listing.entries[0].label,
+            Some(labelled("9000001", "架空の服", false))
+        );
         assert_eq!(
             listing.entries[1].label, None,
             "unknown IDs keep the plain name"
         );
-        assert_eq!(listing.entries[2].label, Some(label("架空の髪", true)));
+        assert_eq!(
+            listing.entries[2].label,
+            Some(labelled("9000003", "架空の髪", true))
+        );
         assert_eq!(listing.entries[3].label, None);
         assert_eq!(listing.entries[4].label, None, "links are never labelled");
-        assert_eq!(listing.entries[5].label, Some(label("架空の髪", true)));
+        assert_eq!(
+            listing.entries[5].label,
+            Some(labelled("9000003", "架空の髪", true))
+        );
         assert_eq!(listing.label, None, "the library root itself has no label");
 
         let mut inside = fake_listing(
@@ -628,12 +657,15 @@ mod tests {
             ),
         ];
         apply_labels(&mut inside, &linked, &titles);
-        assert_eq!(inside.label, Some(label("架空の服", false)));
+        assert_eq!(inside.label, Some(labelled("9000001", "架空の服", false)));
         assert_eq!(
             inside.entries[0].label, None,
             "the folder already names this product"
         );
-        assert_eq!(inside.entries[1].label, Some(label("架空の髪", true)));
+        assert_eq!(
+            inside.entries[1].label,
+            Some(labelled("9000003", "架空の髪", true))
+        );
 
         let mut on_remote = fake_listing(
             &remote,
@@ -642,7 +674,10 @@ mod tests {
             vec![entry("9000001", EntryKind::Dir)],
         );
         apply_labels(&mut on_remote, &[], &titles);
-        assert_eq!(on_remote.entries[0].label, Some(label("架空の服", false)));
+        assert_eq!(
+            on_remote.entries[0].label,
+            Some(labelled("9000001", "架空の服", false))
+        );
     }
 
     #[test]

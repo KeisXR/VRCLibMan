@@ -1,5 +1,6 @@
 import { mediaSrc } from "./media";
 import type { ProgressBoard, ProgressEntry } from "./progress";
+import { matchesSearchTokens, searchTokens } from "./searchUtils";
 import type { AvatarCard, InstallVerdict, ProjectContents, ProjectProduct, UnityProject } from "./types";
 
 /** 判断だけの補助。業務の判定（開けるか、どの Unity か）は Rust の `unity_projects.rs` が持つ。 */
@@ -33,13 +34,13 @@ export function filterProjects(
   showHidden: boolean,
   kind: ProjectKindFilter = "all",
 ): UnityProject[] {
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = searchTokens(query);
   return projects.filter((project) => {
     if (project.hidden && !showHidden) return false;
     if (kind !== "all" && project.kind !== kind) return false;
     if (words.length === 0) return true;
-    const text = [project.name, project.path, ...project.avatars.map((avatar) => avatar.name)].join("\n").toLowerCase();
-    return words.every((word) => text.includes(word));
+    const text = [project.name, project.path, ...project.avatars.map((avatar) => avatar.name)].join("\n");
+    return matchesSearchTokens(text, words);
   });
 }
 
@@ -102,7 +103,7 @@ export interface ResolvedProjectThumb {
 
 /**
  * プロジェクトのサムネイル解決順:
- * 1. 専用サムネイル（手動設定 / Unity 拡張から取得）
+ * 1. プロジェクトのサムネイル（手動設定 / Unity で撮影 / Unity 拡張から取得）
  * 2. 結び付けたアバターのサムネイル
  * 3. 未設定（プレースホルダ）
  */
@@ -114,8 +115,9 @@ export function resolveProjectThumb(
     const base = mediaSrc(project.thumbnailPath, null);
     if (base) {
       const src = project.thumbnailVersion != null ? `${base}?v=${project.thumbnailVersion}` : base;
-      const source = project.thumbnailSource === "unity" ? "unity" : "manual";
-      return { src, source, label: source === "unity" ? "Unity 拡張で取得" : "手動設定" };
+      if (project.thumbnailSource === "unity") return { src, source: "unity", label: "Unity 拡張で取得" };
+      if (project.thumbnailSource === "unity_manual") return { src, source: "unity", label: "Unity で撮影" };
+      return { src, source: "manual", label: "手動設定" };
     }
   }
   for (const linked of project.avatars) {

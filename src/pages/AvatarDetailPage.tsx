@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, onUnityIndexChanged, openBoothLink, openLocal, revealInFolder } from "../api";
 import { useShell } from "../App";
 import { downloadDetail, downloadKey, isDownloadActive, type DownloadEntry } from "../downloads";
@@ -23,8 +23,13 @@ import {
   type AvatarHeroSize,
 } from "../avatarHero";
 import { ExcludeProductButton } from "../components/ProductExclusions";
+import { useRightPanelPreviewOptional } from "../components/RightPanel";
 import { UnityOpenButton } from "../components/UnityOpenDialog";
 import { AvatarUnityProjects } from "../components/UnityProjects";
+import { isZipPath } from "../fileBrowser";
+import { openKnowledgeEditor } from "../knowledgeJump";
+import { matchesSearch } from "../searchUtils";
+import { readViewState, writeViewState } from "../viewState";
 import { isUnityOpenableName } from "../unityOpen";
 import { installMarks } from "../unityProjects";
 import { copyWithConfirm } from "../remoteCopy";
@@ -35,6 +40,8 @@ import {
   useRemoteProductProbe,
 } from "../remoteProductProbe";
 import { confirmAction } from "../confirm";
+import { afterPaint, chunked, chunksFor, useProgressiveCount } from "../progressiveList";
+import { popoverOpensUp } from "../popoverPlacement";
 
 /** 統合の確認。統合元は消え、元に戻す操作は無い。 */
 export function mergeConfirmText(from: string, into: string): string {
@@ -68,6 +75,20 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
   const [knowledge, setKnowledge] = useState<Knowledge | null>(null);
   const [heroSize, setHeroSize] = useState<AvatarHeroSize>("small");
   const [intoId, setIntoId] = useState("");
+  const [itemFilter, setItemFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState<ItemStatusFilter>("all");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const deferredItemFilter = useDeferredValue(itemFilter);
+  const rightPanel = useRightPanelPreviewOptional();
+  const previewOpen = rightPanel?.previewActive ?? false;
+  const publishPreview = rightPanel?.publishPreview;
+  const downloads = useDownloads();
+
+  useEffect(() => {
+    setItemFilter("");
+    setStatusFilter("all");
+    setSelectedId(null);
+  }, [id]);
 
   useEffect(() => {
     let cancelled = false;
@@ -98,27 +119,10 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
     };
   }, [id, revision, fail]);
 
-  useEffect(() => {
-    if (!detail || !fileBoothId) return;
-    document.getElementById(`files-${fileBoothId}`)?.scrollIntoView({ block: "start" });
-  }, [detail, fileBoothId]);
-
   // The avatar's items under genre headings; the genre column (App) and the chip bar jump between them.
   const avatarGenre = useAvatarGenre();
   const publishGenres = avatarGenre?.publish;
-  const genreSections = useMemo(() => (detail ? avatarGenreSections(detail) : []), [detail]);
-  useEffect(() => {
-    if (!publishGenres || !detail || detailFor !== id) return;
-    publishGenres(countAvatarGenres(id, genreSections));
-  }, [publishGenres, detail, detailFor, id, genreSections]);
-  const genreJump = avatarGenre?.jump ?? null;
-  const jumped = useRef(0);
-  useEffect(() => {
-    if (!genreJump || jumped.current === genreJump.nonce) return;
-    jumped.current = genreJump.nonce;
-    scrollToGenreSection(genreJump.key, genreJump.smooth);
-  }, [genreJump]);
-
+  const rawGenreSections = useMemo(() => (detail ? avatarGenreSections(detail) : []), [detail]);
   const catalogItems = useMemo(() => {
     if (!detail) return [];
     return [
@@ -135,8 +139,22 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
     [probedCatalog],
   );
   // 商品カードの「導入済み」の印。結び付けたプロジェクトのうち選んだ 1 つについて、前に調べた結果から出す。
-  const [markId, setMarkId] = useState<string | null>(null);
+  const [markId, setMarkId] = useState<string | null>(() => readViewState(`avatar.mark.${id}`, null));
+  useEffect(() => {
+    setMarkId(readViewState(`avatar.mark.${id}`, null));
+  }, [id]);
+  const selectMarkId = useCallback(
+    (next: string | null) => {
+      setMarkId(next);
+      writeViewState(`avatar.mark.${id}`, next);
+    },
+    [id],
+  );
   const [marks, setMarks] = useState<{ project: string; verdicts: Map<string, "installed" | "partial"> } | null>(null);
+  // 「未導入（プロジェクト）」の選択肢が消えたら（対象プロジェクトを外したら）、絞り込みも戻す。
+  useEffect(() => {
+    if (!marks) setStatusFilter((current) => (current === "notInstalled" ? "all" : current));
+  }, [marks]);
   useEffect(() => {
     setMarks(null);
     if (!markId) return;
@@ -157,6 +175,100 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
       stop();
     };
   }, [markId]);
+
+  const matchesItemFilters = useCallback(
+    (raw: ItemView) => {
+      const item = probedMap.get(raw.boothId) ?? raw;
+      if (deferredItemFilter.trim()) {
+        const haystack = [
+          item.title,
+          item.shop,
+          item.boothId,
+          item.genre ? (GENRE_LABEL[item.genre] ?? item.genre) : "",
+          ...item.variations.map((variation) => variation.name),
+        ].join("\n");
+        if (!matchesSearch(haystack, deferredItemFilter)) return false;
+      }
+      return matchesItemStatus(
+        item,
+        statusFilter,
+        (file) => Boolean(finishedPathIn(downloads.board.entries, item.boothId, file)),
+        marks?.verdicts ?? null,
+      );
+    },
+    [probedMap, deferredItemFilter, statusFilter, downloads.board.entries, marks],
+  );
+
+  // 絞り込んだあとの並び。`start` は絞り込んだ一覧の中での位置に振り直す（段階表示の件数と合わせるため）。
+  const genreSections = useMemo(() => {
+    let start = 0;
+    return rawGenreSections
+      .map((section) => ({ ...section, items: section.items.filter(matchesItemFilters) }))
+      .filter((section) => section.items.length > 0)
+      .map((section) => {
+        const placed = { ...section, start };
+        start += section.items.length;
+        return placed;
+      });
+  }, [rawGenreSections, matchesItemFilters]);
+  const filteredGenericItems = useMemo(
+    () => (detail ? detail.genericItems.filter(matchesItemFilters) : []),
+    [detail, matchesItemFilters],
+  );
+  const genreTotal = useMemo(
+    () => genreSections.reduce((sum, section) => sum + section.items.length, 0),
+    [genreSections],
+  );
+  const { count: drawnGenreItems, reveal: revealGenreItem } = useProgressiveCount(
+    `avatar-genres:${detail?.id ?? id}`,
+    genreTotal,
+  );
+  const { count: drawnGenericItems } = useProgressiveCount(
+    `avatar-generic:${detail?.id ?? id}`,
+    filteredGenericItems.length,
+  );
+  useEffect(() => {
+    if (!detail || !fileBoothId) return;
+    for (const section of genreSections) {
+      const found = section.items.findIndex((item) => item.boothId === fileBoothId);
+      if (found >= 0) {
+        revealGenreItem(section.start + found);
+        break;
+      }
+    }
+    window.requestAnimationFrame(() => {
+      document.getElementById(`files-${fileBoothId}`)?.scrollIntoView({ block: "start" });
+    });
+    // 絞り込みを変えるたびに送り直さないよう、開いたときと対象が変わったときだけにする。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detail, fileBoothId, revealGenreItem]);
+
+  useEffect(() => {
+    if (!publishGenres || !detail || detailFor !== id) return;
+    publishGenres(countAvatarGenres(id, genreSections));
+  }, [publishGenres, detail, detailFor, id, genreSections]);
+
+  const genreJump = avatarGenre?.jump ?? null;
+  const jumped = useRef(0);
+  useEffect(() => {
+    if (!genreJump || jumped.current === genreJump.nonce) return;
+    jumped.current = genreJump.nonce;
+    const section = genreSections.find((item) => item.key === genreJump.key);
+    if (section) revealGenreItem(section.start + section.items.length - 1);
+    // 手前のジャンルがまだ描き途中だと、描き足したあとで見出しが下へずれる。描き足してから位置を測る。
+    const key = genreJump.key;
+    const smooth = genreJump.smooth;
+    afterPaint(() => scrollToGenreSection(key, smooth));
+  }, [genreJump, genreSections, revealGenreItem]);
+
+  const selectedItem = selectedId ? probedMap.get(selectedId) ?? catalogItems.find((item) => item.boothId === selectedId) ?? null : null;
+  const clearSelection = useCallback(() => setSelectedId(null), []);
+  const publishedItem = previewOpen ? selectedItem : null;
+  useEffect(() => {
+    publishPreview?.({ item: publishedItem, clear: clearSelection });
+  }, [publishPreview, publishedItem, clearSelection]);
+  useEffect(() => () => publishPreview?.(null), [publishPreview]);
+
   const itemCardProps = useCallback(
     (item: ItemView) => {
       const verdict = marks?.verdicts.get(item.boothId);
@@ -165,9 +277,12 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
         remoteProbeStatus: statusFor(item.boothId),
         onRetryRemoteProbe: () => retryProbe([item.boothId]),
         unityInstall: verdict && marks ? { verdict, project: marks.project } : undefined,
+        selectable: previewOpen,
+        selected: previewOpen && item.boothId === selectedId,
+        onSelect: previewOpen ? () => setSelectedId(item.boothId) : undefined,
       };
     },
-    [probedMap, statusFor, retryProbe, marks],
+    [probedMap, statusFor, retryProbe, marks, previewOpen, selectedId],
   );
 
   async function merge() {
@@ -196,14 +311,17 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
 
   if (!detail) return <p className="meta">読み込み中</p>;
   const targets = (knowledge?.avatars ?? []).filter((avatar) => avatar.id !== detail.id);
-  const hasItems = genreSections.length > 0 || detail.genericItems.length > 0;
+  const totalAvatarItems = rawGenreSections.reduce((sum, section) => sum + section.items.length, 0) + detail.genericItems.length;
+  const filteredItemCount = genreSections.reduce((sum, section) => sum + section.items.length, 0) + filteredGenericItems.length;
+  const filterActive = itemFilter.trim().length > 0 || statusFilter !== "all";
+  const hasItems = totalAvatarItems > 0;
 
   const subtitle = `${detail.owned ? "所持アバター" : "所持未登録"}${detail.baseBodyName ? ` ・ ${detail.baseBodyName}` : ""}`;
   const addAction = <AddAvatarItem avatarId={detail.id} linkedIds={linkedIds} />;
   const primaryOwned = detail.ownedProducts[0] ?? null;
-  const backLink = <a className="button avatar-back-link" href="#/">アバター一覧へ</a>;
+  const backLink = <a className="button back-link" href="#/">アバター一覧へ戻る</a>;
   const heroImage = avatarHeroSource(detail);
-  const itemCount = genreSections.reduce((sum, section) => sum + section.items.length, 0) + detail.genericItems.length;
+  const itemCount = totalAvatarItems;
   // ヒーローと本体ファイルの下にある対応アイテムへ、1回で移る。ハッシュは画面の切り替えに使うので、スクロールだけにする。
   const jumpToItems = itemCount > 0 && (
     <button
@@ -211,7 +329,7 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
       type="button"
       onClick={() => document.getElementById("avatar-items")?.scrollIntoView?.({ block: "start", behavior: prefersReducedMotion() ? "auto" : "smooth" })}
     >
-      対応アイテムへ（{itemCount}）
+      対応アイテムへ（{itemCount}件）
     </button>
   );
 
@@ -251,14 +369,40 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
           {primaryOwned ? <AvatarAssetsPanel item={primaryOwned} itemCardProps={itemCardProps} /> : null}
         </>
       )}
-      <AvatarUnityProjects avatarId={detail.id} markId={markId} onMark={setMarkId} />
-      {(detail.aliases.length > 0 || detail.baseBodyNote) && (
-        <details className="generic">
-          <summary>アバターの情報</summary>
-          {detail.aliases.length > 0 && <p className="meta">別名: {detail.aliases.join(" / ")}</p>}
-          {detail.baseBodyNote && <p className="meta">{detail.baseBodyNote}</p>}
-        </details>
+      <AvatarUnityProjects avatarId={detail.id} markId={markId} onMark={selectMarkId} />
+      {detail.siblings.length > 0 && (
+        <nav className="avatar-siblings" aria-label="同じ共通素体のアバター">
+          <span className="avatar-siblings-label">
+            同じ素体{detail.baseBodyName ? `（${detail.baseBodyName}）` : ""}
+          </span>
+          {detail.siblings.map((sibling) => (
+            <a
+              key={sibling.id}
+              className="chip avatar-sibling-chip"
+              href={`#/avatar/${encodeURIComponent(sibling.id)}`}
+            >
+              {sibling.displayName}
+            </a>
+          ))}
+        </nav>
       )}
+      <details className="generic">
+        <summary>アバターの情報</summary>
+        {detail.aliases.length > 0 && <p className="meta">別名: {detail.aliases.join(" / ")}</p>}
+        {detail.baseBodyNote && <p className="meta">{detail.baseBodyNote}</p>}
+        {detail.aliases.length === 0 && !detail.baseBodyNote && (
+          <p className="meta">別名や共通素体のメモはまだ登録されていません。</p>
+        )}
+        <div className="row-actions" style={{ marginTop: 8 }}>
+          <button
+            className="button secondary"
+            type="button"
+            onClick={() => openKnowledgeEditor({ avatarId: detail.id })}
+          >
+            対応表でこのアバターを編集
+          </button>
+        </div>
+      </details>
       <div className="split">
         <div>
           {detail.ownedProducts.length > 0 && (
@@ -274,32 +418,75 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
           )}
           <div className="avatar-genre-items" id="avatar-items">
           {avatarGenre?.genreBar && <AvatarGenreChipBar />}
-          {genreSections.map((section) => (
-            <section className="section genre-section" key={section.key} id={genreSectionId(section.key)} aria-label={GENRE_LABEL[section.key] ?? section.key}>
-              <h2 className="genre-section-head">
-                <GenreIcon name={section.key} />
-                <span className="genre-section-label">{GENRE_LABEL[section.key] ?? section.key}</span>
-                <span className="genre-section-count">{section.items.length}</span>
-              </h2>
-              <div className="stack">
-                {section.items.map((item) => (
-                  <ItemCard key={item.boothId} {...itemCardProps(item)} />
-                ))}
-              </div>
-            </section>
-          ))}
-          {detail.genericItems.length > 0 && (
+          {hasItems && (
+            <div className="toolbar avatar-items-toolbar">
+              <input
+                className="search"
+                type="search"
+                aria-label="対応アイテムを絞り込む"
+                placeholder="商品名・ショップ名・ジャンルで絞り込み"
+                value={itemFilter}
+                onChange={(event) => setItemFilter(event.target.value)}
+              />
+              <select
+                className="search avatar-status-filter"
+                aria-label="対応アイテムの状態"
+                value={statusFilter}
+                onChange={(event) => setStatusFilter(event.target.value as typeof statusFilter)}
+              >
+                <option value="all">すべて</option>
+                <option value="local">ローカル</option>
+                <option value="remote">リモート</option>
+                <option value="missing">未ダウンロード</option>
+                {marks && <option value="notInstalled">未導入（{marks.project}）</option>}
+              </select>
+              {filterActive && (
+                <button
+                  className="button secondary"
+                  type="button"
+                  onClick={() => {
+                    setItemFilter("");
+                    setStatusFilter("all");
+                  }}
+                >
+                  条件を外す
+                </button>
+              )}
+            </div>
+          )}
+          {filterActive && (
+            <p className="meta" role="status">
+              {totalAvatarItems} 件中 {filteredItemCount} 件を表示
+            </p>
+          )}
+          {genreSections.map((section) => {
+            const sectionVisible = Math.max(0, Math.min(section.items.length, drawnGenreItems - section.start));
+            return (
+              <section className="section genre-section" key={section.key} id={genreSectionId(section.key)} aria-label={GENRE_LABEL[section.key] ?? section.key}>
+                <h2 className="genre-section-head">
+                  <GenreIcon name={section.key} />
+                  <span className="genre-section-label">{GENRE_LABEL[section.key] ?? section.key}</span>
+                  <span className="genre-section-count">{section.items.length}</span>
+                </h2>
+                <div className="stack">
+                  <ProgressiveItemCards items={section.items} drawn={sectionVisible} itemCardProps={itemCardProps} />
+                </div>
+              </section>
+            );
+          })}
+          {filteredGenericItems.length > 0 && (
             <details className="generic">
-              <summary>汎用 {detail.genericItems.length} 件</summary>
+              <summary>汎用 {filteredGenericItems.length} 件</summary>
               <div className="stack">
-                {detail.genericItems.map((item) => (
-                  <ItemCard key={item.boothId} {...itemCardProps(item)} />
-                ))}
+                <ProgressiveItemCards items={filteredGenericItems} drawn={drawnGenericItems} itemCardProps={itemCardProps} />
               </div>
             </details>
           )}
           {!hasItems && (
             <p className="empty">このアバターに結び付いた衣装・髪・ギミックはまだありません。</p>
+          )}
+          {hasItems && filterActive && filteredItemCount === 0 && (
+            <p className="empty">条件に合う対応アイテムはありません。</p>
           )}
           {(detail.unsetEditionItems?.length ?? 0) > 0 && <details className="generic-section">
             <summary>対応版未設定 {detail.unsetEditionItems.length} 件</summary>
@@ -354,6 +541,7 @@ function AvatarAssetsPanel({
   };
 }) {
   const { builtinBrowser, refresh, notify, fail } = useShell();
+  const rightPanel = useRightPanelPreviewOptional();
   const probed = itemCardProps(item);
   const view = probed.item;
   const [open, setOpen] = useState(() =>
@@ -423,6 +611,18 @@ function AvatarAssetsPanel({
                   {file.isDir ? "フォルダ" : "ファイル"} {file.filename}
                 </button>
                 <span className="row-actions">
+                  {rightPanel && (file.isDir || isZipPath(file.path)) ? (
+                    <button
+                      className="button secondary"
+                      type="button"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        rightPanel.openFilesAt(file.path);
+                      }}
+                    >
+                      ファイルタブで見る
+                    </button>
+                  ) : null}
                   {!file.isDir && isUnityOpenableName(file.filename) ? (
                     <UnityOpenButton className="button secondary" target={{ path: file.path, boothId: view.boothId }} notify={notify} fail={fail} />
                   ) : null}
@@ -470,16 +670,65 @@ function FileCheckButton({ boothId, kind }: { boothId: string; kind: FileCheckKi
   );
 }
 
+type ItemCardPropBuilder = (item: ItemView) => {
+  item: ItemView;
+  remoteProbeStatus: RemoteProbeStatus;
+  onRetryRemoteProbe: () => void;
+  unityInstall?: { verdict: "installed" | "partial"; project: string };
+};
+
+const ItemCardChunk = memo(function ItemCardChunk({
+  items,
+  itemCardProps,
+}: {
+  items: ItemView[];
+  itemCardProps: ItemCardPropBuilder;
+}) {
+  return (
+    <>
+      {items.map((item) => (
+        <ItemCard key={item.boothId} {...itemCardProps(item)} />
+      ))}
+    </>
+  );
+});
+
+function ProgressiveItemCards({
+  items,
+  drawn,
+  itemCardProps,
+}: {
+  items: ItemView[];
+  drawn: number;
+  itemCardProps: ItemCardPropBuilder;
+}) {
+  const groups = useMemo(() => chunked(items), [items]);
+  return (
+    <>
+      {groups.slice(0, chunksFor(drawn)).map((group, index) => (
+        <ItemCardChunk key={index} items={group} itemCardProps={itemCardProps} />
+      ))}
+    </>
+  );
+}
+
+const ADD_ITEM_STEP = 40;
+
 function AddAvatarItem({ avatarId, linkedIds }: { avatarId: string; linkedIds: ReadonlySet<string> }) {
   const { refresh, notify, fail } = useShell();
   const [open, setOpen] = useState(false);
+  const [openUp, setOpenUp] = useState(false);
   const [query, setQuery] = useState("");
+  const [limit, setLimit] = useState(ADD_ITEM_STEP);
   const [options, setOptions] = useState<ProductOption[]>([]);
   const [busy, setBusy] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!open) return;
+    setLimit(ADD_ITEM_STEP);
     let cancelled = false;
     api.productOptions().then(
       (rows) => {
@@ -494,22 +743,47 @@ function AddAvatarItem({ avatarId, linkedIds }: { avatarId: string; linkedIds: R
     };
   }, [open, fail]);
 
-  useLayoutEffect(() => {
-    if (open) inputRef.current?.focus();
+  useEffect(() => {
+    setLimit(ADD_ITEM_STEP);
+  }, [query]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onOutside = (event: PointerEvent) => {
+      if (!containerRef.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      // 日本語入力の変換中の Escape は変換の取り消しなので、閉じない。
+      if (event.key !== "Escape" || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      triggerRef.current?.focus();
+    };
+    document.addEventListener("pointerdown", onOutside);
+    document.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("pointerdown", onOutside);
+      document.removeEventListener("keydown", onKey, true);
+    };
   }, [open]);
 
-  const visible = useMemo(() => {
-    const needle = query.trim().toLowerCase();
+  useLayoutEffect(() => {
+    if (!open) return;
+    if (containerRef.current) {
+      setOpenUp(popoverOpensUp(containerRef.current.getBoundingClientRect(), window.innerHeight, 280));
+    }
+    inputRef.current?.focus();
+  }, [open]);
+
+  const matched = useMemo(() => {
     return options
       .filter((option) => option.category !== "avatar" && option.category !== "world")
       .filter((option) => !linkedIds.has(option.boothId))
-      .filter((option) => {
-        if (!needle) return true;
-        const haystack = `${option.title} ${option.shop} ${option.boothId}`.toLowerCase();
-        return haystack.includes(needle);
-      })
-      .slice(0, 40);
+      .filter((option) => matchesSearch(`${option.title}\n${option.shop}\n${option.boothId}`, query));
   }, [options, linkedIds, query]);
+  const visible = matched.slice(0, limit);
+  const remaining = matched.length - visible.length;
 
   async function add(boothId: string) {
     setBusy(true);
@@ -527,9 +801,10 @@ function AddAvatarItem({ avatarId, linkedIds }: { avatarId: string; linkedIds: R
   }
 
   return (
-    <div className="avatar-add">
+    <div className="avatar-add" ref={containerRef}>
       <button
-        className="button"
+        ref={triggerRef}
+        className="button secondary"
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
@@ -537,12 +812,14 @@ function AddAvatarItem({ avatarId, linkedIds }: { avatarId: string; linkedIds: R
         アイテムを追加
       </button>
       {open && (
-        <div className="avatar-add-panel">
+        <div className={openUp ? "avatar-add-panel up" : "avatar-add-panel"} role="dialog" aria-label="アイテムを追加">
           <input
             ref={inputRef}
             className="search"
+            type="search"
             value={query}
             placeholder="商品を検索"
+            aria-label="追加する商品を検索"
             onChange={(event) => setQuery(event.target.value)}
           />
           <div className="picker">
@@ -558,6 +835,15 @@ function AddAvatarItem({ avatarId, linkedIds }: { avatarId: string; linkedIds: R
                 {option.title}
               </button>
             ))}
+            {remaining > 0 && (
+              <button
+                className="button secondary picker-more"
+                type="button"
+                onClick={() => setLimit((value) => value + ADD_ITEM_STEP)}
+              >
+                さらに表示（残り {remaining} 件）
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -579,13 +865,11 @@ function UnsupportedOutfits({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(30);
-  const needle = useDeferredValue(query.trim().toLocaleLowerCase("ja"));
+  const needle = useDeferredValue(query);
   const matches = useMemo(
     () =>
       items.filter((item) =>
-        `${item.title} ${item.shop} ${item.boothId}`
-          .toLocaleLowerCase("ja")
-          .includes(needle),
+        matchesSearch(`${item.title}\n${item.shop}\n${item.boothId}`, needle),
       ),
     [items, needle],
   );
@@ -603,6 +887,7 @@ function UnsupportedOutfits({
           </p>
           <input
             className="search"
+            type="search"
             aria-label="ほかの衣装を検索"
             placeholder="商品名・ショップ名・商品IDで検索"
             value={query}
@@ -624,7 +909,7 @@ function UnsupportedOutfits({
           </div>
           {matches.length > limit && (
             <button
-              className="button"
+              className="button secondary"
               type="button"
               onClick={() => setLimit((value) => value + 30)}
             >
@@ -635,6 +920,29 @@ function UnsupportedOutfits({
       )}
     </details>
   );
+}
+
+/** アバター詳細の「状態」の絞り込み。 */
+export type ItemStatusFilter = "all" | "local" | "remote" | "missing" | "notInstalled";
+
+/**
+ * 商品が「状態」の絞り込みに合うか。`finished` はこの起動中に受け取り終えたファイル、
+ * `installed` は選んだプロジェクトに入っている商品（無ければ「未導入」は絞り込まない）。
+ */
+export function matchesItemStatus(
+  item: Pick<ItemView, "boothId" | "downloads" | "localFileCount">,
+  status: ItemStatusFilter,
+  finished: (file: DownloadView) => boolean,
+  installed: ReadonlyMap<string, unknown> | null,
+): boolean {
+  if (status === "all") return true;
+  if (status === "notInstalled") return installed ? !installed.has(item.boothId) : true;
+  const hasLocal = item.localFileCount > 0 || item.downloads.some((file) => file.state === "local" || finished(file));
+  const hasRemote = item.downloads.some((file) => file.state === "remote");
+  if (status === "local") return hasLocal;
+  if (status === "remote") return !hasLocal && hasRemote;
+  // ファイル情報の無い商品は「未ダウンロード」に入れない（ダウンロードできるファイルが分かっていない）。
+  return !hasLocal && !hasRemote && item.downloads.some((file) => file.state === "missing");
 }
 
 export function ItemCard({
@@ -650,6 +958,7 @@ export function ItemCard({
   hideFiles = false,
   focused = false,
   unityInstall,
+  showAvatars = false,
 }: {
   item: ItemView;
   movable?: boolean;
@@ -666,10 +975,14 @@ export function ItemCard({
   focused?: boolean;
   /** 選んだ Unity プロジェクトに入っていると分かった商品の印（docs/unity-projects.md の段階 2）。 */
   unityInstall?: { verdict: "installed" | "partial"; project: string };
+  /** アセット一覧・検索結果などで対応アバター名チップを表示する。 */
+  showAvatars?: boolean;
 }) {
   const { builtinBrowser, refresh, notify, fail } = useShell();
+  const rightPanel = useRightPanelPreviewOptional();
   const [busy, setBusy] = useState("");
   const [checkingFiles, setCheckingFiles] = useState(false);
+  const [avatarsExpanded, setAvatarsExpanded] = useState(false);
   const checkKind = fileCheckKind(item, builtinBrowser);
 
   async function checkFiles(kind: FileCheckKind) {
@@ -755,7 +1068,7 @@ export function ItemCard({
         <h3>
           {item.title}
           {item.classificationPinned && <span className="badge">手動</span>}
-          {item.editionUnset && <span className="badge" title={EDITION_UNSET_HINT}>対応版未設定</span>}
+          {item.editionUnset && <span className="badge attention" title={EDITION_UNSET_HINT}>対応版未設定</span>}
           {item.unpublished && <span className="badge">非公開</span>}
           {item.isFree && <span className="badge">無料</span>}
           {item.isAdult && <span className="badge adult">R-18</span>}
@@ -774,6 +1087,28 @@ export function ItemCard({
           {item.viaBaseBody ? " ・ 同じ素体" : ""}
           {item.isGeneric ? " ・ 汎用" : ""}
         </div>
+        {showAvatars && (item.compatibleAvatars?.length ?? 0) > 0 && (
+          <div className="item-avatars" aria-label="対応アバター">
+            {(avatarsExpanded ? item.compatibleAvatars! : item.compatibleAvatars!.slice(0, 6)).map((avatar) => (
+              <a
+                key={avatar.id}
+                className="chip item-avatar-chip"
+                href={`#/avatar/${encodeURIComponent(avatar.id)}`}
+              >
+                {avatar.displayName}
+              </a>
+            ))}
+            {!avatarsExpanded && item.compatibleAvatars!.length > 6 && (
+              <button
+                type="button"
+                className="chip item-avatar-more"
+                onClick={() => setAvatarsExpanded(true)}
+              >
+                +{item.compatibleAvatars!.length - 6}
+              </button>
+            )}
+          </div>
+        )}
         {item.isAdult && item.descriptionSnippet && (
           <details className="adult-note">
             <summary>説明を表示</summary>
@@ -807,7 +1142,7 @@ export function ItemCard({
               <p className="meta">リモートのフォルダを確認できません。接続してからもう一度開いてください。</p>
             )}
           {!hideFiles && remoteProbeStatus === "failed" && onRetryRemoteProbe && (
-            <button className="button" type="button" onClick={onRetryRemoteProbe}>
+            <button className="button secondary" type="button" onClick={onRetryRemoteProbe}>
               もう一度確認
             </button>
           )}
@@ -828,6 +1163,18 @@ export function ItemCard({
                     {file.isDir ? "フォルダ" : "ファイル"} {file.filename}
                   </button>
                   <span className="row-actions">
+                    {rightPanel && (file.isDir || isZipPath(file.path)) && (
+                      <button
+                        className="button secondary"
+                        type="button"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          rightPanel.openFilesAt(file.path);
+                        }}
+                      >
+                        ファイルタブで見る
+                      </button>
+                    )}
                     {!file.isDir && isUnityOpenableName(file.filename) && (
                       <UnityOpenButton className="button secondary" target={{ path: file.path, boothId: item.boothId }} notify={notify} fail={fail} />
                     )}
@@ -842,7 +1189,7 @@ export function ItemCard({
           )}
         </div>
       </div>
-      <div className="row-actions"><button className="button" type="button" onClick={() => void openBoothLink(item.url)}>BOOTH</button><ExcludeProductButton boothId={item.boothId} title={item.title} category={item.category} genre={item.genre} classificationPinned={item.classificationPinned} /></div>
+      <div className="row-actions"><button className="button secondary" type="button" onClick={() => void openBoothLink(item.url)}>BOOTH</button><ExcludeProductButton boothId={item.boothId} title={item.title} category={item.category} genre={item.genre} classificationPinned={item.classificationPinned} /></div>
     </article>
   );
 }
@@ -983,9 +1330,13 @@ function DownloadRow({
   reveal: (path: string) => void;
 }) {
   const { notify, fail } = useShell();
+  const rightPanel = useRightPanelPreviewOptional();
   const status = entry && (file.state === "missing" || entry.phase === "error") ? entry : null;
   const running = entry !== null && isDownloadActive(entry);
   const savedPath = file.state === "local" && file.localPath ? file.localPath : finished;
+  const remoteOpenPath = file.state === "remote" && file.remotePath ? file.remotePath : null;
+  const unityPath = savedPath ?? remoteOpenPath;
+  const zipInspectPath = unityPath && isZipPath(unityPath) ? unityPath : null;
   const offer = file.state === "missing" && canReceive && !finished;
   return (
     <li className={`download-row ${file.state}`}>
@@ -993,7 +1344,7 @@ function DownloadRow({
         <span className="download-name">{file.filename}</span>
         {file.isNew ? <span className="badge new-file">新しいファイル</span> : null}
         {file.variation ? <span className="meta"> {file.variation}</span> : null}
-        <span className={status?.phase === "error" ? "meta warn-text" : `meta state-${file.state}`}>
+        <span className={status?.phase === "error" ? "meta error-text" : `meta state-${file.state}`}>
           {" "}
           {status ? downloadDetail(status) : placeLabelForFile(file, item, remoteProbeStatus)}
         </span>
@@ -1025,8 +1376,20 @@ function DownloadRow({
             保存先を開く
           </button>
         )}
-        {file.state === "local" && file.localPath && isUnityOpenableName(file.localPath) && (
-          <UnityOpenButton className="button secondary" target={{ path: file.localPath, boothId: item.boothId }} notify={notify} fail={fail} />
+        {rightPanel && zipInspectPath && (
+          <button
+            className="button secondary"
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              rightPanel.openFilesAt(zipInspectPath);
+            }}
+          >
+            ファイルタブで見る
+          </button>
+        )}
+        {unityPath && isUnityOpenableName(unityPath) && (
+          <UnityOpenButton className="button secondary" target={{ path: unityPath, boothId: item.boothId }} notify={notify} fail={fail} />
         )}
         {file.state === "local" && item.remoteConfigured && item.remoteReachable && (
           <button

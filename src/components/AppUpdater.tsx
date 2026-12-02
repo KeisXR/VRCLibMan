@@ -110,7 +110,7 @@ export function AppUpdater({
         <p className="meta">実行中の作業が終わると更新できます。</p>
       )}
       {(error || status?.error) && (
-        <p className="warn-text" role="alert">
+        <p className="error-text" role="alert">
           {error || status?.error}
         </p>
       )}

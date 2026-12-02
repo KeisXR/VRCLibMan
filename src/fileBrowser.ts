@@ -113,3 +113,55 @@ export function sortByFolderThenName<T extends { name: string }>(items: T[], isD
 export function isZipPath(path: string): boolean {
   return extensionOf(baseName(path.trim().replace(/^"(.*)"$/, "$1"))) === "zip";
 }
+
+export interface PathCrumb {
+  label: string;
+  path: string;
+}
+
+/** フォルダの絶対パスを、クリック可能なパンくずの配列へ分解する（Windows ドライブ・UNC・POSIX 対応）。 */
+export function pathBreadcrumbs(raw: string): PathCrumb[] {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  const sep = separatorOf(trimmed);
+  if (trimmed.startsWith("\\\\")) {
+    const rest = trimmed.slice(2).split(/\\+/).filter(Boolean);
+    if (rest.length < 2) return [{ label: trimmed, path: trimmed }];
+    const root = `\\\\${rest[0]}\\${rest[1]}`;
+    const crumbs: PathCrumb[] = [{ label: root, path: root }];
+    let current = root;
+    for (const part of rest.slice(2)) {
+      current = `${current}\\${part}`;
+      crumbs.push({ label: part, path: current });
+    }
+    return crumbs;
+  }
+  const driveMatch = trimmed.match(/^([A-Za-z]:)[\\/]?/);
+  if (driveMatch) {
+    const driveRoot = `${driveMatch[1]}\\`;
+    const rest = trimmed.slice(driveMatch[0].length).split(/[\\/]+/).filter(Boolean);
+    const crumbs: PathCrumb[] = [{ label: driveRoot, path: driveRoot }];
+    let current = driveRoot;
+    for (const part of rest) {
+      current = current.endsWith("\\") ? `${current}${part}` : `${current}\\${part}`;
+      crumbs.push({ label: part, path: current });
+    }
+    return crumbs;
+  }
+  if (trimmed.startsWith("/")) {
+    const rest = trimmed.slice(1).split(/\/+/).filter(Boolean);
+    const crumbs: PathCrumb[] = [{ label: "/", path: "/" }];
+    let current = "";
+    for (const part of rest) {
+      current = `${current}/${part}`;
+      crumbs.push({ label: part, path: current });
+    }
+    return crumbs;
+  }
+  const parts = trimmed.split(/[\\/]+/).filter(Boolean);
+  let current = "";
+  return parts.map((part, index) => {
+    current = index === 0 ? part : `${current}${sep}${part}`;
+    return { label: part, path: current };
+  });
+}

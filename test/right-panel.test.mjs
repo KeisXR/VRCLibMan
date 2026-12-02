@@ -266,13 +266,13 @@ test("narrow windows float the panel and keep the list usable on every tab", asy
     await act(async () => { root.render(createElement(Harness)); await tick(); });
     await wait(() => document.querySelector('[aria-label="タブを追加"]'));
     assert.ok(document.querySelector(".right-panel-float > .right-panel.floating"));
-    // 何も選んでいないプレビューは、一覧を覆わない小さな案内になる（動かさず、大きさも変えない）。
+    // 何も選んでいないプレビューは、一覧を覆わない小さな案内になる（ドラッグ・つまみで退避可、リサイズは不可）。
     const float = document.querySelector(".right-panel-float");
     assert.ok(float.classList.contains("compact"), "an empty preview floats as a small note");
     assert.ok(parseFloat(float.style.height) <= 136, "the note stays small");
-    assert.equal(document.querySelector('[aria-label="右パネルを移動"]'), null, "the small note has no move grip");
+    assert.ok(document.querySelector('[aria-label="右パネルを移動"]'), "the small note can be moved out of the way");
     assert.equal(document.querySelectorAll(".right-panel-float-edge").length, 0, "nor resize edges");
-    assert.equal(document.querySelector('[aria-label="全面表示"]'), null, "a floating panel does not maximize");
+    assert.ok(document.querySelector('[aria-label="全面表示"]'), "a floating panel can maximize");
     assert.equal(document.querySelector('[aria-modal="true"]'), null, "the product list stays available");
     await click(document.querySelector('[aria-label="タブを追加"]'));
     const kind = RIGHT_PANEL_KIND_INFO.files.available ? "files" : "browser";

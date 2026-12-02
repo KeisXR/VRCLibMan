@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { CSSProperties, ReactNode, RefObject } from "react";
-import { scrollToAnchor } from "../anchorScroll";
+import { openPageSection, scrollToAnchor } from "../anchorScroll";
 import { api, chooseFolder, isTauri, openExternal } from "../api";
 import { HOW_TO_USE_URL } from "../helpLinks";
 import { useShell } from "../App";
 import { BoothImportSettings } from "../components/BoothImportSettings";
+import { useModalFocus } from "../keyboard";
 import { isProgressEnded } from "../progress";
 import type { ProgressBoard } from "../progress";
 import type { ImportReceipt, IntegrationStatus, LibraryStats, Settings } from "../types";
@@ -24,8 +25,9 @@ export const STEP_STATE_LABEL: Record<StepState, string> = { todo: "未実施", 
 /**
  * セットアップの手順の通し番号（紹介の画面は数えない）。カードの画面も、作業中の画面の下端に出す案内も、
  * 同じ「初回セットアップ · n / 7」で数える。どこまで進んだか、あと何画面かが分かるようにするため。
+ * 保存先（storage）をファイル登録（files）より先に決め、既存ファイルの「ライブラリへコピー」を選べるようにする。
  */
-export const SETUP_STEPS = ["extension", "library", "classify", "manual", "files", "storage", "presence"] as const;
+export const SETUP_STEPS = ["extension", "library", "classify", "manual", "storage", "files", "presence"] as const;
 
 export function setupStepLabel(step: (typeof SETUP_STEPS)[number]): string {
   return `初回セットアップ · ${SETUP_STEPS.indexOf(step) + 1} / ${SETUP_STEPS.length}`;
@@ -201,6 +203,7 @@ export function SetupWizard({
   onDone,
   onDismiss,
   onRefresh,
+  onModalChange,
   stats,
   progress,
   railInset = 0,
@@ -208,6 +211,8 @@ export function SetupWizard({
   onDone: () => void;
   onDismiss?: () => void;
   onRefresh: () => void;
+  /** 全画面モーダル表示中（true）か、背後の画面を操作できるガイド表示中（false）かを親へ知らせる。 */
+  onModalChange?: (modal: boolean) => void;
   stats: LibraryStats | null;
   progress: ProgressBoard;
   /** 左サイドバーの幅。小さい窓では案内をその右に置き、サイドバーを塞がない。 */
@@ -221,15 +226,37 @@ export function SetupWizard({
   const [message, setMessage] = useState("");
   const size = useWindowSize();
   const compact = compactGuide(size.width, size.height);
-  const [collapsed, setCollapsed] = useState(compact);
+  // 手動で折りたたみを切り替えていない間は、窓サイズの変化（compactGuide の閾値跨ぎ）に追従する。
+  const [manualCollapsed, setManualCollapsed] = useState<boolean | null>(null);
+  const collapsed = manualCollapsed ?? compact;
   const [browserEnabled, setBrowserEnabled] = useState(false);
   const [integration, setIntegration] = useState<IntegrationStatus | null>(null);
   const [storageFolder, setStorageFolder] = useState("");
   const [routeChoice, setRouteChoice] = useState<"unset" | "on" | "off">("unset");
   const [storageBusy, setStorageBusy] = useState(false);
   const guideRef = useRef<HTMLDivElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const titleId = useId();
   const guiding = step === "library" || step === "classify" || step === "manual" || step === "files";
+  const modal = !guiding;
   const guideRight = useGuidePlacement(guideRef, guiding);
+
+  useModalFocus(cardRef, modal);
+
+  useEffect(() => {
+    onModalChange?.(modal);
+    return () => onModalChange?.(false);
+  }, [modal, onModalChange]);
+
+  useEffect(() => {
+    if (!modal) return;
+    const card = cardRef.current;
+    if (!card || card.contains(document.activeElement)) return;
+    // 最初のフォーカスは見出しに置く。カードの先頭にある閉じるボタンに入れると、
+    // 起動直後の Enter／Space で確認なしにセットアップが終わってしまう。
+    (titleRef.current ?? card).focus();
+  }, [modal, step]);
 
   useEffect(() => {
     let alive = true;
@@ -308,7 +335,10 @@ export function SetupWizard({
       if (folder && folder !== saved.libraryFolder) patch.libraryFolder = folder;
       const route = routeChoice === "on" && folder !== "";
       if (route !== saved.routeDownloads) patch.routeDownloads = route;
-      if (Object.keys(patch).length > 0) await api.updateSettings(patch);
+      if (Object.keys(patch).length > 0) {
+        await api.updateSettings(patch);
+        onRefresh();
+      }
       // 設定画面でフォルダを選んだときと同じく、選んだフォルダを調べて商品と結び付ける。
       if (patch.libraryFolder) {
         void api.scanLibrary(patch.libraryFolder).then(
@@ -316,7 +346,7 @@ export function SetupWizard({
           (err: unknown) => fail(errorText(err)),
         );
       }
-      setStep("presence");
+      guide("files");
     } catch (err) {
       setMessage(errorText(err));
     } finally {
@@ -366,7 +396,7 @@ export function SetupWizard({
   function guide(next: Guided) {
     setMessage("");
     setStep(next);
-    window.location.hash = next === "manual" ? "#/classification-log" : "#/import";
+    window.location.hash = next === "manual" ? "#/assets" : "#/import";
     if (next !== "manual") {
       scrollToAnchor(next === "library" ? "import-booth" : next === "classify" ? "import-classification" : "import-existing-files");
     }
@@ -396,7 +426,7 @@ export function SetupWizard({
           <p className="meta">商品情報はあとからでも取得できます。</p>
         </>,
         back: () => setStep("extension"),
-        extra: browserEnabled ? <button className="button secondary" type="button" onClick={() => { window.location.hash = "#/import"; }}>インポート画面へ</button> : undefined,
+        extra: browserEnabled ? <button className="button secondary" type="button" onClick={() => guide("library")}>インポート画面へ</button> : undefined,
         next: () => guide("classify"),
       },
       classify: {
@@ -413,15 +443,21 @@ export function SetupWizard({
         title: "分類を手動で直す",
         body: <>
           <ol className="setup-steps">
-            <li>「ログ」の「分類記録」で、分類が何をどこへ振り分けたかを見られます。違っていた変更は 1 件ずつ元に戻せます。</li>
-            <li>商品のカテゴリ・ジャンル・対応アバターを直すときは、商品の「⋯」から「分類を編集」を開きます。</li>
-            <li>未分類の商品は、インポートの「商品を管理・除外」で絞り込めます。</li>
+            <li>アセット一覧やアバター詳細の商品カード右上の「⋯」から「分類を編集」を開き、カテゴリ・ジャンル・対応アバターを直せます。</li>
+            <li>一覧に出ない未分類の商品は、インポートの「商品を管理・除外」で絞り込んで編集できます。</li>
+            <li>「ログ」の「分類記録」で、分類が何をどこへ振り分けたかを見られ、違っていた変更は 1 件ずつ元に戻せます。</li>
           </ol>
           <p className="meta">この手順は任意です。分類は自動で反映されます。直す必要がなければ、そのまま次へ進めます。</p>
         </>,
         back: () => guide("classify"),
-        extra: <button className="button secondary" type="button" onClick={() => { window.location.hash = "#/classification-log"; }}>分類記録へ</button>,
-        next: () => guide("files"),
+        extra: (
+          <>
+            <button className="button secondary" type="button" onClick={() => { window.location.hash = "#/assets"; }}>アセット一覧へ</button>
+            <button className="button secondary" type="button" onClick={() => openPageSection("#/import", "import-exclusions")}>商品を管理・除外</button>
+            <button className="button secondary" type="button" onClick={() => { window.location.hash = "#/classification-log"; }}>分類記録へ</button>
+          </>
+        ),
+        next: () => setStep("storage"),
       },
       files: {
         title: "ダウンロード済みファイルを登録する",
@@ -434,9 +470,9 @@ export function SetupWizard({
           <p className="note-strong">「元の場所のまま登録」はファイルを移動しません。「ライブラリへコピー」は元のファイルを残してコピーします。</p>
           <p className="meta">照合には BOOTH の商品・ファイル情報が必要です。ファイルの登録はあとからでも行えます。</p>
         </>,
-        back: () => guide("manual"),
+        back: () => setStep("storage"),
         extra: <button className="button secondary" type="button" onClick={() => guide("files")}>ファイル登録画面へ</button>,
-        next: () => setStep("storage"),
+        next: () => setStep("presence"),
       },
     };
     const current = guides[step];
@@ -455,7 +491,7 @@ export function SetupWizard({
               {collapsed ? <strong className="setup-guide-title">{current.title}</strong> : <h1>{current.title}</h1>}
             </div>
             <div className="setup-guide-head-actions">
-              <button className="setup-guide-toggle button secondary" type="button" onClick={() => setCollapsed(!collapsed)} aria-expanded={!collapsed}>
+              <button className="setup-guide-toggle button secondary" type="button" onClick={() => setManualCollapsed(!collapsed)} aria-expanded={!collapsed}>
                 {collapsed ? "手順を表示" : "折りたたむ"}
               </button>
               <button className="button secondary setup-dismiss-button" type="button" onClick={() => void dismissSetup()}>
@@ -470,9 +506,9 @@ export function SetupWizard({
             </p>
           )}
           {!collapsed && current.body}
-          {message && <p className="note-strong" role="alert">{message}</p>}
+          {message && <p className="note-strong error-text" role="alert">{message}</p>}
           <div className="row-actions setup-actions">
-            <button className="button" type="button" onClick={current.back}>戻る</button>
+            <button className="button secondary" type="button" onClick={current.back}>戻る</button>
             {!collapsed && current.extra}
             <button className="button primary" type="button" onClick={current.next}>{guideNextLabel(status)}</button>
           </div>
@@ -483,14 +519,21 @@ export function SetupWizard({
 
   return (
     <div className="setup-screen">
-      <div className="setup-card panel">
+      <div
+        ref={cardRef}
+        className="setup-card panel"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+      >
         <div className="setup-card-head">
           <p className="meta">{step === "intro" ? "初回セットアップ" : setupStepLabel(step)}</p>
           <button className="button secondary setup-dismiss-button" type="button" onClick={() => void dismissSetup()}>
             セットアップを閉じる
           </button>
         </div>
-        <h1>
+        <h1 id={titleId} ref={titleRef} tabIndex={-1}>
           {step === "intro"
             ? "VRCLibMan へようこそ"
             : step === "extension"
@@ -502,20 +545,20 @@ export function SetupWizard({
         {step === "intro" && <>
           <p>BOOTH の商品と手元のファイルをまとめて管理し、持っているアバターや対応する衣装を探せるアプリです。</p>
           <p>商品は BOOTH のカテゴリとタグ、タイトルと説明文、ダウンロードファイルの名前から分類します。追加のソフトは要りません。分類結果は手動で修正できます。</p>
-          <p>読み込み方を選んだあと、ライブラリの取得、分類、ファイルの登録を順に進めます（全 {SETUP_STEPS.length} 画面）。途中で「あとで行う」を選んでも、あとから同じ操作ができます。</p>
+          <p>読み込み方を選んだあと、ライブラリの取得、分類、保存先の設定、ファイルの登録を順に進めます（全 {SETUP_STEPS.length} 画面）。途中で「あとで行う」を選んでも、あとから同じ操作ができます。</p>
           <div className="row-actions setup-actions">
             <button className="button primary" type="button" onClick={() => setStep("extension")}>はじめる</button>
             <button className="button secondary" type="button" onClick={() => void openExternal(HOW_TO_USE_URL).catch((err: unknown) => setMessage(errorText(err)))}>使い方ガイドを開く</button>
           </div>
-          {message && <p className="note-strong" role="alert">{message}</p>}
+          {message && <p className="note-strong error-text" role="alert">{message}</p>}
         </>}
         {step === "extension" && (
           <>
             <p>BOOTH の商品情報をアプリへ読み込む方法を選びます。「読み込み方を選ぶ」で、内蔵ブラウザと拡張機能のできることを比べられます。</p>
             <BoothImportSettings requireChoice onChange={(mode) => { setBrowserEnabled(mode !== "extension"); onRefresh(); }} onFail={setMessage} onReady={setImportReady} navigateBrowser={() => guide("library")} />
-            {message && <p className="note-strong" role="alert">{message}</p>}
+            {message && <p className="note-strong error-text" role="alert">{message}</p>}
             <div className="row-actions setup-actions">
-              <button className="button" type="button" onClick={() => setStep("intro")}>戻る</button>
+              <button className="button secondary" type="button" onClick={() => setStep("intro")}>戻る</button>
               <button className="button primary" type="button" disabled={!importReady} onClick={() => guide("library")}>次へ</button>
             </div>
           </>
@@ -535,9 +578,9 @@ export function SetupWizard({
             </div>
             <p className="meta">ホームフォルダ全体やドライブの直下ではなく、アセット用のフォルダを選んでください。すでにファイルを置いているフォルダでもかまいません。</p>
             <p>ダウンロードしたファイル</p>
-            <div className="row-actions">
+            <div className="segment-control" role="group" aria-label="ダウンロードしたファイルの扱い">
               <button
-                className={routeChoice === "on" ? "button primary" : "button secondary"}
+                className="segment-button"
                 type="button"
                 aria-pressed={routeChoice === "on"}
                 disabled={storageFolder.trim() === "" || storageBusy}
@@ -546,7 +589,7 @@ export function SetupWizard({
                 ライブラリへ自動整理する
               </button>
               <button
-                className={routeChoice === "off" ? "button primary" : "button secondary"}
+                className="segment-button"
                 type="button"
                 aria-pressed={routeChoice === "off"}
                 disabled={storageBusy}
@@ -560,10 +603,10 @@ export function SetupWizard({
               {browserEnabled ? "置いたままにすると、商品カードの「ダウンロード」は使えません。" : ""}
             </p>
             <p className="meta">設定の「ライブラリとダウンロード」で、あとから変更できます。「あとで設定する」を選ぶと、何も変えずに次へ進みます。</p>
-            {message && <p className="note-strong" role="alert">{message}</p>}
+            {message && <p className="note-strong error-text" role="alert">{message}</p>}
             <div className="row-actions setup-actions">
-              <button className="button" type="button" onClick={() => guide("files")}>戻る</button>
-              <button className="button" type="button" disabled={storageBusy} onClick={() => { setMessage(""); setStep("presence"); }}>
+              <button className="button secondary" type="button" onClick={() => guide("manual")}>戻る</button>
+              <button className="button secondary" type="button" disabled={storageBusy} onClick={() => guide("files")}>
                 あとで設定する
               </button>
               <button className="button primary" type="button" disabled={routeChoice === "unset" || storageBusy} onClick={() => void finishStorage()}>
@@ -576,9 +619,9 @@ export function SetupWizard({
           <>
             <p>最後に、ウィンドウを閉じたときの動作と自動起動を選びます。使い方ガイドとセットアップのやり直しは、あとから「設定 → アプリ情報とデータ → 使い方」で開けます。</p>
             <p>ウィンドウを閉じたとき</p>
-            <div className="row-actions">
+            <div className="segment-control" role="group" aria-label="ウィンドウを閉じたときの動作">
               <button
-                className={backgroundChoice === "on" ? "button primary" : "button secondary"}
+                className="segment-button"
                 type="button"
                 aria-pressed={backgroundChoice === "on"}
                 onClick={() => setBackgroundChoice("on")}
@@ -586,7 +629,7 @@ export function SetupWizard({
                 バックグラウンドで続ける
               </button>
               <button
-                className={backgroundChoice === "off" ? "button primary" : "button secondary"}
+                className="segment-button"
                 type="button"
                 aria-pressed={backgroundChoice === "off"}
                 onClick={() => {
@@ -601,9 +644,9 @@ export function SetupWizard({
               バックグラウンドで続けると、商品情報の受信や自動整理を続けます。トレイまたはメニューバーから開き直せます。
             </p>
             <p>PC にログインしたとき</p>
-            <div className="row-actions">
+            <div className="segment-control" role="group" aria-label="PC にログインしたときの自動起動">
               <button
-                className={loginChoice === "on" ? "button primary" : "button secondary"}
+                className="segment-button"
                 type="button"
                 aria-pressed={loginChoice === "on"}
                 disabled={backgroundChoice !== "on"}
@@ -612,7 +655,7 @@ export function SetupWizard({
                 自動起動する
               </button>
               <button
-                className={loginChoice === "off" ? "button primary" : "button secondary"}
+                className="segment-button"
                 type="button"
                 aria-pressed={loginChoice === "off"}
                 onClick={() => setLoginChoice("off")}
@@ -624,10 +667,10 @@ export function SetupWizard({
               自動起動は、バックグラウンドで続ける場合に選べます。
             </p>
             <p className="meta">設定はあとから変更できます。「あとで設定する」を選ぶと、現在の設定を変えずに完了します。</p>
-            {message && <p className="note-strong" role="alert">{message}</p>}
+            {message && <p className="note-strong error-text" role="alert">{message}</p>}
             <div className="row-actions setup-actions">
-              <button className="button" type="button" onClick={() => setStep("storage")}>戻る</button>
-              <button className="button" type="button" onClick={() => void chooseLater()}>
+              <button className="button secondary" type="button" onClick={() => guide("files")}>戻る</button>
+              <button className="button secondary" type="button" onClick={() => void chooseLater()}>
                 あとで設定する
               </button>
               <button className="button primary" type="button" disabled={!presenceReady} onClick={() => void finishPresence()}>

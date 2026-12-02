@@ -15,8 +15,8 @@
       --surface-secondary: #f7f7f9;
       --badge-bg: #f2f3f6;
       --text: #20222b;
-      --text-secondary: #858995;
-      --text-note: #5d616c;
+      --text-secondary: #686c78;
+      --text-note: #4e525d;
       --good: #2f6f4e;
       --warn: #8a6a12;
       --line: #e1e3e9;
@@ -25,7 +25,7 @@
       --line-accent: #a6361f;
       --shadow: 0 4px 16px rgba(0, 0, 0, 0.06);
       /* 背景を持たない印（.chip・.status）は BOOTH のページ地（白）に直接載るので、ダークでも変えない。 */
-      --on-page-secondary: #858995;
+      --on-page-secondary: #686c78;
       --on-page-good: #2f6f4e;
       --on-page-warn: #8a6a12;
       font: 12px/1.5 -apple-system, system-ui, "Segoe UI", "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", "Meiryo", sans-serif;

@@ -12,6 +12,7 @@ import {
   runNoteLabel,
   unresolvedListText,
 } from "../classificationLog";
+import { openKnowledgeEditor } from "../knowledgeJump";
 import type { ClassificationEntry, ClassificationRunView, UnresolvedNameCount } from "../types";
 import { Pager, errorText } from "../ui";
 
@@ -78,7 +79,7 @@ function EntryRow({ entry, showRun }: { entry: ClassificationEntry; showRun: boo
       {undoable && (
         <div className="log-undo">
           <button
-            className="button"
+            className="button secondary"
             type="button"
             disabled={busy || entry.undoBlocked != null}
             title={entry.undoBlocked ?? undefined}
@@ -240,18 +241,32 @@ function UnresolvedNames() {
   return (
     <details className="settings-details log-unresolved" id="classification-unresolved">
       <summary>未収録の名前 {names.length} 件</summary>
-      <p className="meta">対応表に無かった名前です。対応表の欠けとして GitHub の Issue に報告するときに使えます。</p>
+      <p className="meta">対応表に無かった名前です。対応表に追加するか、対応表の欠けとして GitHub の Issue に報告できます。</p>
       <ul className="log-unresolved-list">
         {names.map((item) => (
           <li key={item.name}>
             <span>{item.name}</span>
-            <span className="meta">{item.productCount} 件</span>
+            <span className="row-actions">
+              <span className="meta">{item.productCount} 件</span>
+              <button
+                className="button secondary"
+                type="button"
+                onClick={() => openKnowledgeEditor({ query: item.name })}
+              >
+                対応表で探す
+              </button>
+            </span>
           </li>
         ))}
       </ul>
-      <button className="button" type="button" onClick={copy}>
-        一覧をコピー
-      </button>
+      <div className="row-actions">
+        <button className="button secondary" type="button" onClick={copy}>
+          一覧をコピー
+        </button>
+        <button className="button secondary" type="button" onClick={() => openKnowledgeEditor()}>
+          対応表を編集
+        </button>
+      </div>
     </details>
   );
 }
@@ -276,6 +291,7 @@ export function ClassificationLogPage({ boothId }: { boothId?: string }) {
         <span>商品で絞り込む</span>
         <input
           className="search"
+          type="search"
           value={query}
           placeholder="商品名・商品ID"
           onChange={(event) => setQuery(event.target.value)}

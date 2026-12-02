@@ -2,9 +2,11 @@ import { useEffect, useMemo, useState } from "react";
 import { openPageSection } from "../anchorScroll";
 import { api } from "../api";
 import { useShell } from "../App";
+import { matchesSearch } from "../searchUtils";
 import { CATEGORY_LABEL } from "../types";
 import type { AvatarCard, LibraryStats } from "../types";
 import { Thumb, errorText } from "../ui";
+import { readViewState, writeViewState } from "../viewState";
 
 export type OwnedAvatarsHint =
   | { kind: "no-products" }
@@ -54,10 +56,18 @@ function OwnedAvatarsEmpty({ hint }: { hint: OwnedAvatarsHint }) {
 export function AvatarsPage() {
   const { revision, fail } = useShell();
   const [cards, setCards] = useState<AvatarCard[] | null>(null);
-  const [query, setQuery] = useState("");
-  const [grouped, setGrouped] = useState(true);
-  const [onlyOwned, setOnlyOwned] = useState(false);
+  const initialState = useMemo(
+    () => readViewState("avatars", { query: "", grouped: true, onlyOwned: false }),
+    [],
+  );
+  const [query, setQuery] = useState(initialState.query);
+  const [grouped, setGrouped] = useState(initialState.grouped);
+  const [onlyOwned, setOnlyOwned] = useState(initialState.onlyOwned);
   const [stats, setStats] = useState<LibraryStats | null>(null);
+
+  useEffect(() => {
+    writeViewState("avatars", { query, grouped, onlyOwned });
+  }, [query, grouped, onlyOwned]);
 
   useEffect(() => {
     let cancelled = false;
@@ -81,14 +91,11 @@ export function AvatarsPage() {
   }, [revision, fail]);
 
   const filtered = useMemo(() => {
-    const needle = query.trim().toLowerCase();
     return (cards ?? []).filter((card) => {
       if (onlyOwned && !card.owned) return false;
-      if (!needle) return true;
-      const haystack = [card.displayName, card.baseBodyName ?? "", ...card.aliases]
-        .join(" ")
-        .toLowerCase();
-      return haystack.includes(needle);
+      if (!query.trim()) return true;
+      const haystack = [card.displayName, card.baseBodyName ?? "", ...card.aliases].join(" ");
+      return matchesSearch(haystack, query);
     });
   }, [cards, query, onlyOwned]);
   // 一覧を読めたあとだけ案内する（読み込み中に「見つかりません」と出さない）。
@@ -103,17 +110,34 @@ export function AvatarsPage() {
         <div className="toolbar">
           <input
             className="search"
+            type="search"
             value={query}
             placeholder="名前で絞り込む"
+            aria-label="アバターを名前で絞り込む"
             onChange={(event) => setQuery(event.target.value)}
           />
           <label className="switch-label">
-            <input type="checkbox" checked={onlyOwned} onChange={(event) => setOnlyOwned(event.target.checked)} />
+            <input type="checkbox" role="switch" checked={onlyOwned} onChange={(event) => setOnlyOwned(event.target.checked)} />
             持っているアバターだけ表示
           </label>
-          <button className="button" type="button" onClick={() => setGrouped((value) => !value)}>
-            {grouped ? "素体別" : "一覧"}
-          </button>
+          <div className="segment-control" role="group" aria-label="表示のまとめ方">
+            <button
+              className="segment-button"
+              type="button"
+              aria-pressed={grouped}
+              onClick={() => setGrouped(true)}
+            >
+              素体別
+            </button>
+            <button
+              className="segment-button"
+              type="button"
+              aria-pressed={!grouped}
+              onClick={() => setGrouped(false)}
+            >
+              一覧
+            </button>
+          </div>
         </div>
       </div>
       {hint && !query.trim() && (

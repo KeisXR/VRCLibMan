@@ -50,6 +50,7 @@ const CardGroup = memo(function CardGroup({ items, context }: { items: ItemView[
           focused={item.boothId === focusId}
           tabStop={previewOpen && item.boothId === tabStopId}
           onSelect={previewOpen ? () => select(item.boothId) : undefined}
+          showAvatars
         />
       ))}
     </>
@@ -71,6 +72,14 @@ export function GenreBrowser({ title, lede }: { title: string; lede?: string }) 
     setDraggingId,
   } = useGenreBrowse();
   const [filter, setFilter] = useState("");
+  const lastRouteKey = useRef(`${kind}\u0000${routeGenre ?? ""}`);
+  useEffect(() => {
+    const nextKey = `${kind}\u0000${routeGenre ?? ""}`;
+    if (lastRouteKey.current !== nextKey) {
+      lastRouteKey.current = nextKey;
+      setFilter("");
+    }
+  }, [kind, routeGenre]);
   // Only the preview part of the panel: selecting a row or changing tabs does not draw the list again.
   const panel = useRightPanelPreview();
   const { publishPreview } = panel;
@@ -235,7 +244,7 @@ export function GenreBrowser({ title, lede }: { title: string; lede?: string }) 
       {error ? (
         <div className="empty" role="alert">
           <p>{noun}の一覧を読み込めませんでした。{error}</p>
-          <button type="button" onClick={reload}>
+          <button className="button secondary" type="button" onClick={reload}>
             もう一度読み込む
           </button>
         </div>
@@ -244,7 +253,7 @@ export function GenreBrowser({ title, lede }: { title: string; lede?: string }) 
       ) : current.total === 0 ? (
         <div className="empty">
           <p>{noun}の商品はまだありません。インポートして分類すると、ジャンル別に表示されます。</p>
-          <a href="#/import">インポートへ</a>
+          <a className="button secondary" href="#/import">インポートへ</a>
         </div>
       ) : current.items.length === 0 ? (
         <p className="empty">「{selectedLabel}」の商品はまだありません。</p>

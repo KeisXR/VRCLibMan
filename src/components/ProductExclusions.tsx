@@ -1,7 +1,10 @@
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api } from "../api";
+import { openSettingsSection } from "../anchorScroll";
+import { api, assetUpdates, notifyAssetUpdatesConfigured } from "../api";
 import { useShell } from "../App";
 import { classificationLogHref } from "../classificationLog";
+import { matchesSearch } from "../searchUtils";
+import { popoverOpensUp } from "../popoverPlacement";
 import { CATEGORY_LABEL, GENRE_LABEL, genresForKind } from "../types";
 import type { GenreKind, ManagedProduct } from "../types";
 import { errorText } from "../ui";
@@ -44,12 +47,14 @@ export function ExcludeProductButton({
   const unpinProduct = useUnpinProduct();
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
+  const [openUp, setOpenUp] = useState(false);
   const [picking, setPicking] = useState(false);
   const [naming, setNaming] = useState(false);
   const [editing, setEditing] = useState(false);
   const [candidates, setCandidates] = useState<string[]>([]);
   const [draft, setDraft] = useState("");
   const [kind, setKind] = useState<GenreKind>(category === "world" ? "world" : "asset");
+  const [watchState, setWatchState] = useState<"idle" | "all" | "on" | "off">("idle");
   const container = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const kindButton = useRef<HTMLButtonElement>(null);
@@ -64,8 +69,29 @@ export function ExcludeProductButton({
     if (!open) {
       setPicking(false);
       setNaming(false);
+      return;
     }
-  }, [open]);
+    let alive = true;
+    void assetUpdates.status().then(
+      (status) => {
+        if (!alive) return;
+        if (status.allProducts) setWatchState("all");
+        else if (status.rows.some((row) => row.boothId === boothId && row.enabled)) setWatchState("on");
+        else setWatchState("off");
+      },
+      () => {
+        if (alive) setWatchState("idle");
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, [open, boothId]);
+
+  useLayoutEffect(() => {
+    if (!open || !container.current) return;
+    setOpenUp(popoverOpensUp(container.current.getBoundingClientRect(), window.innerHeight, picking ? 320 : 240));
+  }, [open, picking, naming]);
 
   useLayoutEffect(() => {
     if (open && picking) {
@@ -144,7 +170,7 @@ export function ExcludeProductButton({
         <span aria-hidden="true">⋯</span>
       </button>
       {open && !picking && !naming && (
-        <div className="product-actions-panel" role="menu">
+        <div className={openUp ? "product-actions-panel up" : "product-actions-panel"} role="menu">
           <button
             className="button"
             type="button"
@@ -212,6 +238,45 @@ export function ExcludeProductButton({
               自動分類に戻す
             </button>
           )}
+          {watchState === "all" && (
+            <button
+              className="button"
+              type="button"
+              role="menuitem"
+              disabled={busy}
+              onClick={() => {
+                setOpen(false);
+                openSettingsSection("settings-asset-updates");
+              }}
+            >
+              更新確認の設定を開く（全商品が対象）
+            </button>
+          )}
+          {(watchState === "on" || watchState === "off") && (
+            <button
+              className="button"
+              type="button"
+              role="menuitem"
+              disabled={busy}
+              onClick={() => {
+                const nextEnabled = watchState !== "on";
+                setOpen(false);
+                setBusy(true);
+                void assetUpdates
+                  .configure({ boothId, enabled: nextEnabled })
+                  .then(
+                    () => {
+                      notifyAssetUpdatesConfigured();
+                      notify(nextEnabled ? `「${title}」を更新確認の対象にしました` : `「${title}」を更新確認の対象から外しました`);
+                    },
+                    (err: unknown) => fail(errorText(err)),
+                  )
+                  .finally(() => setBusy(false));
+              }}
+            >
+              {watchState === "on" ? "確認対象から外す" : "確認対象に追加する"}
+            </button>
+          )}
           <button
             className="button danger"
             type="button"
@@ -238,7 +303,7 @@ export function ExcludeProductButton({
         </div>
       )}
       {open && picking && (
-        <div className="product-actions-panel genre-move-panel" role="dialog" aria-label="移動先のジャンル">
+        <div className={openUp ? "product-actions-panel genre-move-panel up" : "product-actions-panel genre-move-panel"} role="dialog" aria-label="移動先のジャンル">
           <div className="genre-move-kinds" role="group" aria-label="種類">
             <button ref={kindButton} className="button" type="button" aria-pressed={kind === "asset"} onClick={() => setKind("asset")}>アセット</button>
             <button className="button" type="button" aria-pressed={kind === "world"} onClick={() => setKind("world")}>ワールド</button>
@@ -273,7 +338,7 @@ export function ExcludeProductButton({
         </div>
       )}
       {open && naming && (
-        <div className="product-actions-panel owned-body-panel" role="dialog" aria-label="アバター名">
+        <div className={openUp ? "product-actions-panel owned-body-panel up" : "product-actions-panel owned-body-panel"} role="dialog" aria-label="アバター名">
           <p className="meta">アバター名を確認してください。</p>
           {candidates.length > 0 && (
             <div className="genre-move-list">
@@ -325,24 +390,32 @@ export function ExcludeProductButton({
 
 export type ManagedProductFilter = "all" | "active" | "uncategorized" | "excluded";
 
+const EXCLUSION_PAGE_SIZE = 100;
+
 /**
  * 商品の管理（除外と、カードの無い未分類の商品の編集）。`filter` を渡すと表示する商品を外から決められる
  * （インポート画面の「未分類の商品を見る」）。渡さなければ自分で持つ。
+ * `active` が false の間（閉じた `<details>` の中）は全商品の取得を遅らせる。
  */
 export function ProductExclusions({
   filter: controlledFilter,
   onFilterChange,
   focusBoothId,
   focusRequest = 0,
+  active = true,
 }: {
   filter?: ManagedProductFilter;
   onFilterChange?: (filter: ManagedProductFilter) => void;
   focusBoothId?: string;
   /** 同じ商品をもう一度開くよう頼まれるたびに変わる値。閉じた分類編集を開き直す。 */
   focusRequest?: number;
+  /** 表示中または対象商品指定ありのときだけ全商品を取得する。 */
+  active?: boolean;
 } = {}) {
   const { revision, refresh, notify, fail } = useShell();
   const [products, setProducts] = useState<ManagedProduct[] | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadCount, setReloadCount] = useState(0);
   const [query, setQuery] = useState("");
   const [ownFilter, setOwnFilter] = useState<ManagedProductFilter>("all");
   const filter = controlledFilter ?? ownFilter;
@@ -350,10 +423,15 @@ export function ProductExclusions({
     setOwnFilter(next);
     onFilterChange?.(next);
   };
+  const [limit, setLimit] = useState(EXCLUSION_PAGE_SIZE);
   const [pending, setPending] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<string | null>(null);
   const closeEditor = useCallback(() => setEditing(null), []);
-  const needle = useDeferredValue(query.trim().toLocaleLowerCase("ja"));
+  const needle = useDeferredValue(query.trim());
+
+  useEffect(() => {
+    setLimit(EXCLUSION_PAGE_SIZE);
+  }, [filter, needle]);
 
   useEffect(() => {
     if (!focusBoothId) return;
@@ -362,19 +440,28 @@ export function ProductExclusions({
   }, [focusBoothId, focusRequest]);
 
   useEffect(() => {
+    if (!active && !focusBoothId) return;
     let alive = true;
+    setLoadError(null);
     void api.managedProducts().then(
       (value) => {
-        if (alive) setProducts(value);
+        if (alive) {
+          setProducts(value);
+          setLoadError(null);
+        }
       },
       (err: unknown) => {
-        if (alive) fail(errorText(err));
+        if (alive) {
+          const message = errorText(err);
+          setLoadError(message);
+          fail(message);
+        }
       },
     );
     return () => {
       alive = false;
     };
-  }, [revision, fail]);
+  }, [active, focusBoothId, revision, reloadCount, fail]);
 
   const matches = useMemo(
     () =>
@@ -382,12 +469,17 @@ export function ProductExclusions({
         if (filter === "excluded" && !product.excluded) return false;
         if (filter === "active" && product.excluded) return false;
         if (filter === "uncategorized" && (product.excluded || product.category != null)) return false;
-        return `${product.title} ${product.shop} ${product.boothId}`
-          .toLocaleLowerCase("ja")
-          .includes(needle);
+        return matchesSearch(`${product.title} ${product.shop} ${product.boothId}`, needle);
       }),
     [products, filter, needle],
   );
+  const editingProduct = editing ? products?.find((product) => product.boothId === editing) ?? null : null;
+  const excludedCount = useMemo(
+    () => (products ?? []).filter((product) => product.excluded).length,
+    [products],
+  );
+  const shown = matches.slice(0, limit);
+  const remaining = matches.length - shown.length;
 
   async function toggle(product: ManagedProduct) {
     setPending((current) => new Set(current).add(product.boothId));
@@ -416,6 +508,7 @@ export function ProductExclusions({
         <label className="field">
           <span>商品を検索</span>
           <input
+            type="search"
             value={query}
             placeholder="商品名・ショップ名・商品ID"
             onChange={(event) => setQuery(event.target.value)}
@@ -435,21 +528,32 @@ export function ProductExclusions({
         </label>
       </div>
       {products == null ? (
-        <p className="meta">読み込み中</p>
+        loadError ? (
+          <div className="empty" role="alert">
+            <p>商品の一覧を読み込めませんでした。{loadError}</p>
+            <div className="row-actions">
+              <button className="button secondary" type="button" onClick={() => setReloadCount((value) => value + 1)}>
+                もう一度読み込む
+              </button>
+            </div>
+          </div>
+        ) : (
+          <p className="meta">読み込み中</p>
+        )
       ) : (
         <>
           <p className="meta">
-            合計 {products.length} 件・除外中{" "}
-            {products.filter((product) => product.excluded).length} 件
-            {matches.length > 100
-              ? `・検索結果 ${matches.length} 件のうち先頭 100 件を表示`
-              : ""}
+            {/* 描画を区切った分は「さらに表示（残り N 件）」が示すので、ここは絞り込みの結果だけを言う。 */}
+            {matches.length < products.length
+              ? `${products.length} 件中 ${matches.length} 件を表示`
+              : `合計 ${products.length} 件`}
+            ・除外中 {excludedCount} 件
           </p>
           {matches.length === 0 && (
             <p className="meta">該当する商品はありません</p>
           )}
           <ul className="exclusion-list">
-            {matches.slice(0, 100).map((product) => (
+            {shown.map((product) => (
               <li key={product.boothId}>
                 <div>
                   <strong>{product.title}</strong>
@@ -460,29 +564,44 @@ export function ProductExclusions({
                       : CATEGORY_LABEL[product.category ?? "uncategorized"]}
                   </span>
                 </div>
-                {!product.excluded && (
+                <div className="exclusion-actions">
+                  {!product.excluded && (
+                    <button
+                      className="button secondary"
+                      type="button"
+                      aria-label={`${product.title}の分類を編集`}
+                      onClick={() => setEditing(product.boothId)}
+                    >
+                      編集
+                    </button>
+                  )}
                   <button
-                    className="button"
+                    className="button secondary"
                     type="button"
-                    aria-label={`${product.title}の分類を編集`}
-                    onClick={() => setEditing(product.boothId)}
+                    disabled={pending.has(product.boothId)}
+                    onClick={() => void toggle(product)}
+                    aria-label={`${product.title}を${product.excluded ? "元に戻す" : "除外"}`}
                   >
-                    編集
+                    {product.excluded ? "元に戻す" : "除外"}
                   </button>
-                )}
-                <button
-                  className="button"
-                  type="button"
-                  disabled={pending.has(product.boothId)}
-                  onClick={() => void toggle(product)}
-                  aria-label={`${product.title}を${product.excluded ? "元に戻す" : "除外"}`}
-                >
-                  {product.excluded ? "元に戻す" : "除外"}
-                </button>
+                </div>
               </li>
             ))}
           </ul>
-          {editing && <ProductEditDialog boothId={editing} onClose={closeEditor} />}
+          {remaining > 0 && (
+            <div className="exclusion-more">
+              <button
+                className="button secondary"
+                type="button"
+                onClick={() => setLimit((value) => value + EXCLUSION_PAGE_SIZE)}
+              >
+                さらに表示（残り {remaining} 件）
+              </button>
+            </div>
+          )}
+          {editing && products != null && !editingProduct?.excluded && (
+            <ProductEditDialog boothId={editing} onClose={closeEditor} />
+          )}
         </>
       )}
     </div>

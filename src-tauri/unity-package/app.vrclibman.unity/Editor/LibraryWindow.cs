@@ -203,12 +203,19 @@ namespace VRCLibMan.Editor
                 error = ex.Message;
                 return;
             }
+            var imageBase64 = Convert.ToBase64String(png);
+            SendProjectThumb(imageBase64, false);
+        }
+
+        void SendProjectThumb(string imageBase64, bool overwrite)
+        {
             var request = new ProjectThumbRequest
             {
                 project = ProjectFolder(),
                 mode = "manual",
                 checkOnly = false,
-                imageBase64 = Convert.ToBase64String(png),
+                overwrite = overwrite,
+                imageBase64 = imageBase64,
             };
             Run("project-thumb", request, "サムネイルを送っています…", body =>
             {
@@ -216,6 +223,22 @@ namespace VRCLibMan.Editor
                 if (result != null && result.saved)
                 {
                     doneNote = "いまのシーンを VRCLibMan のサムネイルに設定しました。";
+                }
+                else if (result != null && !overwrite && result.reason == "manual")
+                {
+                    // アプリの画面で選んだ画像があるときだけ聞く。この窓で前に撮った画像は聞かずに置き換える。
+                    if (EditorUtility.DisplayDialog(
+                        "VRCLibMan で選んだサムネイルがあります",
+                        "いまのシーンの画像に置き換えますか？",
+                        "置き換える",
+                        "キャンセル"))
+                    {
+                        SendProjectThumb(imageBase64, true);
+                    }
+                    else
+                    {
+                        doneNote = "VRCLibMan で選んだサムネイルをそのまま残しました。";
+                    }
                 }
             });
         }

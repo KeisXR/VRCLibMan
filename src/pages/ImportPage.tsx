@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { ExistingImportPreview } from "../api";
 import {
   api,
@@ -8,6 +8,7 @@ import {
   saveLibraryAndScan,
 } from "../api";
 import { useShell } from "../App";
+import { activeJob } from "../progress";
 import type {
   ExtractReport,
   ImportReport,
@@ -15,7 +16,9 @@ import type {
   IntegrationStatus,
   JobProgress,
 } from "../types";
-import { errorText } from "../ui";
+import { ProgressTrack, errorText } from "../ui";
+import { formatBytes } from "../media";
+import { selectMatchedExisting } from "../existingImport";
 import { SettingRow } from "../components/SettingRow";
 import { SettingsLink } from "../components/SettingsLink";
 import { ProductExclusions, type ManagedProductFilter } from "../components/ProductExclusions";
@@ -26,7 +29,7 @@ import { BuiltinBrowserImport } from "../components/BuiltinBrowserControls";
 import { confirmAction } from "../confirm";
 
 function extractNotice(result: ExtractReport): string {
-  const head = result.cancelled ? "分類を中断しました" : `${result.processed} 件を分類しました`;
+  const head = result.cancelled ? "分類を中止しました" : `${result.processed} 件を分類しました`;
   return `${head}。カテゴリとタグで ${result.boothSettled} 件、タイトルと説明で ${result.ruleFilled} 件`;
 }
 
@@ -49,6 +52,16 @@ function StaleReclassifyRow({ busy, onExtract }: { busy: boolean; onExtract: () 
   );
 }
 
+type ExistingStatusFilter = "all" | "matched" | "review" | "unmatched" | "registered";
+
+const EXISTING_STATUS_FILTERS: readonly { value: ExistingStatusFilter; label: string }[] = [
+  { value: "all", label: "すべて" },
+  { value: "matched", label: "一致" },
+  { value: "review", label: "要確認" },
+  { value: "unmatched", label: "候補なし" },
+  { value: "registered", label: "登録済み" },
+];
+
 export function ImportPage({
   focusBoothId,
   focusRequest = 0,
@@ -57,12 +70,13 @@ export function ImportPage({
   /** 同じ `focusBoothId` でもう一度開くよう頼まれるたびに変わる値（拡張の「アプリで開く」の押し直し）。 */
   focusRequest?: number;
 } = {}) {
-  const { revision, refresh, notify, fail, builtinBrowser } = useShell();
+  const { revision, refresh, notify, fail, builtinBrowser, progressBoard } = useShell();
   const [libraryFolder, setLibraryFolder] = useState("");
   const [existingRoot, setExistingRoot] = useState("");
   const [existingPreview, setExistingPreview] = useState<ExistingImportPreview | null>(null);
   const [selectedExisting, setSelectedExisting] = useState<Record<string, number>>({});
   const [existingCopy, setExistingCopy] = useState(false);
+  const [existingFilter, setExistingFilter] = useState<ExistingStatusFilter>("all");
   const [existingLimit, setExistingLimit] = useState(50);
   const [over, setOver] = useState(false);
   const [extractAfter, setExtractAfter] = useState(isTauri());
@@ -91,7 +105,7 @@ export function ImportPage({
 
   useEffect(() => {
     if (!focusBoothId) return;
-    setManageFilter("active");
+    setManageFilter("all");
     setManageOpen(true);
     scrollToAnchor("import-exclusions", { smooth: true });
   }, [focusBoothId, focusRequest]);
@@ -207,8 +221,60 @@ export function ImportPage({
         if (!targets.has(key)) { chosen[e.path] = 0; targets.add(key); }
       }
       setSelectedExisting(chosen);
+      setExistingFilter("all");
       setExistingLimit(50);
     } catch (err) { fail(errorText(err)); } finally { setBusy(false); }
+  }
+
+  const existingCounts = useMemo(() => {
+    const counts: Record<ExistingStatusFilter, number> = {
+      all: 0,
+      matched: 0,
+      review: 0,
+      unmatched: 0,
+      registered: 0,
+    };
+    if (!existingPreview) return counts;
+    counts.all = existingPreview.entries.length;
+    for (const entry of existingPreview.entries) {
+      if (entry.status === "matched") counts.matched += 1;
+      else if (entry.status === "review") counts.review += 1;
+      else if (entry.status === "registered") counts.registered += 1;
+      else counts.unmatched += 1;
+    }
+    return counts;
+  }, [existingPreview]);
+
+  const filteredExisting = useMemo(() => {
+    if (!existingPreview) return [];
+    if (existingFilter === "all") return existingPreview.entries;
+    return existingPreview.entries.filter((entry) => {
+      if (existingFilter === "unmatched") {
+        return entry.status !== "matched" && entry.status !== "review" && entry.status !== "registered";
+      }
+      return entry.status === existingFilter;
+    });
+  }, [existingPreview, existingFilter]);
+
+  // 一括選択は照合で一致した行だけが対象（要確認の行は利用者が候補を選ぶ）。描画していない行にも効くので件数を出す。
+  const bulkSelectedExisting = useMemo(
+    () => selectMatchedExisting(existingPreview?.entries ?? [], filteredExisting, selectedExisting),
+    [existingPreview, filteredExisting, selectedExisting],
+  );
+  const bulkSelectCount = Object.keys(bulkSelectedExisting).length - Object.keys(selectedExisting).length;
+  const filteredSelectedCount = filteredExisting.filter((entry) => selectedExisting[entry.path] != null).length;
+
+  function selectAllFilteredExisting() {
+    if (!existingPreview) return;
+    setSelectedExisting((prev) => selectMatchedExisting(existingPreview.entries, filteredExisting, prev));
+  }
+
+  function clearFilteredExisting() {
+    setSelectedExisting((prev) => {
+      const next = { ...prev };
+      for (const entry of filteredExisting) delete next[entry.path];
+      return next;
+    });
   }
 
   async function registerExisting() {
@@ -227,9 +293,9 @@ export function ImportPage({
     } catch (err) { fail(errorText(err)); } finally { setBusy(false); }
   }
 
-  async function scan() {
+  async function scan(forcePick = false) {
     try {
-      const path = libraryFolder || (await chooseFolder());
+      const path = (!forcePick && libraryFolder) || (await chooseFolder());
       if (!path) return;
       setBusy(true);
       const result = await saveLibraryAndScan(path);
@@ -247,8 +313,11 @@ export function ImportPage({
     }
   }
 
-  // 全取得や拡張からの受信のあとに Rust が始めた分類も、ここで中断できるようにする。
-  const extractRunning = extracting || (progress !== null && (progress.state ?? "running") === "running");
+  // 全取得や拡張からの受信のあとに Rust が始めた分類や、別画面から戻った進行中の分類も中断できるようにする。
+  const boardExtract = activeJob(progressBoard, "extract");
+  const extractRunning =
+    extracting || boardExtract !== null || (progress !== null && (progress.state ?? "running") === "running");
+  const activeExtractProgress = boardExtract ?? progress;
 
   async function extract(target: "unclassified" | "stale" | "all") {
     if (
@@ -328,6 +397,7 @@ export function ImportPage({
         </p>
       )}
       <div className="settings-sections">
+        <p className="import-group-head">初回・取り込みの手順</p>
         <section className="settings-section">
           <header>
             <h2 id="import-booth">1. BOOTH から読み込む</h2>
@@ -341,7 +411,7 @@ export function ImportPage({
             </SettingsLink>
           </SettingRow>
           {pairingCode && (
-            <SettingRow id="import-pairing-code" label="ペアリングコード" help="拡張機能のポップアップの「ペアリングコード」に貼り、「接続する」を押します。">
+            <SettingRow id="import-pairing-code" label="ペアリングコード" help="拡張機能のボタン（ツールバーのパズル型アイコンの中）を押し、ポップアップの「ペアリングコード」に貼って「接続する」を押します。">
               <div className="inline-control">
                 <code className="pairing-code">{pairingCode}</code>
                 <button
@@ -397,28 +467,6 @@ export function ImportPage({
             </p></details>
           )}
           </>}
-          {report && (
-            <div className="section-body">
-              <strong>直前の JSON インポート結果</strong>
-              <p>{report.inserted} 件追加、{report.updated} 件更新しました。</p>
-              {report.warnings.length > 0 && <p className="warn-text">{report.warnings.slice(0, 3).join(" ")}</p>}
-              <details className="settings-details"><summary>読み込み結果の詳細</summary><p
-                className={
-                  report.variations === 0 && report.downloads === 0
-                    ? "meta warn-text"
-                    : "meta"
-                }
-              >
-                追加 {report.inserted} / 更新 {report.updated} / 変化なし{" "}
-                {report.unchanged} / スキップ {report.skipped}
-                {" / "}バリエーション {report.variations} / ファイル情報{" "}
-                {report.downloads}
-                {report.unnamedDownloads > 0
-                  ? `（名前なし ${report.unnamedDownloads}）`
-                  : ""}
-              </p></details>
-            </div>
-          )}
         </section>
         <section className="settings-section">
           <header>
@@ -448,7 +496,7 @@ export function ImportPage({
                 未分類を分類
               </button>
               <button
-                className="button"
+                className="button secondary"
                 type="button"
                 disabled={!extractRunning}
                 onClick={() =>
@@ -457,13 +505,23 @@ export function ImportPage({
                     .catch((err: unknown) => fail(errorText(err)))
                 }
               >
-                中断
+                中止
               </button>
             </div>
           </SettingRow>
-          {progress && extractRunning && (
-            <div className="section-body" role="status">
-              {progress.message}（{progress.current} / {progress.total}）
+          {extractRunning && (
+            <div className="section-body inline-progress" role="status">
+              <p className="meta">
+                {activeExtractProgress
+                  ? `${activeExtractProgress.message}${activeExtractProgress.total > 0 ? `（${activeExtractProgress.current} / ${activeExtractProgress.total}）` : ""}`
+                  : "分類を実行しています…"}
+              </p>
+              <ProgressTrack
+                current={activeExtractProgress?.current ?? 0}
+                total={activeExtractProgress?.total ?? 0}
+                state={activeExtractProgress?.state}
+                label={activeExtractProgress?.message ?? "分類中"}
+              />
             </div>
           )}
           {extractStats && (
@@ -501,48 +559,119 @@ export function ImportPage({
               "ファイルを保存しているフォルダを選んでください。"
             }
           >
-            <button
-              className="button secondary"
-              type="button"
-              disabled={busy}
-              onClick={() => void scan()}
-            >
-              フォルダを調べる
-            </button>
+            <div className="row-actions">
+              <button
+                className="button secondary"
+                type="button"
+                disabled={busy}
+                onClick={() => void scan(false)}
+              >
+                フォルダを調べる
+              </button>
+              {libraryFolder && (
+                <button
+                  className="button"
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void scan(true)}
+                >
+                  ライブラリのフォルダを変える
+                </button>
+              )}
+            </div>
           </SettingRow>
           <SettingRow id="import-register-existing" label="ダウンロード済みファイルを登録" help="Downloads や別のフォルダを選び、ZIP・Unitypackage を BOOTH の配布ファイル名と照合します。取り込むときに、元の場所のまま登録するか、ライブラリへコピーするかを選べます。" note="選んだだけではファイルは移動しません。">
             <button className="button secondary" type="button" disabled={busy} onClick={() => void findExisting()}>取り込み元を選ぶ</button>
           </SettingRow>
-          {existingPreview && <div className="panel">
-            <h3>照合結果</h3>
+          {existingPreview && <div className="import-subpanel existing-preview-panel">
+            <div className="import-preview-head">
+              <h3>照合結果</h3>
+              <button className="button secondary" type="button" disabled={busy} onClick={() => setExistingPreview(null)}>
+                閉じる
+              </button>
+            </div>
             <p className="meta">{existingRoot} ・{existingPreview.entries.length} 件 {existingPreview.truncated && "（上限に達したため途中です）"}</p>
             <p>配布ファイル名・サイズで照合しました。要確認のファイルは商品を選択してください。バージョン表記は保持し、ブラウザの連番だけを補助的に除いています。</p>
-            {existingPreview.entries.length === 0 && <p>対象ファイルはありません。商品・ファイル情報を先にBOOTHから読み込んでください。</p>}
-            <ul className="file-list">{existingPreview.entries.slice(0, existingLimit).map((entry) => <li key={entry.path}>
-              <div>
-                <strong>{entry.filename}</strong> — {entry.status === "matched" ? "一致" : entry.status === "registered" ? "登録済み" : entry.status === "review" ? "要確認" : "候補なし"}
-                <p className="meta">{entry.path} ・{entry.size.toLocaleString()} bytes</p>
-                {entry.choices.length > 0 && <select aria-label={`${entry.filename} の商品`} disabled={busy} value={selectedExisting[entry.path] ?? -1} onChange={(event) => setSelectedExisting((prev) => {
-                  const next = { ...prev }; const value = Number(event.target.value);
-                  if (value < 0) delete next[entry.path]; else next[entry.path] = value;
-                  return next;
-                })}>
-                  <option value={-1}>取り込まない</option>
-                  {entry.choices.map((c, i) => <option key={i} value={i} disabled={c.registered || (c.sizeBytes != null && c.sizeBytes !== entry.size)}>
-                    {c.title} / {c.variation || "通常"} / {c.filename}{c.registered ? "（登録済み）" : c.sizeBytes != null && c.sizeBytes !== entry.size ? "（サイズ不一致）" : ""}
-                  </option>)}
-                </select>}
-              </div>
-            </li>)}</ul>
-            {existingLimit < existingPreview.entries.length && <button type="button" onClick={() => setExistingLimit((n) => n + 50)}>さらに50件表示</button>}
+            {existingPreview.entries.length === 0 ? (
+              <p>対象ファイルはありません。商品・ファイル情報を先にBOOTHから読み込んでください。</p>
+            ) : (
+              <>
+                <div className="existing-preview-toolbar">
+                  <div className="existing-status-filters" role="group" aria-label="照合結果で絞り込む">
+                    {EXISTING_STATUS_FILTERS.map((item) => (
+                      <button
+                        key={item.value}
+                        type="button"
+                        className={existingFilter === item.value ? "tab active" : "tab"}
+                        aria-pressed={existingFilter === item.value}
+                        onClick={() => {
+                          setExistingFilter(item.value);
+                          setExistingLimit(50);
+                        }}
+                      >
+                        {item.label} <span className="tab-count">{existingCounts[item.value]}</span>
+                      </button>
+                    ))}
+                  </div>
+                  <div className="row-actions existing-bulk-actions">
+                    <button
+                      type="button"
+                      className="button secondary"
+                      disabled={busy || bulkSelectCount === 0}
+                      onClick={selectAllFilteredExisting}
+                    >
+                      一致したファイルを選択（{bulkSelectCount}件）
+                    </button>
+                    <button
+                      type="button"
+                      className="button secondary"
+                      disabled={busy || filteredSelectedCount === 0}
+                      onClick={clearFilteredExisting}
+                    >
+                      {existingFilter === "all" ? "選択を解除" : "絞り込んだファイルの選択を解除"}（{filteredSelectedCount}件）
+                    </button>
+                  </div>
+                </div>
+                {filteredExisting.length === 0 && <p className="meta">該当するファイルはありません。</p>}
+                <ul className="file-list">{filteredExisting.slice(0, existingLimit).map((entry) => <li key={entry.path}>
+                  <div>
+                    <strong>{entry.filename}</strong> — {entry.status === "matched" ? "一致" : entry.status === "registered" ? "登録済み" : entry.status === "review" ? "要確認" : "候補なし"}
+                    <p className="meta">{entry.path} ・<span title={`${entry.size.toLocaleString()} バイト`}>{formatBytes(entry.size)}</span></p>
+                    {entry.choices.length > 0 && <select className="select-control" aria-label={`${entry.filename} の商品`} disabled={busy} value={selectedExisting[entry.path] ?? -1} onChange={(event) => setSelectedExisting((prev) => {
+                      const next = { ...prev }; const value = Number(event.target.value);
+                      if (value < 0) delete next[entry.path]; else next[entry.path] = value;
+                      return next;
+                    })}>
+                      <option value={-1}>取り込まない</option>
+                      {entry.choices.map((c, i) => <option key={i} value={i} disabled={c.registered || (c.sizeBytes != null && c.sizeBytes !== entry.size)}>
+                        {c.title} / {c.variation || "通常"} / {c.filename}{c.registered ? "（登録済み）" : c.sizeBytes != null && c.sizeBytes !== entry.size ? "（サイズ不一致）" : ""}
+                      </option>)}
+                    </select>}
+                  </div>
+                </li>)}</ul>
+                {existingLimit < filteredExisting.length && (
+                  <div className="exclusion-more">
+                    <button className="button secondary" type="button" onClick={() => setExistingLimit((n) => n + 50)}>
+                      さらに表示（残り {filteredExisting.length - existingLimit} 件）
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
             <label className="field"><span>取り込み方法</span><select value={existingCopy ? "copy" : "register"} disabled={busy} onChange={(e) => setExistingCopy(e.target.value === "copy")}>
               <option value="register">元の場所のまま登録</option><option value="copy" disabled={!libraryFolder}>ライブラリへコピー（元のファイルを残す）</option>
             </select></label>
+            {!libraryFolder && (
+              <p className="meta">「ライブラリへコピー」を選ぶには、上の「ライブラリのフォルダ」を設定してください。</p>
+            )}
             {existingCopy && <p className="note-strong">コピー先: {libraryFolder}。同名ファイルは上書きしません。</p>}
-            <button className="button primary" type="button" disabled={busy || Object.keys(selectedExisting).length === 0} onClick={() => void registerExisting()}>{busy ? "取り込み中…" : `選択した ${Object.keys(selectedExisting).length} 件を取り込む`}</button>
+            <div className="row-actions">
+              <button className="button primary" type="button" disabled={busy || Object.keys(selectedExisting).length === 0} onClick={() => void registerExisting()}>{busy ? "取り込み中…" : `選択した ${Object.keys(selectedExisting).length} 件を取り込む`}</button>
+              <button className="button secondary" type="button" disabled={busy} onClick={() => setExistingPreview(null)}>閉じる</button>
+            </div>
           </div>}
           {staged.length > 0 && (
-            <div className="panel">
+            <div className="import-subpanel">
               <h2>ダウンロードフォルダに残っているファイル</h2>
               <p className="meta">
                 ダウンロード後に自動整理されなかったファイルです。自動整理と保存先を設定すると、ライブラリへ移動できます。
@@ -555,6 +684,7 @@ export function ImportPage({
                       <span className="meta"> {item.reason}</span>
                     </span>
                     <button
+                      className="button secondary"
                       type="button"
                       disabled={busy}
                       onClick={() => void routeStaged(item.path)}
@@ -568,6 +698,7 @@ export function ImportPage({
           )}
           <UnlinkedFiles />
         </section>
+        <p className="import-group-head">日常の管理・メンテナンス</p>
         <section className="settings-section">
           <header>
             <h2 id="import-manage">商品の管理</h2>
@@ -580,7 +711,7 @@ export function ImportPage({
             onToggle={(event) => setManageOpen(event.currentTarget.open)}
           >
             <summary>商品を管理・除外</summary>
-            <ProductExclusions filter={manageFilter} onFilterChange={setManageFilter} focusBoothId={focusBoothId} focusRequest={focusRequest} />
+            <ProductExclusions filter={manageFilter} onFilterChange={setManageFilter} focusBoothId={focusBoothId} focusRequest={focusRequest} active={manageOpen || Boolean(focusBoothId)} />
           </details>
         </section>
         <section className="settings-section">
@@ -614,23 +745,42 @@ export function ImportPage({
                 />
               </label>
             </div>
-            <label className="field" style={{ marginTop: 16 }}>
-              <span>
-                <input
-                  type="checkbox"
-                  checked={extractAfter}
-                  disabled={busy}
-                  onChange={(event) => setExtractAfter(event.target.checked)}
-                />{" "}
-                読み込み後に未分類の商品を分類する
-              </span>
+            <label className="check-row" style={{ marginTop: 12 }}>
+              <input
+                type="checkbox"
+                checked={extractAfter}
+                disabled={busy}
+                onChange={(event) => setExtractAfter(event.target.checked)}
+              />
+              <span>読み込み後に未分類の商品を分類する</span>
             </label>
+            {report && (
+              <div className="section-body">
+                <strong>直前の JSON インポート結果</strong>
+                <p>{report.inserted} 件追加、{report.updated} 件更新しました。</p>
+                {report.warnings.length > 0 && <p className="warn-text">{report.warnings.slice(0, 3).join(" ")}</p>}
+                <details className="settings-details"><summary>読み込み結果の詳細</summary><p
+                  className={
+                    report.variations === 0 && report.downloads === 0
+                      ? "meta warn-text"
+                      : "meta"
+                  }
+                >
+                  追加 {report.inserted} / 更新 {report.updated} / 変化なし{" "}
+                  {report.unchanged} / スキップ {report.skipped}
+                  {" / "}バリエーション {report.variations} / ファイル情報{" "}
+                  {report.downloads}
+                  {report.unnamedDownloads > 0
+                    ? `（名前なし ${report.unnamedDownloads}）`
+                    : ""}
+                </p></details>
+              </div>
+            )}
           </details>
           <details className="settings-details" id="import-free-product">
             <summary>ライブラリにない無料商品を追加</summary>{" "}
             <form
-              className="panel"
-              style={{ padding: 14, marginTop: 16 }}
+              className="import-subpanel"
               onSubmit={(event) => {
                 event.preventDefault();
                 const url = freeUrl.trim();
@@ -672,6 +822,7 @@ export function ImportPage({
             </form>
           </details>
           <SettingRow
+            id="import-thumbnails"
             label="サムネイル"
             help="登録済み商品のサムネイルを手元に保存します。"
           >

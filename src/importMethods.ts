@@ -58,9 +58,9 @@ export const IMPORT_COMPARISON: ReadonlyArray<{ group: string; rows: readonly Co
       {
         label: "ログイン状態をアプリに保存しない",
         emphasis: true,
-        browser: no("アプリに保存する"),
-        extension: yes(),
-        both: no("内蔵ブラウザ分を保存"),
+        browser: no("アプリ内にログイン"),
+        extension: yes("普段のログインのまま"),
+        both: no("内蔵ブラウザにも別にログイン"),
       },
     ],
   },
@@ -146,7 +146,7 @@ export function switchNotes(from: BoothImportMode | null, to: BoothImportMode): 
       items: [
         "選ぶと、この下に拡張機能のフォルダとペアリングコードが出ます。",
         "Chrome / Edge の拡張機能の画面でデベロッパーモードをオンにし、そのフォルダを読み込みます。",
-        "拡張機能のボタンを押し、ペアリングコードを貼ってつなぎます。",
+        "拡張機能のボタン（ツールバーのパズル型アイコンの中）を押し、ペアリングコードを貼って「接続する」を押します。",
       ],
     });
   }

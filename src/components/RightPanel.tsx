@@ -8,8 +8,9 @@ import {
   FLOAT_PANEL_MOVED_EVENT,
   FLOAT_PANEL_MOVING_CLASS,
   FLOAT_PANEL_STEP,
-  compactFloatRect,
+  moveCompactFloatRect,
   moveFloatRect,
+  placeCompactFloatRect,
   placeFloatRect,
   resizeFloatRect,
 } from "../floatingPanel";
@@ -20,9 +21,11 @@ import { PREVIEW_PANE_WIDTH, clampStoredPreviewPaneWidth, widenForFirstPage } fr
 import {
   RIGHT_PANEL_KINDS,
   RIGHT_PANEL_KIND_INFO,
+  RIGHT_PANEL_MAX_TABS,
   RIGHT_PANEL_SHORTCUT_LABEL,
   activeTab,
   canAddTab,
+  canAddWebTab,
   closeTab,
   defaultRightPanelTabs,
   focusWebTab,
@@ -49,6 +52,9 @@ import { errorText } from "../ui";
 import { ResizeSeparator } from "./ResizeSeparator";
 import { CloseGlyph, FolderGlyph, GlobeGlyph, PictureGlyph, PlusGlyph } from "./glyphs";
 import { RIGHT_PANEL_RENDERERS } from "./rightPanelRegistry";
+
+/** Shown on the add menu when the strip is full. Same count word as Rust's browser limit message. */
+const TAB_LIMIT_MESSAGE = `タブは${RIGHT_PANEL_MAX_TABS}個まで開けます。ほかのタブを閉じてから追加してください`;
 
 /** What the asset or world list currently selects for the preview tab. */
 export interface PreviewSelection {
@@ -91,8 +97,17 @@ export interface RightPanelValue extends RightPanelShell {
   previewActive: boolean;
   preview: PreviewSelection | null;
   publishPreview: (selection: PreviewSelection | null) => void;
-  /** The asset screen's preview button: show the preview tab, or hide the panel when it is already shown. */
+  /** The asset screen's preview button: show the preview tab, close it if other tabs exist, or hide the panel when alone. */
   togglePreview: () => void;
+  /** ファイルタブを開いて指定のフォルダまたは zip へ移動する。 */
+  openFilesAt: (path: string) => void;
+  /** 外部（商品カード等）からファイルタブへ要求されたパス。 */
+  filesRequest: { path: string; nonce: number } | null;
+  /** 内蔵ブラウザが別ウィンドウで開いているか（パネルに Web タブが無いときの復帰導線に使う）。 */
+  browserInWindow: boolean;
+  panelCanDock: boolean;
+  dockBrowserWindow: () => void;
+  raiseBrowserWindow: () => void;
   openKind: (kind: RightPanelKind) => void;
   select: (id: string) => void;
   closeTabById: (id: string) => void;
@@ -108,7 +123,13 @@ export interface RightPanelPreview {
   previewActive: boolean;
   publishPreview: (selection: PreviewSelection | null) => void;
   togglePreview: () => void;
+  openFilesAt: (path: string) => void;
 }
+
+/** 検索結果などから右パネルの固定タブを開くためのイベント名。 */
+export const RIGHT_PANEL_OPEN_EVENT = "vrclibman:open-right-panel";
+/** `RIGHT_PANEL_OPEN_EVENT` の中身。`path` があればファイルタブをその場所で、無ければ `kind` のタブを開く。 */
+export type RightPanelOpenDetail = { kind?: RightPanelKind; path?: string };
 
 const RightPanelContext = createContext<RightPanelValue | null>(null);
 const RightPanelPreviewContext = createContext<RightPanelPreview | null>(null);
@@ -124,6 +145,11 @@ export function useRightPanelPreview(): RightPanelPreview {
   const value = useContext(RightPanelPreviewContext);
   if (!value) throw new Error("right panel missing");
   return value;
+}
+
+/** テスト等で RightPanelProvider の外から単体描画される画面向けの任意版。 */
+export function useRightPanelPreviewOptional(): RightPanelPreview | null {
+  return useContext(RightPanelPreviewContext);
 }
 
 /** Runs a browser command and keeps its (numbered) result as the window's browser state. */
@@ -314,14 +340,27 @@ function useRightPanelTabs(shell: RightPanelShell): RightPanelValue {
   }, [commit]);
 
   const panelCanDock = useRef(true);
+  const [panelCanDockState, setPanelCanDockState] = useState(true);
+  const [browserInWindow, setBrowserInWindow] = useState(false);
+  const [filesRequest, setFilesRequest] = useState<{ path: string; nonce: number } | null>(null);
+  const filesNonce = useRef(0);
   const applyBrowser = useCallback(
     (state: BrowserState) => {
       panelCanDock.current = state.panelSupported;
+      setPanelCanDockState(state.panelSupported);
+      const hasWindowHost =
+        state.open &&
+        (state.host === "window" || state.hosts.some((item) => item.kind === "window" && item.tabIds.length > 0));
+      setBrowserInWindow(hasWindowHost);
       const host = state.hosts.find((item) => item.id === "panel");
-      const pages = (host?.tabIds ?? []).map((tabId) => ({
-        tabId,
-        title: state.tabs.find((tab) => tab.id === tabId)?.title || "ページ",
-      }));
+      const pages = (host?.tabIds ?? []).map((tabId) => {
+        const info = state.tabs.find((tab) => tab.id === tabId);
+        return {
+          tabId,
+          title: info?.title || "ページ",
+          loading: Boolean(info?.loading),
+        };
+      });
       commit(mergePanelWebTabs(tabsRef.current, pages));
       if (pages.length > 0) widenForPage();
     },
@@ -330,6 +369,7 @@ function useRightPanelTabs(shell: RightPanelShell): RightPanelValue {
 
   useEffect(() => {
     if (!builtinBrowser) {
+      setBrowserInWindow(false);
       commit(mergePanelWebTabs(tabsRef.current, []));
       return;
     }
@@ -416,10 +456,19 @@ function useRightPanelTabs(shell: RightPanelShell): RightPanelValue {
 
   const openKind = useCallback(
     (kind: RightPanelKind) => {
-      saveTabs((current) => openTab(current, kind));
+      saveTabs((current) => openTab(current, kind, gates));
       if (!openRef.current) setOpenRef.current(true);
     },
-    [saveTabs],
+    [saveTabs, gates],
+  );
+
+  const openFilesAt = useCallback(
+    (path: string) => {
+      filesNonce.current += 1;
+      setFilesRequest({ path, nonce: filesNonce.current });
+      openKind("files");
+    },
+    [openKind],
   );
 
   const openPage = useCallback(() => {
@@ -431,6 +480,18 @@ function useRightPanelTabs(shell: RightPanelShell): RightPanelValue {
       .catch(report);
   }, [report]);
 
+  const dockBrowserWindow = useCallback(() => {
+    void browserAction({ kind: "dock", area: null })
+      .then(() => {
+        if (!openRef.current) setOpenRef.current(true);
+      })
+      .catch(report);
+  }, [report]);
+
+  const raiseBrowserWindow = useCallback(() => {
+    void api.openBoothBrowser().catch(report);
+  }, [report]);
+
   const detachPage = useCallback(
     (tabId: string, x: number, y: number) => {
       void browserAction({ kind: "detachTab", tabId, x, y }).catch(report);
@@ -438,13 +499,29 @@ function useRightPanelTabs(shell: RightPanelShell): RightPanelValue {
     [report],
   );
 
+  useEffect(() => {
+    const onOpenPanel = (event: Event) => {
+      const detail = (event as CustomEvent<RightPanelOpenDetail>).detail;
+      if (detail?.path) openFilesAt(detail.path);
+      else if (detail?.kind) openKind(detail.kind);
+    };
+    window.addEventListener(RIGHT_PANEL_OPEN_EVENT, onOpenPanel);
+    return () => window.removeEventListener(RIGHT_PANEL_OPEN_EVENT, onOpenPanel);
+  }, [openFilesAt, openKind]);
+
   const active = activeTab(tabs, gates);
   const previewActive = open && active?.kind === "preview";
 
   const togglePreview = useCallback(() => {
-    if (previewActive) setOpenRef.current(false);
-    else openKind("preview");
-  }, [openKind, previewActive]);
+    if (previewActive) {
+      const shown = visibleTabs(tabsRef.current, gates);
+      const previewTab = shown.find((tab) => tab.kind === "preview");
+      if (previewTab && shown.length > 1) closeTabById(previewTab.id);
+      else setOpenRef.current(false);
+    } else {
+      openKind("preview");
+    }
+  }, [closeTabById, gates, openKind, previewActive]);
 
   const publishPreview = useCallback((selection: PreviewSelection | null) => {
     setPreview((current) => {
@@ -463,6 +540,12 @@ function useRightPanelTabs(shell: RightPanelShell): RightPanelValue {
       preview,
       publishPreview,
       togglePreview,
+      openFilesAt,
+      filesRequest,
+      browserInWindow,
+      panelCanDock: panelCanDockState,
+      dockBrowserWindow,
+      raiseBrowserWindow,
       openKind,
       select,
       closeTabById,
@@ -471,7 +554,28 @@ function useRightPanelTabs(shell: RightPanelShell): RightPanelValue {
       openPage,
       detachPage,
     }),
-    [shell, tabs, active, previewActive, preview, publishPreview, togglePreview, openKind, select, closeTabById, move, arrange, openPage, detachPage],
+    [
+      shell,
+      tabs,
+      active,
+      previewActive,
+      preview,
+      publishPreview,
+      togglePreview,
+      openFilesAt,
+      filesRequest,
+      browserInWindow,
+      panelCanDockState,
+      dockBrowserWindow,
+      raiseBrowserWindow,
+      openKind,
+      select,
+      closeTabById,
+      move,
+      arrange,
+      openPage,
+      detachPage,
+    ],
   );
 }
 
@@ -481,10 +585,10 @@ function useRightPanelTabs(shell: RightPanelShell): RightPanelValue {
  */
 export function RightPanelProvider({ value: shell, children }: { value: RightPanelShell; children?: ReactNode }) {
   const panel = useRightPanelTabs(shell);
-  const { previewActive, publishPreview, togglePreview } = panel;
+  const { previewActive, publishPreview, togglePreview, openFilesAt } = panel;
   const preview = useMemo<RightPanelPreview>(
-    () => ({ previewActive, publishPreview, togglePreview }),
-    [previewActive, publishPreview, togglePreview],
+    () => ({ previewActive, publishPreview, togglePreview, openFilesAt }),
+    [previewActive, publishPreview, togglePreview, openFilesAt],
   );
   return (
     <RightPanelContext.Provider value={panel}>
@@ -615,34 +719,72 @@ function AddTabMenu({ panel }: { panel: RightPanelValue }) {
       {kinds.map((kind) => {
         const exists = panel.tabs.tabs.some((tab) => tab.kind === kind);
         const info = RIGHT_PANEL_KIND_INFO[kind];
+        const allowed = canAddTab(panel.tabs, kind, panel.gates);
         return (
           <button
             key={kind}
             type="button"
             role="menuitem"
-            disabled={!canAddTab(panel.tabs, kind, panel.gates)}
+            disabled={!allowed}
+            title={!allowed ? TAB_LIMIT_MESSAGE : undefined}
             onClick={() => {
               setOpen(false);
               panel.openKind(kind);
             }}
           >
             {info.label}
-            {info.singleton && exists && <span className="meta">表示中</span>}
+            {info.singleton && exists ? (
+              <span className="meta">表示中</span>
+            ) : !allowed ? (
+              <span className="meta">{RIGHT_PANEL_MAX_TABS}個まで</span>
+            ) : null}
           </button>
         );
       })}
-      {pageTabsAllowed(panel.gates) && (
-        <button
-          type="button"
-          role="menuitem"
-          onClick={() => {
-            setOpen(false);
-            panel.openPage();
-          }}
-        >
-          ブラウザ
-        </button>
-      )}
+      {pageTabsAllowed(panel.gates) && (() => {
+        const allowed = canAddWebTab(panel.tabs, panel.gates);
+        return (
+          <>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!allowed}
+            title={!allowed ? TAB_LIMIT_MESSAGE : undefined}
+            onClick={() => {
+              setOpen(false);
+              panel.openPage();
+            }}
+          >
+            ブラウザ
+            {!allowed && <span className="meta">{RIGHT_PANEL_MAX_TABS}個まで</span>}
+          </button>
+          {panel.browserInWindow && panel.panelCanDock && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                panel.dockBrowserWindow();
+              }}
+            >
+              ブラウザをパネルに戻す
+            </button>
+          )}
+          {panel.browserInWindow && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                panel.raiseBrowserWindow();
+              }}
+            >
+              ブラウザを前面に
+            </button>
+          )}
+          </>
+        );
+      })()}
     </div>
   );
 
@@ -680,6 +822,14 @@ function PanelHeader({
   start?: ReactNode;
 }) {
   const shown = visibleTabs(panel.tabs, panel.gates);
+  const webCount = shown.filter((tab) => tab.kind === "web").length;
+  // 同じ名前のページが並ぶときは、見た目の番号を読み上げの名前にも足して区別できるようにする。
+  const webLabelCounts = new Map<string, number>();
+  for (const tab of shown) {
+    if (tab.kind !== "web") continue;
+    const label = tabLabel(tab);
+    webLabelCounts.set(label, (webLabelCounts.get(label) ?? 0) + 1);
+  }
   const activeId = panel.active?.id ?? null;
   const listRef = useRef<HTMLDivElement>(null);
   // あふれたタブ列のどちら側に続きがあるか。端をぼかして示す。
@@ -687,6 +837,7 @@ function PanelHeader({
   const drag = useRef<{
     id: string;
     tabId?: string;
+    label: string;
     detachable: boolean;
     startX: number;
     startY: number;
@@ -694,12 +845,14 @@ function PanelHeader({
     cancelled: boolean;
     pointerId: number;
     insertAt: number | null;
+    mode: "reorder" | "pull" | "detach";
     /** The strip's left edge on screen and each tab in its scrolled content, measured once when the press becomes a drag. */
     origin: number;
     edges: { left: number; width: number }[];
   } | null>(null);
   // Where the 2px insert line goes. It is drawn over the strip and does not move the tabs.
   const [insert, setInsert] = useState<{ index: number; left: number } | null>(null);
+  const [dragFeedback, setDragFeedback] = useState<{ id: string; mode: "reorder" | "pull" | "detach"; label: string } | null>(null);
 
   // タブは最低幅を持つので、狭いパネルでは横にあふれる。あふれた分は横スクロールで出し、
   // ホイールでも動かせるようにする。選んだタブは帯の中に見える位置へ寄せる。
@@ -754,6 +907,7 @@ function PanelHeader({
       drag.current.cancelled = true;
       drag.current = null;
       setInsert(null);
+      setDragFeedback(null);
       document.body.classList.remove("tab-dragging");
     };
     // A native dragend is not a drop outside the window.
@@ -771,6 +925,7 @@ function PanelHeader({
   function clearDrag() {
     drag.current = null;
     setInsert(null);
+    setDragFeedback(null);
     document.body.classList.remove("tab-dragging");
   }
 
@@ -785,6 +940,7 @@ function PanelHeader({
     drag.current = {
       id: tab.id,
       tabId: tab.kind === "web" ? tab.tabId : undefined,
+      label: tabLabel(tab),
       detachable: tab.kind === "web" && Boolean(tab.tabId),
       startX: event.clientX,
       startY: event.clientY,
@@ -792,6 +948,7 @@ function PanelHeader({
       cancelled: false,
       pointerId: event.pointerId,
       insertAt: null,
+      mode: "reorder",
       origin: 0,
       edges: [],
     };
@@ -825,12 +982,19 @@ function PanelHeader({
       });
     }
     document.body.classList.add("tab-dragging");
+    setDragFeedback({ id: current.id, mode: "reorder", label: current.label });
   }
 
   function showInsert(current: NonNullable<typeof drag.current>, at: number | null) {
     if (current.insertAt === at) return;
     current.insertAt = at;
     setInsert(at === null ? null : { index: at, left: insertMarkerLeft(at, current.edges) });
+  }
+
+  function updateDragMode(current: NonNullable<typeof drag.current>, nextMode: "reorder" | "pull" | "detach") {
+    if (current.mode === nextMode) return;
+    current.mode = nextMode;
+    setDragFeedback({ id: current.id, mode: nextMode, label: current.label });
   }
 
   function onPointerLeave(event: ReactPointerEvent<HTMLDivElement>) {
@@ -848,8 +1012,11 @@ function PanelHeader({
     if (!current.moved) startDrag(current, event.pointerId);
     if (!pointerInsideWindow(event.clientX, event.clientY, window.innerWidth, window.innerHeight)) {
       showInsert(current, null);
+      updateDragMode(current, current.detachable ? "detach" : "reorder");
       return;
     }
+    const pullDetach = current.detachable && Math.abs(event.clientY - current.startY) > 40;
+    updateDragMode(current, pullDetach ? "pull" : "reorder");
     const scroll = listRef.current?.scrollLeft ?? 0;
     showInsert(current, insertionIndex(event.clientX - current.origin + scroll, current.edges));
   }
@@ -880,7 +1047,7 @@ function PanelHeader({
     <div className="right-panel-head">
       {start}
       <div
-        className="right-panel-tabs"
+        className={dragFeedback?.mode === "detach" ? "right-panel-tabs detaching" : "right-panel-tabs"}
         role="tablist"
         aria-label="右パネルのタブ"
         ref={listRef}
@@ -896,54 +1063,103 @@ function PanelHeader({
           clearDrag();
         }}
       >
-        {shown.map((tab, index) => {
-          const label = tabLabel(tab);
-          const selected = tab.id === activeId;
-          return (
-            <div className={selected ? "right-panel-tab active" : "right-panel-tab"} data-tab-id={tab.id} key={tab.id}>
-              <button
-                type="button"
-                role="tab"
-                id={`right-panel-tab-${tab.id}`}
-                aria-selected={selected}
-                aria-controls="right-panel-body"
-                tabIndex={selected ? 0 : -1}
-                title={label}
-                onClick={() => panel.select(tab.id)}
-                onKeyDown={(event) => {
-                  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+        {(() => {
+          let webOrdinal = 0;
+          return shown.map((tab, index) => {
+            const label = tabLabel(tab);
+            const selected = tab.id === activeId;
+            const isWeb = tab.kind === "web";
+            const webIndex = isWeb ? ++webOrdinal : 0;
+            const name = isWeb && webCount > 1 && (webLabelCounts.get(label) ?? 0) > 1 ? `${label}（${webIndex}）` : label;
+            const isDragging = dragFeedback?.id === tab.id;
+            const isDetaching = isDragging && dragFeedback?.mode === "detach";
+            const tabClass = [
+              "right-panel-tab",
+              selected ? "active" : "",
+              isDragging ? "dragging" : "",
+              isDetaching ? "detaching" : "",
+            ]
+              .filter(Boolean)
+              .join(" ");
+            return (
+              <div
+                className={tabClass}
+                data-tab-id={tab.id}
+                data-tab-kind={tab.kind}
+                key={tab.id}
+                onMouseDown={(event) => {
+                  if (event.button === 1 && isWeb) event.preventDefault();
+                }}
+                onAuxClick={(event) => {
+                  if (event.button !== 1 || !isWeb) return;
                   event.preventDefault();
                   event.stopPropagation();
-                  const offset = event.key === "ArrowRight" ? 1 : -1;
-                  if (event.altKey) {
-                    panel.move(tab.id, offset);
-                    return;
-                  }
-                  const next = shown[(index + offset + shown.length) % shown.length];
-                  if (!next) return;
-                  panel.select(next.id);
-                  window.setTimeout(() => document.getElementById(`right-panel-tab-${next.id}`)?.focus(), 0);
+                  panel.closeTabById(tab.id);
                 }}
               >
-                <span className="right-panel-tab-icon" aria-hidden="true">
-                  <TabGlyph kind={tab.kind} />
-                </span>
-                <span className="right-panel-tab-label">{label}</span>
-              </button>
-              <button
-                className="right-panel-tab-close"
-                type="button"
-                aria-label={`${label}のタブを閉じる`}
-                title="タブを閉じる"
-                onClick={() => panel.closeTabById(tab.id)}
-              >
-                <CloseGlyph />
-              </button>
-            </div>
-          );
-        })}
+                <button
+                  type="button"
+                  role="tab"
+                  id={`right-panel-tab-${tab.id}`}
+                  aria-selected={selected}
+                  aria-controls="right-panel-body"
+                  aria-busy={isWeb && tab.loading ? true : undefined}
+                  aria-label={name !== label ? name : undefined}
+                  tabIndex={selected ? 0 : -1}
+                  title={isWeb && tab.loading ? `${label}（読み込み中）` : label}
+                  onClick={() => panel.select(tab.id)}
+                  onKeyDown={(event) => {
+                    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const offset = event.key === "ArrowRight" ? 1 : -1;
+                    if (event.altKey) {
+                      panel.move(tab.id, offset);
+                      return;
+                    }
+                    const next = shown[(index + offset + shown.length) % shown.length];
+                    if (!next) return;
+                    panel.select(next.id);
+                    window.setTimeout(() => document.getElementById(`right-panel-tab-${next.id}`)?.focus(), 0);
+                  }}
+                >
+                  <span className="right-panel-tab-icon" aria-hidden="true">
+                    {isWeb && tab.loading ? <span className="browser-tab-loading" /> : <TabGlyph kind={tab.kind} />}
+                  </span>
+                  {isWeb && webCount > 1 && (
+                    <span className="right-panel-tab-index" aria-hidden="true">{webIndex}</span>
+                  )}
+                  <span className="right-panel-tab-label">{label}</span>
+                </button>
+                <button
+                  className="right-panel-tab-close"
+                  type="button"
+                  aria-label={`${name}のタブを閉じる`}
+                  title="タブを閉じる"
+                  onClick={() => panel.closeTabById(tab.id)}
+                >
+                  <CloseGlyph />
+                </button>
+              </div>
+            );
+          });
+        })()}
         {insert && <span className="right-panel-tab-insert" aria-hidden="true" style={{ left: insert.left }} />}
       </div>
+      {dragFeedback && (dragFeedback.mode === "detach" || dragFeedback.mode === "pull") && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              className={dragFeedback.mode === "detach" ? "right-panel-detach-hint is-detach" : "right-panel-detach-hint"}
+              role="status"
+              aria-live="polite"
+            >
+              {dragFeedback.mode === "detach"
+                ? `ここで離すと「${dragFeedback.label}」を別ウィンドウで開きます`
+                : "アプリの窓の外へドラッグすると別ウィンドウで開きます"}
+            </div>,
+            document.body,
+          )
+        : null}
       <AddTabMenu panel={panel} />
       <div className="right-panel-actions">
         {floating ? (
@@ -959,28 +1175,28 @@ function PanelHeader({
             </button>
           )
         ) : (
-          <button
-            className="right-panel-icon"
-            type="button"
-            aria-label="ウィンドウとして浮かせる"
-            title="ウィンドウとして浮かせる"
-            onClick={() => panel.setFloating(true)}
-          >
-            <PopOutGlyph />
-          </button>
+          (!panel.maximized || dockable) && (
+            <button
+              className="right-panel-icon"
+              type="button"
+              aria-label="ウィンドウとして浮かせる"
+              title="ウィンドウとして浮かせる"
+              onClick={() => panel.setFloating(true)}
+            >
+              <PopOutGlyph />
+            </button>
+          )
         )}
-        {!floating && (
-          <button
-            className="right-panel-icon"
-            type="button"
-            aria-pressed={panel.maximized}
-            aria-label={panel.maximized ? "全面表示をやめる" : "全面表示"}
-            title={panel.maximized ? "全面表示をやめる" : "全面表示"}
-            onClick={() => panel.setMaximized(!panel.maximized)}
-          >
-            <ExpandGlyph expanded={panel.maximized} />
-          </button>
-        )}
+        <button
+          className="right-panel-icon"
+          type="button"
+          aria-pressed={panel.maximized}
+          aria-label={panel.maximized ? "全面表示をやめる" : "全面表示"}
+          title={panel.maximized ? "全面表示をやめる" : "全面表示"}
+          onClick={() => panel.setMaximized(!panel.maximized)}
+        >
+          <ExpandGlyph expanded={panel.maximized} />
+        </button>
         <button
           className="right-panel-icon right-panel-close"
           type="button"
@@ -1013,10 +1229,34 @@ function PanelBody({ panel, floating }: { panel: RightPanelValue; floating: bool
     return (
       <div className="right-panel-body" id="right-panel-body">
         <div className="right-panel-empty">
-          <p className="meta">タブがありません。</p>
-          <button className="button" type="button" onClick={() => panel.openKind("preview")}>
-            プレビューを開く
-          </button>
+          <p className="meta">
+            {panel.browserInWindow && pageTabsAllowed(panel.gates)
+              ? "タブがありません。ブラウザは別ウィンドウで開いています。"
+              : "タブがありません。"}
+          </p>
+          <div className="row-actions right-panel-empty-actions">
+            <button className="button secondary" type="button" onClick={() => panel.openKind("preview")}>
+              プレビューを開く
+            </button>
+            <button className="button secondary" type="button" onClick={() => panel.openKind("files")}>
+              ファイルを開く
+            </button>
+            {pageTabsAllowed(panel.gates) && (
+              <button className="button secondary" type="button" onClick={panel.openPage}>
+                ブラウザを開く
+              </button>
+            )}
+            {pageTabsAllowed(panel.gates) && panel.browserInWindow && panel.panelCanDock && (
+              <button className="button primary" type="button" onClick={panel.dockBrowserWindow}>
+                ブラウザをパネルに戻す
+              </button>
+            )}
+            {pageTabsAllowed(panel.gates) && panel.browserInWindow && (
+              <button className="button secondary" type="button" onClick={panel.raiseBrowserWindow}>
+                ブラウザを前面に
+              </button>
+            )}
+          </div>
         </div>
       </div>
     );
@@ -1075,11 +1315,13 @@ function viewportSize() {
 
 /** Where the user put the floating panel. Kept while the app runs, not saved (null: top-right). */
 let floatPlacement: FloatRect | null = null;
+/** Where the user tucked the compact empty-preview note. Kept while the app runs (null: top-right). */
+let compactFloatPlacement: FloatRect | null = null;
 
 /** Head parts that keep their own pointer handling instead of moving the panel. */
 const FLOAT_HEAD_CONTROLS = "button, a, input, select, textarea, [role='menu'], .right-panel-tab";
 
-type FloatGesture = { kind: "move" | FloatEdge; pointerId: number; startX: number; startY: number; start: FloatRect };
+type FloatGesture = { kind: "move" | FloatEdge; pointerId: number; startX: number; startY: number; start: FloatRect; compact: boolean };
 
 /**
  * The right panel as a small window over the page inside the app window: always in a narrow
@@ -1090,11 +1332,16 @@ type FloatGesture = { kind: "move" | FloatEdge; pointerId: number; startX: numbe
 function FloatingPanel({ panel, dockable }: { panel: RightPanelValue; dockable: boolean }) {
   const [view, setView] = useState(viewportSize);
   const [placed, setPlaced] = useState<FloatRect | null>(floatPlacement);
+  const [compactPlaced, setCompactPlaced] = useState<FloatRect | null>(compactFloatPlacement);
   const [live, setLive] = useState<FloatRect | null>(null);
   const gesture = useRef<FloatGesture | null>(null);
-  // 何も選んでいないプレビューは、これから選ぶ一覧を覆わない小さな案内にする。
+  // 何も選んでいないプレビューは、これから選ぶ一覧を覆わない小さな案内にする（ドラッグで退避可）。
   const compact = panel.active?.kind === "preview" && !panel.preview?.item;
-  const rect = compact ? compactFloatRect(view.width, view.height) : live ?? placeFloatRect(placed, view.width, view.height);
+  const compactRef = useRef(compact);
+  compactRef.current = compact;
+  const rect = compact
+    ? live ?? placeCompactFloatRect(compactPlaced, view.width, view.height)
+    : live ?? placeFloatRect(placed, view.width, view.height);
   const rectRef = useRef(rect);
   rectRef.current = rect;
 
@@ -1119,11 +1366,25 @@ function FloatingPanel({ panel, dockable }: { panel: RightPanelValue; dockable: 
     setLive(null);
   }, []);
 
+  const settleCompact = useCallback((next: FloatRect | null) => {
+    compactFloatPlacement = next;
+    setCompactPlaced(next);
+    setLive(null);
+  }, []);
+
   function begin(kind: FloatGesture["kind"], event: ReactPointerEvent<HTMLElement>) {
-    if (event.button !== 0 || gesture.current || compact) return;
+    if (event.button !== 0 || gesture.current) return;
+    if (compactRef.current && kind !== "move") return;
     event.preventDefault();
     event.stopPropagation();
-    gesture.current = { kind, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, start: rectRef.current };
+    gesture.current = {
+      kind,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      start: rectRef.current,
+      compact: compactRef.current,
+    };
     try {
       event.currentTarget.setPointerCapture?.(event.pointerId);
     } catch {
@@ -1140,7 +1401,9 @@ function FloatingPanel({ panel, dockable }: { panel: RightPanelValue; dockable: 
     const size = viewportSize();
     setLive(
       current.kind === "move"
-        ? moveFloatRect(current.start, dx, dy, size.width, size.height)
+        ? current.compact
+          ? moveCompactFloatRect(current.start, dx, dy, size.width, size.height)
+          : moveFloatRect(current.start, dx, dy, size.width, size.height)
         : resizeFloatRect(current.start, current.kind, dx, dy, size.width, size.height),
     );
   }
@@ -1151,7 +1414,10 @@ function FloatingPanel({ panel, dockable }: { panel: RightPanelValue; dockable: 
     gesture.current = null;
     document.body.classList.remove(FLOAT_PANEL_MOVING_CLASS);
     // A press without a move keeps the default top-right placement.
-    if (live) settle(rectRef.current);
+    if (live) {
+      if (current.compact) settleCompact(rectRef.current);
+      else settle(rectRef.current);
+    }
   }
 
   function onHeadPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
@@ -1161,11 +1427,11 @@ function FloatingPanel({ panel, dockable }: { panel: RightPanelValue; dockable: 
   }
 
   function onHeadDoubleClick(event: ReactMouseEvent<HTMLElement>) {
-    if (compact) return;
     const target = event.target;
     if (!(target instanceof Element) || !target.closest(".right-panel-head")) return;
     if (target.closest(FLOAT_HEAD_CONTROLS) && !target.closest(".right-panel-float-grip")) return;
-    settle(null);
+    if (compactRef.current) settleCompact(null);
+    else settle(null);
   }
 
   function onGripKey(event: ReactKeyboardEvent<HTMLButtonElement>) {
@@ -1177,7 +1443,8 @@ function FloatingPanel({ panel, dockable }: { panel: RightPanelValue; dockable: 
     };
     if (event.key === "Home") {
       event.preventDefault();
-      settle(null);
+      if (compactRef.current) settleCompact(null);
+      else settle(null);
       return;
     }
     const offset = offsets[event.key];
@@ -1185,6 +1452,11 @@ function FloatingPanel({ panel, dockable }: { panel: RightPanelValue; dockable: 
     event.preventDefault();
     const size = viewportSize();
     const [dx, dy] = offset;
+    if (compactRef.current) {
+      if (event.shiftKey) return;
+      settleCompact(moveCompactFloatRect(rectRef.current, dx, dy, size.width, size.height));
+      return;
+    }
     settle(
       event.shiftKey
         ? resizeFloatRect(rectRef.current, "se", dx, dy, size.width, size.height)
@@ -1224,7 +1496,7 @@ function FloatingPanel({ panel, dockable }: { panel: RightPanelValue; dockable: 
       onLostPointerCapture={finish}
       onDoubleClick={onHeadDoubleClick}
     >
-      <PanelSurface panel={panel} floating dockable={dockable} onDismiss={panel.close} headStart={compact ? undefined : grip} />
+      <PanelSurface panel={panel} floating dockable={dockable} onDismiss={panel.close} headStart={grip} />
       {!compact && FLOAT_PANEL_EDGES.map((edge) => (
         <div
           key={edge}
@@ -1278,7 +1550,7 @@ export function RightPanelColumn({
           onReset={shell.resetWidth}
         />
       )}
-      <PanelSurface panel={panel} floating={false} onDismiss={panel.close} topbar={topbar} />
+      <PanelSurface panel={panel} floating={false} dockable={canDock} onDismiss={panel.close} topbar={topbar} />
     </>
   );
 }

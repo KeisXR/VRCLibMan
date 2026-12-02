@@ -57,11 +57,20 @@ pub struct DownloadView {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AvatarLink {
+    pub id: String,
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ItemView {
     pub purchased_editions: crate::purchased_editions::Choice,
     /// 商品カードの「対応版未設定」の印。対応先のアバターがあって、買った対応版を判定できないときだけ。
     /// 対応先の無いワールド・ギミック・汎用品や、アバター本体には付けない。
     pub edition_unset: bool,
+    /// 対応先として登録されているアバター（所持アバター先頭・表示名順）。
+    pub compatible_avatars: Vec<AvatarLink>,
     pub booth_id: String,
     pub title: String,
     pub shop: String,
@@ -273,6 +282,7 @@ impl Classified<'_> {
 /// Each group keeps the snapshot's order, so every view comes out the same as from the scans.
 struct Lookup<'s> {
     products: HashMap<&'s str, &'s Product>,
+    avatars: HashMap<&'s str, &'s Avatar>,
     /// Position in `snapshot.products`, the order the pages list products in.
     positions: HashMap<&'s str, usize>,
     avatars_of: HashMap<&'s str, Vec<&'s str>>,
@@ -331,6 +341,11 @@ impl<'s> Lookup<'s> {
                 .products
                 .iter()
                 .map(|product| (product.booth_id.as_str(), product))
+                .collect(),
+            avatars: snapshot
+                .avatars
+                .iter()
+                .map(|avatar| (avatar.id.as_str(), avatar))
                 .collect(),
             positions: snapshot
                 .products
@@ -1107,16 +1122,34 @@ fn item_view(
     files.truncate(8);
     let flag = lookup.flags.get(product.booth_id.as_str()).copied();
     let scope = snapshot.purchased_editions.get(&product.booth_id);
-    let edition_unset = edition_unset(
-        product,
-        scope,
-        !lookup.avatars_of(&product.booth_id).is_empty(),
-    );
+    let linked_avatar_ids = lookup.avatars_of(&product.booth_id);
+    let edition_unset = edition_unset(product, scope, !linked_avatar_ids.is_empty());
+    let mut seen_avatars = HashSet::new();
+    let mut compatible: Vec<&Avatar> = linked_avatar_ids
+        .iter()
+        .filter(|id| seen_avatars.insert(**id))
+        .filter_map(|id| lookup.avatars.get(*id).copied())
+        .collect();
+    compatible.sort_by(|left, right| {
+        right
+            .owned
+            .cmp(&left.owned)
+            .then_with(|| left.display_name.cmp(&right.display_name))
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    let compatible_avatars = compatible
+        .into_iter()
+        .map(|avatar| AvatarLink {
+            id: avatar.id.clone(),
+            display_name: avatar.display_name.clone(),
+        })
+        .collect();
     ItemView {
         purchased_editions: scope
             .cloned()
             .unwrap_or_else(crate::purchased_editions::Choice::unknown),
         edition_unset,
+        compatible_avatars,
         booth_id: product.booth_id.clone(),
         title: product.title.clone(),
         shop: product.shop.clone(),

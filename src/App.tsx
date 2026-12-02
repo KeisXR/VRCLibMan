@@ -7,6 +7,7 @@ import { ImportPage } from "./pages/ImportPage";
 import { ClassificationLogPage } from "./pages/ClassificationLogPage";
 import { AssetUpdateLogPage } from "./pages/AssetUpdateLogPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { installHashGate } from "./leaveGuard";
 import { AgentPermissionsPage } from "./pages/AgentPermissionsPage";
 import { WorldsPage } from "./pages/WorldsPage";
 import { ProjectsPage } from "./pages/ProjectsPage";
@@ -28,6 +29,7 @@ import { AppUpdaterProvider, useStartupUpdateCheck } from "./useAppUpdater";
 import { SidebarAssetUpdateButton, useSidebarAssetUpdate } from "./components/SidebarAssetUpdateButton";
 import { SidebarUpdaterBadge } from "./components/SidebarUpdaterBadge";
 import { SidebarDownloads } from "./components/SidebarDownloads";
+import { useUnityOpen } from "./components/UnityOpenDialog";
 import { DownloadsProvider, useDownloadBoard } from "./useDownloads";
 import { AssetUpdatePrompt } from "./components/AssetUpdatePrompt";
 import type { LibraryStats } from "./types";
@@ -57,6 +59,7 @@ import { ErrorBanner, NoticeBanner } from "./components/NoticeBanner";
 import { ProgressStripBar } from "./components/ProgressStripBar";
 import type { NoticeAction, NotifyOptions } from "./notice";
 import { noticeAction, useBanners } from "./useBanners";
+import { readScrollTop, restoreScrollTop, writeScrollTop } from "./viewState";
 
 export type { NoticeAction, NotifyOptions } from "./notice";
 
@@ -72,6 +75,7 @@ interface Route {
   /** 購入履歴のタブ（履歴 / アバター別）と、アバター別から開いたときの絞り込み。 */
   purchaseView?: "history" | "summary";
   purchaseGroup?: string;
+  purchaseYear?: number | null;
 }
 
 function decodePart(value: string): string {
@@ -98,6 +102,8 @@ interface ShellValue {
   /** Library-wide search text, shared by the sidebar search box and the search page. */
   searchQuery: string;
   setSearchQuery: (query: string) => void;
+  /** True when the sidebar search input is currently visible (expanded sidebar). */
+  sidebarSearchVisible?: boolean;
 }
 
 const ShellContext = createContext<ShellValue | null>(null);
@@ -112,7 +118,11 @@ export function useShell(): ShellValue {
 }
 
 function parseRoute(hash: string): Route {
-  const parts = (hash.replace(/^#/, "") || "/").split("/").filter(Boolean);
+  const raw = hash.replace(/^#/, "") || "/";
+  const qIndex = raw.indexOf("?");
+  const pathPart = qIndex >= 0 ? raw.slice(0, qIndex) : raw;
+  const queryPart = qIndex >= 0 ? raw.slice(qIndex + 1) : "";
+  const parts = pathPart.split("/").filter(Boolean);
   if (parts[0] === "avatar" && parts[1]) {
     return {
       page: "avatar",
@@ -129,10 +139,13 @@ function parseRoute(hash: string): Route {
   }
   if (parts[0] === "asset-update-log") return { page: "asset-update-log" };
   if (parts[0] === "purchases") {
+    const yearParam = queryPart ? new URLSearchParams(queryPart).get("year") : null;
+    const parsedYear = yearParam && /^\d{4}$/.test(yearParam) ? Number(yearParam) : undefined;
     return {
       page: "purchases",
       purchaseView: parts[1] === "summary" ? "summary" : "history",
       purchaseGroup: parts[1] === "group" && parts[2] ? decodePart(parts[2]) : undefined,
+      purchaseYear: parsedYear,
     };
   }
   // The former browser page was merged into import and settings; keep old links working.
@@ -157,7 +170,21 @@ export default function App() {
   const [hash, setHash] = useState(window.location.hash);
   const [stats, setStats] = useState<LibraryStats | null>(null);
   const [progressBoard, setProgressBoard] = useState<ProgressBoard>(EMPTY_PROGRESS);
-  const { notice, error, notify, fail, setError, dismissNotice, dismissError, removeNotice, removeError, runNoticeAction } = useBanners();
+  const {
+    notice,
+    noticeQueueCount,
+    error,
+    errorQueueCount,
+    notify,
+    fail,
+    resolveFailure,
+    setError,
+    dismissNotice,
+    dismissError,
+    removeNotice,
+    removeError,
+    runNoticeAction,
+  } = useBanners();
   useAssetUpdateNotice(notify);
   const assetUpdate = useSidebarAssetUpdate(notify, fail);
   const pendingAssetUpdates = assetUpdate.status?.rows.filter((row) => row.enabled && row.changes.length > 0).length ?? 0;
@@ -172,6 +199,9 @@ export default function App() {
   const accountReload = useRef<() => void>(() => {});
   const accountGeneration = useRef(0);
   const [setupComplete, setSetupComplete] = useState<boolean | null>(null);
+  const [setupGuided, setSetupGuided] = useState(false);
+  const handleSetupModalChange = useCallback((modal: boolean) => setSetupGuided(!modal), []);
+  const setupBlocking = setupComplete === false && !setupGuided;
   const [checkUpdateOnStartup, setCheckUpdateOnStartup] = useState(false);
   const route = useMemo(() => parseRoute(hash), [hash]);
   // 拡張の「アプリで開く」で、表示中と同じ行き先がもう一度届いた回数。同じ商品の分類編集を開き直すのに使う。
@@ -183,19 +213,84 @@ export default function App() {
   const progressRef = useRef(progressBoard);
   progressRef.current = progressBoard;
 
-  useEffect(() => {
-    const onHash = () => setHash(window.location.hash);
-    window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
-  }, []);
+  // 画面の切り替えはすべて hash の変化から。未保存の下書きがある間は、確認が通るまで切り替えない（leaveGuard.ts）。
+  useEffect(() => installHashGate(window, setHash), []);
   const repeatRoute = useCallback(() => setRouteRepeat((value) => value + 1), []);
   useExtensionRoute(repeatRoute);
+
+  const hashRef = useRef(hash);
+  hashRef.current = hash;
+  // 位置を戻している間は保存しない（戻した直後のページは短く、切り詰められた位置で保存値を上書きしてしまう）。
+  const restoringScroll = useRef(false);
+
+  useEffect(() => {
+    const pane = contentRef.current;
+    if (!pane) return;
+    const onScroll = () => {
+      if (restoringScroll.current) return;
+      writeScrollTop(hashRef.current, pane.scrollTop);
+    };
+    pane.addEventListener("scroll", onScroll, { passive: true });
+    return () => pane.removeEventListener("scroll", onScroll);
+  }, []);
 
   useLayoutEffect(() => {
     const pane = contentRef.current;
     if (!pane) return;
-    pane.scrollTop = 0;
-  }, [hash]);
+    const resetOnly = Boolean(route.fileBoothId || route.focus);
+    const saved = resetOnly ? 0 : readScrollTop(hash);
+    if (saved <= 0) {
+      restoringScroll.current = false;
+      pane.scrollTop = 0;
+      return;
+    }
+    // 一覧のデータが届いて高さが足りるまで当て直す。利用者が自分で動かしたら、そこでやめて保存を再開する。
+    const inputs = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+    let settled = false;
+    let stop = () => {};
+    restoringScroll.current = true;
+    stop = restoreScrollTop(pane, saved, {
+      onSettled: () => {
+        settled = true;
+        restoringScroll.current = false;
+        for (const name of inputs) window.removeEventListener(name, stop, true);
+      },
+    });
+    if (!settled) {
+      for (const name of inputs) window.addEventListener(name, stop, { capture: true, passive: true, once: true });
+    }
+    return stop;
+  }, [hash, route.fileBoothId, route.focus]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey || event.shiftKey) return;
+      if (!(event.ctrlKey || event.metaKey)) return;
+      const key = event.key.toLowerCase();
+      if (key === "k") {
+        event.preventDefault();
+        const sidebarInput = document.querySelector<HTMLInputElement>(".sidebar-search input");
+        if (sidebarInput) {
+          sidebarInput.focus();
+          sidebarInput.select();
+          return;
+        }
+        window.location.hash = "#/search";
+        window.setTimeout(() => {
+          const pageInput = document.querySelector<HTMLInputElement>(".search-page-input");
+          pageInput?.focus();
+          pageInput?.select();
+        }, 40);
+      } else if (event.key === ",") {
+        event.preventDefault();
+        if (parseRoute(window.location.hash).page !== "settings") {
+          openSettingsSection("settings-library");
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   useEffect(() => onRefresh(refresh), [refresh]);
 
@@ -341,13 +436,10 @@ export default function App() {
     };
   }, [builtinBrowser]);
 
-  const downloads = useDownloadBoard({ notify, fail, refresh });
+  const unityOpen = useUnityOpen({ notify, fail });
+  const downloads = useDownloadBoard({ notify, fail, resolveFailure, refresh, openInUnity: unityOpen.open });
   // BOOTH からの受け取りは上部の帯に出さず、サイドバーの「ダウンロード」に出す。アプリ更新の再起動は待つ。
   const working = anyWorkInProgress(progressBoard) || downloads.active > 0;
-  const shell = useMemo<ShellValue>(
-    () => ({ revision, refresh, notify, fail, builtinBrowser, refreshAccount, workInProgress: working, progressBoard, searchQuery, setSearchQuery }),
-    [revision, refresh, notify, fail, builtinBrowser, refreshAccount, working, progressBoard, searchQuery],
-  );
   const strip = progressStrip(progressBoard);
   const density =
     route.page === "settings"
@@ -363,21 +455,27 @@ export default function App() {
   const rightPanel = useRightPanelState(fail, { builtinBrowser });
   const layout = useAppLayout(browseKind !== null || avatarGenreId !== null || settingsColumn, rightPanel);
   const collapsed = layout.railCollapsed;
+  const sidebarSearchVisible = !collapsed;
+  const shell = useMemo<ShellValue>(
+    () => ({ revision, refresh, notify, fail, builtinBrowser, refreshAccount, workInProgress: working, progressBoard, searchQuery, setSearchQuery, sidebarSearchVisible }),
+    [revision, refresh, notify, fail, builtinBrowser, refreshAccount, working, progressBoard, searchQuery, sidebarSearchVisible],
+  );
   const { setGenreCollapsed, genreCollapsedSaved } = layout;
   const toggleGenre = useCallback(() => setGenreCollapsed(!genreCollapsedSaved), [setGenreCollapsed, genreCollapsedSaved]);
   const showGenreIconsNow = useCallback(() => setGenreCollapsed(true), [setGenreCollapsed]);
   const showGenreIcons = layout.genreCanCollapse ? showGenreIconsNow : undefined;
-  const navItems: { href: string; label: string; icon: NavIconName; active: boolean; count?: number }[] = [
-    { href: "#/", label: "アバター", icon: "avatars", active: route.page === "avatars" || route.page === "avatar", count: stats?.ownedAvatars ?? 0 },
-    { href: "#/assets", label: "アセット", icon: "assets", active: route.page === "assets" },
-    { href: "#/worlds", label: "ワールド", icon: "worlds", active: route.page === "worlds" },
-    { href: "#/projects", label: "プロジェクト", icon: "projects", active: route.page === "projects" },
-    { href: "#/search", label: "検索", icon: "search", active: route.page === "search" },
-    { href: "#/purchases", label: "購入履歴", icon: "purchases", active: route.page === "purchases" },
-    { href: pendingAssetUpdates > 0 ? "#/asset-update-log" : "#/classification-log", label: "ログ", icon: "log", active: route.page === "classification-log" || route.page === "asset-update-log" },
-    { href: "#/import", label: "インポート", icon: "import", active: route.page === "import" },
-    { href: "#/settings", label: "設定", icon: "settings", active: route.page === "settings" },
+  const navItems: { href: string; label: string; icon: NavIconName; active: boolean; count?: number; group: 1 | 2 | 3 }[] = [
+    { href: "#/", label: "アバター", icon: "avatars", active: route.page === "avatars" || route.page === "avatar", count: stats?.ownedAvatars ?? 0, group: 1 },
+    { href: "#/assets", label: "アセット", icon: "assets", active: route.page === "assets", group: 1 },
+    { href: "#/worlds", label: "ワールド", icon: "worlds", active: route.page === "worlds", group: 1 },
+    { href: "#/projects", label: "プロジェクト", icon: "projects", active: route.page === "projects", group: 1 },
+    { href: "#/search", label: "検索", icon: "search", active: route.page === "search", group: 2 },
+    { href: "#/purchases", label: "購入履歴", icon: "purchases", active: route.page === "purchases", group: 2 },
+    { href: pendingAssetUpdates > 0 ? "#/asset-update-log" : "#/classification-log", label: "ログ", icon: "log", active: route.page === "classification-log" || route.page === "asset-update-log", group: 2 },
+    { href: "#/import", label: "インポート", icon: "import", active: route.page === "import", group: 2 },
+    { href: "#/settings", label: "設定", icon: "settings", active: route.page === "settings", group: 3 },
   ];
+  const visibleNavItems = collapsed ? navItems : navItems.filter((item) => item.icon !== "search");
 
   // Pages read the shell and the panel through context. Dragging the right panel's edge or a
   // notice in the top bar draws the app shell again, but not the page itself.
@@ -393,7 +491,7 @@ export default function App() {
         {route.page === "worlds" && <WorldsPage />}
         {route.page === "projects" && (route.id ? <ProjectDetailPage id={route.id} /> : <ProjectsPage />)}
         {route.page === "search" && <SearchPage />}
-        {route.page === "purchases" && <PurchasesPage view={route.purchaseView ?? "history"} group={route.purchaseGroup} />}
+        {route.page === "purchases" && <PurchasesPage view={route.purchaseView ?? "history"} group={route.purchaseGroup} year={route.purchaseYear} />}
         {(route.page === "classification-log" || route.page === "asset-update-log") && <nav className="tabs" aria-label="記録の種類">
           <a className={route.page === "classification-log" ? "tab active" : "tab"} href="#/classification-log" aria-current={route.page === "classification-log" ? "page" : undefined}>分類記録</a>
           <a className={route.page === "asset-update-log" ? "tab active" : "tab"} href="#/asset-update-log" aria-current={route.page === "asset-update-log" ? "page" : undefined} aria-label={pendingUpdateLabel && `アセット更新（${pendingUpdateLabel}）`}>
@@ -409,11 +507,26 @@ export default function App() {
     [route, routeRepeat, density, pendingAssetUpdates, pendingUpdateLabel, acknowledgeAssetUpdate],
   );
 
+  const cancelProgressJob = useCallback(
+    (job: string) => {
+      const work =
+        job === "browser-library"
+          ? api.cancelBoothLibrary()
+          : job === "extract"
+            ? api.cancelExtract()
+            : job === "browser-purchases"
+              ? api.cancelBoothPurchases()
+              : null;
+      if (work) void work.catch((err: unknown) => fail(errorText(err)));
+    },
+    [fail],
+  );
+
   const topbarAlerts = (
     <>
-      {error && <ErrorBanner key={error.id} error={error} onDismiss={dismissError} onRemoved={removeError} />}
-      {notice && <NoticeBanner key={notice.id} notice={notice} onDismiss={dismissNotice} onAction={runNoticeAction} onRemoved={removeNotice} />}
-      <ProgressStripBar strip={strip} />
+      {error && <ErrorBanner key={error.id} error={error} queuedCount={errorQueueCount} onDismiss={dismissError} onRemoved={removeError} />}
+      {notice && <NoticeBanner key={notice.id} notice={notice} queuedCount={noticeQueueCount} onDismiss={dismissNotice} onAction={runNoticeAction} onRemoved={removeNotice} />}
+      <ProgressStripBar strip={strip} onCancel={cancelProgressJob} />
     </>
   );
 
@@ -456,7 +569,7 @@ export default function App() {
         const landing = setupLanding(latest, classificationRunning(progressRef.current));
         window.location.hash = landing.hash;
         if (landing.section) scrollToAnchor(landing.section);
-        notify(landing.message);
+        notify(landing.message, undefined, { persist: true });
       },
       () => undefined,
     );
@@ -476,17 +589,24 @@ export default function App() {
     <RightPanelProvider value={rightPanel}>
       <BrowserAutoClassification railInset={railInset} />
       <AssetUpdatePrompt />
+      {unityOpen.dialog}
       {setupComplete === false && (
         <SetupWizard
           onRefresh={refresh}
           onDone={finishSetup}
           onDismiss={dismissSetup}
+          onModalChange={handleSetupModalChange}
           stats={stats}
           progress={progressBoard}
           railInset={railInset}
         />
       )}
-      <div className="app app-shell" style={layout.gridStyle} {...layout.railMotionAttrs}>
+      <div
+        className="app app-shell"
+        style={layout.gridStyle}
+        inert={setupBlocking || undefined}
+        {...layout.railMotionAttrs}
+      >
         <aside
           className={collapsed ? "rail collapsed" : "rail"}
           data-collapsed={collapsed ? "true" : "false"}
@@ -534,23 +654,28 @@ export default function App() {
             </div>
           )}
           <nav id="main-sidebar-nav" aria-label="メイン">
-            {navItems.map((item) => {
+            {visibleNavItems.map((item, index) => {
+              const prevGroup = index > 0 ? visibleNavItems[index - 1].group : item.group;
               const updateLabel = item.icon === "log" ? pendingUpdateLabel : undefined;
-              const label = updateLabel ? `${item.label}（${updateLabel}）` : undefined;
+              const label = updateLabel ? `${item.label}（未確認のアセット更新 ${pendingAssetUpdates} 件）` : undefined;
               return (
-                <a
-                  key={item.icon}
-                  className={item.active ? "nav-link active" : "nav-link"}
-                  href={item.href}
-                  aria-current={item.active ? "page" : undefined}
-                  aria-label={label}
-                  title={label ?? (collapsed ? (item.count == null ? item.label : `${item.label}（${item.count}）`) : undefined)}
-                >
-                  <NavIcon name={item.icon} />
-                  <span className="nav-label">{item.label}</span>
-                  {item.count != null && <span className="count">{item.count}</span>}
-                  {updateLabel && <span className="count nav-log-count" aria-hidden="true">{pendingAssetUpdates}</span>}
-                </a>
+                <div key={item.icon} className="nav-item-slot">
+                  {index > 0 && item.group !== prevGroup && (
+                    <div className="nav-sep" role="separator" aria-hidden="true" />
+                  )}
+                  <a
+                    className={item.active ? "nav-link active" : "nav-link"}
+                    href={item.href}
+                    aria-current={item.active ? "page" : undefined}
+                    aria-label={label}
+                    title={label ?? (collapsed ? (item.count == null ? item.label : `${item.label}（${item.count}）`) : undefined)}
+                  >
+                    <NavIcon name={item.icon} />
+                    <span className="nav-label">{item.label}</span>
+                    {item.count != null && <span className="count">{item.count}</span>}
+                    {updateLabel && <span className="count nav-log-count" aria-hidden="true">{pendingAssetUpdates}</span>}
+                  </a>
+                </div>
               );
             })}
           </nav>
@@ -633,7 +758,7 @@ export default function App() {
             {mainPane}
           </AvatarGenreProvider>
         ) : settingsColumn ? (
-          <SettingsNavProvider bar={layout.genreBar}>
+          <SettingsNavProvider bar={layout.genreBar} subpageCategory={route.id === "agent-permissions" ? "settings-unity" : undefined}>
             {layout.genreVisible && (
               <SettingsRail collapsed={layout.genreCollapsed} onToggle={toggleGenre} />
             )}
