@@ -122,6 +122,8 @@ export interface RightPanelPreview {
 
 /** 検索結果などから右パネルの固定タブを開くためのイベント名。 */
 export const RIGHT_PANEL_OPEN_EVENT = "vrclibman:open-right-panel";
+/** `RIGHT_PANEL_OPEN_EVENT` の中身。`path` があればファイルタブをその場所で、無ければ `kind` のタブを開く。 */
+export type RightPanelOpenDetail = { kind?: RightPanelKind; path?: string };
 
 const RightPanelContext = createContext<RightPanelValue | null>(null);
 const RightPanelPreviewContext = createContext<RightPanelPreview | null>(null);
@@ -489,7 +491,7 @@ function useRightPanelTabs(shell: RightPanelShell): RightPanelValue {
 
   useEffect(() => {
     const onOpenPanel = (event: Event) => {
-      const detail = (event as CustomEvent<{ kind?: RightPanelKind; path?: string }>).detail;
+      const detail = (event as CustomEvent<RightPanelOpenDetail>).detail;
       if (detail?.path) openFilesAt(detail.path);
       else if (detail?.kind) openKind(detail.kind);
     };
@@ -744,7 +746,7 @@ function AddTabMenu({ panel }: { panel: RightPanelValue }) {
                 panel.dockBrowserWindow();
               }}
             >
-              別ウィンドウをパネルに戻す
+              ブラウザをパネルに戻す
             </button>
           )}
           {panel.browserInWindow && (
@@ -756,7 +758,7 @@ function AddTabMenu({ panel }: { panel: RightPanelValue }) {
                 panel.raiseBrowserWindow();
               }}
             >
-              別ウィンドウを前面に出す
+              ブラウザを前面に
             </button>
           )}
         </>
@@ -1150,12 +1152,12 @@ function PanelBody({ panel, floating }: { panel: RightPanelValue; floating: bool
             )}
             {pageTabsAllowed(panel.gates) && panel.browserInWindow && panel.panelCanDock && (
               <button className="button primary" type="button" onClick={panel.dockBrowserWindow}>
-                別ウィンドウをパネルに戻す
+                ブラウザをパネルに戻す
               </button>
             )}
             {pageTabsAllowed(panel.gates) && panel.browserInWindow && (
               <button className="button secondary" type="button" onClick={panel.raiseBrowserWindow}>
-                別ウィンドウを前面に出す
+                ブラウザを前面に
               </button>
             )}
           </div>

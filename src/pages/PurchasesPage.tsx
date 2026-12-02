@@ -265,9 +265,9 @@ function PurchaseItemRow({
             <a
               className="purchase-open"
               href={`#/import/item/${encodeURIComponent(item.boothId)}`}
-              title="インポートの商品管理で開く"
+              title="インポートの「商品の管理」で開く"
             >
-              商品管理
+              商品の管理
             </a>
           )}
           <LabelPicker item={item} labels={labels} onChanged={onChanged} />
@@ -518,15 +518,16 @@ function PurchaseHistoryView({
     top.current?.scrollIntoView({ block: "start" });
   }
 
-  // アバター別から開いた絞り込みはアドレスに入っている。変えるときはアドレスも合わせ、戻る操作と食い違わないようにする。
-  function chooseGroup(next: string, nextYear: string = year) {
+  // アバター別から開いた絞り込み（アバター・年）はアドレスに入っている。変えるときはアドレスも合わせ、
+  // 商品へ移って戻ったときに前の絞り込みが戻らないようにする。
+  function chooseFilters(nextGroup: string, nextYear: string) {
+    setGroup(nextGroup);
+    setYear(nextYear);
+    setOffset(0);
     if (initialGroup !== undefined || initialYear != null) {
       const parsedYear = nextYear ? Number(nextYear) : null;
-      window.location.hash = purchasesHref("history", next || undefined, Number.isFinite(parsedYear) ? parsedYear : null);
-      return;
+      window.location.hash = purchasesHref("history", nextGroup || undefined, Number.isFinite(parsedYear) ? parsedYear : null);
     }
-    setGroup(next);
-    setOffset(0);
   }
 
   if (!page) return <p className="meta">読み込み中</p>;
@@ -568,7 +569,7 @@ function PurchaseHistoryView({
         </label>
         <label className="field">
           <span>アバター</span>
-          <select value={group} onChange={(event) => chooseGroup(event.target.value)}>
+          <select value={group} onChange={(event) => chooseFilters(event.target.value, year)}>
             <option value="">すべて</option>
             {group && !page.groups.some((option) => option.key === group) && <option value={group}>（選択中）</option>}
             {page.groups.map((option) => (
@@ -580,7 +581,7 @@ function PurchaseHistoryView({
         </label>
         <label className="field">
           <span>年</span>
-          <select value={year} onChange={(event) => { setYear(event.target.value); setOffset(0); }}>
+          <select value={year} onChange={(event) => chooseFilters(group, event.target.value)}>
             <option value="">すべて</option>
             {page.years.map((value) => (
               <option key={value} value={String(value)}>
@@ -599,8 +600,7 @@ function PurchaseHistoryView({
             onClick={() => {
               setText("");
               setLabelFilter("");
-              setYear("");
-              chooseGroup("", "");
+              chooseFilters("", "");
             }}
           >
             条件を外す
@@ -791,7 +791,7 @@ function PurchaseSummaryView({ changes }: { changes: number }) {
                         href={`#/avatar/${encodeURIComponent(group.avatarId)}`}
                         title={`${group.label} のアバター詳細を開く`}
                       >
-                        詳細
+                        アバター詳細
                       </a>
                     )}
                     {group.kind === "avatar" && !group.owned && <span className="meta">（未所持）</span>}

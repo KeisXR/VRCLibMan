@@ -100,6 +100,12 @@ export function openUnitySettings() {
 }
 
 /**
+ * いま進んでいる「Unityで開く」の流れ。`useUnityOpen` はアプリ全体用とボタンごとに別々にあるので、
+ * 同時に 2 つのダイアログが出ないよう、ここで 1 つに限る。`busy` が false を返す持ち主は終わったとみなす。
+ */
+let unityOpenOwner: { id: symbol; busy: () => boolean } | null = null;
+
+/**
  * 「Unityで開く」の流れ。1 件で既定の Unity があればダイアログなしで開き、
  * 2 件以上なら選ぶダイアログ、既定の Unity が無ければ設定への誘導と関連付けで開く案内を出す。
  * 呼び出し側は `dialog` をどこかに置くだけでよい（body へ portal で出す）。
@@ -107,6 +113,15 @@ export function openUnitySettings() {
 export function useUnityOpen({ notify, fail }: { notify: (message: string) => void; fail: (message: string) => void }) {
   const [dialog, setDialog] = useState<DialogState | null>(null);
   const running = useRef(false);
+  const self = useRef(Symbol("unity-open")).current;
+  const dialogRef = useRef(dialog);
+  dialogRef.current = dialog;
+  useEffect(
+    () => () => {
+      if (unityOpenOwner?.id === self) unityOpenOwner = null;
+    },
+    [self],
+  );
 
   const launchFrom = useCallback(
     async (
@@ -234,6 +249,9 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string) => vo
   const open = useCallback(
     async (target: UnityOpenTarget) => {
       if (running.current) return;
+      // ほかの場所の「Unityで開く」がまだ進んでいる（ダイアログが出ている）ときは始めない。
+      if (unityOpenOwner && unityOpenOwner.id !== self && unityOpenOwner.busy()) return;
+      unityOpenOwner = { id: self, busy: () => running.current || dialogRef.current !== null };
       running.current = true;
       let direct: { list: UnityPackageList; entries: string[]; boothId: string | null } | null = null;
       try {
@@ -268,7 +286,7 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string) => vo
       }
       if (direct) await run(direct.list, direct.entries, direct.boothId, "unity");
     },
-    [fail, run],
+    [fail, run, self],
   );
 
   const close = useCallback(() => {
@@ -354,16 +372,21 @@ export function useUnityOpen({ notify, fail }: { notify: (message: string) => vo
         setDialog({ ...dialog, openingProjectId: project.id, launchError: null });
         void api.openUnityProject(project.id).then(
           (result) => {
-            setDialog({
-              step: "launching",
-              project,
-              alreadyOpen: result.alreadyOpen,
-              projects,
-              list,
-              entries,
-              boothId,
-              mode,
-            });
+            // 待っている間に閉じた・ほかの操作へ進んだときは開き直さない（失敗のときと同じ）。
+            setDialog((current) =>
+              current?.step === "notRunning" && current.openingProjectId === project.id
+                ? {
+                    step: "launching",
+                    project,
+                    alreadyOpen: result.alreadyOpen,
+                    projects,
+                    list,
+                    entries,
+                    boothId,
+                    mode,
+                  }
+                : current,
+            );
           },
           (err: unknown) => {
             setDialog((current) =>
@@ -517,7 +540,7 @@ function UnityOpenDialog({
             </button>
           )}
           <button className="button" type="button" onClick={onClose}>
-            やめる
+            キャンセル
           </button>
         </div>
       </>
@@ -528,7 +551,7 @@ function UnityOpenDialog({
       <>
         <h2 id="unity-open-title">Unity が起動していません</h2>
         <p className="meta">
-          Unity でプロジェクトを開いてから渡します。この商品を入れられそうなプロジェクト（アバターに結び付けたもの、ワールドの商品ならワールドのプロジェクト）を、ここから開けます。選んだパッケージはそのまま保持されます。
+          Unity でプロジェクトを開いてから渡します。この商品を入れられそうなプロジェクト（アバターに結び付けたもの、ワールドの商品ならワールドのプロジェクト）を、ここから開けます。選んだパッケージは覚えておきます。
         </p>
         {state.launchError && <p className="meta warn-text" role="alert">{state.launchError}</p>}
         <ul className="file-list unity-open-list">
@@ -541,7 +564,7 @@ function UnityOpenDialog({
                 disabled={state.openingProjectId != null}
                 onClick={() => onOpenProject(project)}
               >
-                {state.openingProjectId === project.id ? "開いています…" : project.running === "open" ? "開いています" : "開く"}
+                {state.openingProjectId === project.id ? "起動しています…" : project.running === "open" ? "開いています" : "開く"}
               </button>
             </li>
           ))}
@@ -553,7 +576,7 @@ function UnityOpenDialog({
             </button>
           )}
           <button className="button" type="button" onClick={onClose}>
-            閉じる
+            キャンセル
           </button>
         </div>
       </>
@@ -562,7 +585,7 @@ function UnityOpenDialog({
     const canBack = state.list.packages.length >= 2;
     body = (
       <>
-        <h2 id="unity-open-title">Unity の起動を待っています</h2>
+        <h2 id="unity-open-title">{state.alreadyOpen ? "プロジェクトは開いています" : "Unity の起動を待っています"}</h2>
         <p className="meta">
           {state.alreadyOpen
             ? `${state.project.name} はすでに Unity で開いています。準備ができたら「渡す」を押してください。`
@@ -581,7 +604,7 @@ function UnityOpenDialog({
             </button>
           )}
           <button className="button" type="button" onClick={onClose}>
-            閉じる
+            キャンセル
           </button>
         </div>
       </>
@@ -612,7 +635,7 @@ function UnityOpenDialog({
                   <span className="download-name" title={instance.editorPath || undefined}>
                     {instance.project}
                   </span>
-                  {isPreferred && <span className="badge">対応プロジェクト</span>}
+                  {isPreferred && <span className="badge">結び付けたプロジェクト</span>}
                 </label>
                 {detail && <span className="meta">{detail}</span>}
               </li>
@@ -655,7 +678,7 @@ function UnityOpenDialog({
             続きを Unity に渡す
           </button>
           <button className="button" type="button" onClick={onClose}>
-            やめる
+            キャンセル
           </button>
         </div>
       </>

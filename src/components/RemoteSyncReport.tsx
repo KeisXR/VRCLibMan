@@ -80,7 +80,7 @@ export function RemoteSyncReport({
               type="button"
               onClick={() => openPageSection("#/import", "import-existing-files")}
             >
-              手元のファイルを開く
+              インポートの「手元のファイル」へ
             </button>
           </div>
         </details>
@@ -101,12 +101,12 @@ export function RemoteSyncReport({
         </button>
         {libraryFolder?.trim() && (
           <button className="button" type="button" onClick={() => openFolder(libraryFolder)}>
-            ライブラリフォルダを開く
+            ライブラリのフォルダを表示
           </button>
         )}
         {remoteFolder?.trim() && (
           <button className="button" type="button" onClick={() => openFolder(remoteFolder)}>
-            リモートフォルダを開く
+            リモートのフォルダを表示
           </button>
         )}
       </div>

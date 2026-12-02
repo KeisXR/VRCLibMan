@@ -254,7 +254,7 @@ export function PreviewPane({
             </button>
             {onOpenFiles && filesTarget && (
               <button className="button secondary" type="button" onClick={() => onOpenFiles(filesTarget.path)}>
-                {filesTarget.isZip ? "zip の中身を見る" : "ファイルタブで見る"}
+                ファイルタブで見る
               </button>
             )}
           </div>

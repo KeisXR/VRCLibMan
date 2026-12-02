@@ -575,14 +575,14 @@ export function SettingsPage() {
                     type="button"
                     onClick={() => jumpToAppLocation("#/settings", "settings-catalog", "settings-data")}
                   >
-                    同梱の対応表を更新
+                    「同梱の対応表」へ
                   </button>
                   <button
                     className="button secondary"
                     type="button"
                     onClick={() => jumpToAppLocation("#/settings", "settings-maintenance", "settings-debug")}
                   >
-                    初期データ追加・再適用
+                    「メンテナンス」へ
                   </button>
                 </div>
               </header>

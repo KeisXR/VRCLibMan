@@ -30,6 +30,7 @@ import type {
   RemoteProductProbe,
   LibraryStats,
   ProductEditView,
+  PurchaseLibraryLink,
   ProductUpdate,
   ClassificationEntry,
   ClassificationLink,
@@ -964,6 +965,17 @@ function productForEdit(boothId: string): ProductEditView {
     isGeneric: item.isGeneric,
     linkedAvatarIds: linksOf(item.boothId),
   };
+}
+
+/** Rust の `purchases::library_link` と同じ規則。除外中・分類未定・ライブラリに無い商品は null。 */
+function productLibraryLink(boothId: string): PurchaseLibraryLink | null {
+  const item = activeProducts().find((product) => product.boothId === boothId);
+  if (!item?.category) return null;
+  if (item.category === "avatar") {
+    const links = linksOf(item.boothId);
+    return links.length === 1 ? { kind: "avatar", avatarId: links[0] } : null;
+  }
+  return { kind: item.category === "world" ? "world" : "asset", avatarId: null };
 }
 
 function unlinkedFiles(offset: number, limit: number): UnlinkedFilesPage {
@@ -2297,6 +2309,8 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
         }),
       ) as T;
     }
+    case "product_library_link":
+      return productLibraryLink(String(args.boothId ?? "").trim()) as T;
     case "product_for_edit":
       return productForEdit(String(args.boothId ?? "")) as T;
     case "product_avatar_suggestions":

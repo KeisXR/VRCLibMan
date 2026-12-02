@@ -58,7 +58,7 @@ import { ErrorBanner, NoticeBanner } from "./components/NoticeBanner";
 import { ProgressStripBar } from "./components/ProgressStripBar";
 import type { NoticeAction, NotifyOptions } from "./notice";
 import { noticeAction, useBanners } from "./useBanners";
-import { readScrollTop, writeScrollTop } from "./viewState";
+import { readScrollTop, restoreScrollTop, writeScrollTop } from "./viewState";
 
 export type { NoticeAction, NotifyOptions } from "./notice";
 
@@ -205,11 +205,14 @@ export default function App() {
 
   const hashRef = useRef(hash);
   hashRef.current = hash;
+  // 位置を戻している間は保存しない（戻した直後のページは短く、切り詰められた位置で保存値を上書きしてしまう）。
+  const restoringScroll = useRef(false);
 
   useEffect(() => {
     const pane = contentRef.current;
     if (!pane) return;
     const onScroll = () => {
+      if (restoringScroll.current) return;
       writeScrollTop(hashRef.current, pane.scrollTop);
     };
     pane.addEventListener("scroll", onScroll, { passive: true });
@@ -221,26 +224,27 @@ export default function App() {
     if (!pane) return;
     const resetOnly = Boolean(route.fileBoothId || route.focus);
     const saved = resetOnly ? 0 : readScrollTop(hash);
-    pane.scrollTop = saved;
-    if (saved <= 0) return;
-    let cancelled = false;
-    const stop = () => { cancelled = true; };
-    for (const name of ["wheel", "touchstart", "pointerdown", "keydown"] as const) {
-      window.addEventListener(name, stop, { capture: true, passive: true, once: true });
+    if (saved <= 0) {
+      restoringScroll.current = false;
+      pane.scrollTop = 0;
+      return;
     }
-    const timer = window.setTimeout(() => {
-      if (!cancelled && contentRef.current) contentRef.current.scrollTop = saved;
-      for (const name of ["wheel", "touchstart", "pointerdown", "keydown"] as const) {
-        window.removeEventListener(name, stop, true);
-      }
-    }, 90);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-      for (const name of ["wheel", "touchstart", "pointerdown", "keydown"] as const) {
-        window.removeEventListener(name, stop, true);
-      }
-    };
+    // 一覧のデータが届いて高さが足りるまで当て直す。利用者が自分で動かしたら、そこでやめて保存を再開する。
+    const inputs = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+    let settled = false;
+    let stop = () => {};
+    restoringScroll.current = true;
+    stop = restoreScrollTop(pane, saved, {
+      onSettled: () => {
+        settled = true;
+        restoringScroll.current = false;
+        for (const name of inputs) window.removeEventListener(name, stop, true);
+      },
+    });
+    if (!settled) {
+      for (const name of inputs) window.addEventListener(name, stop, { capture: true, passive: true, once: true });
+    }
+    return stop;
   }, [hash, route.fileBoothId, route.focus]);
 
   useEffect(() => {
@@ -617,7 +621,7 @@ export default function App() {
             {visibleNavItems.map((item, index) => {
               const prevGroup = index > 0 ? visibleNavItems[index - 1].group : item.group;
               const updateLabel = item.icon === "log" ? pendingUpdateLabel : undefined;
-              const label = updateLabel ? `${item.label}（${updateLabel}・アセット更新を開く）` : undefined;
+              const label = updateLabel ? `${item.label}（未確認のアセット更新 ${pendingAssetUpdates} 件）` : undefined;
               return (
                 <div key={item.icon} className="nav-item-slot">
                   {index > 0 && item.group !== prevGroup && (

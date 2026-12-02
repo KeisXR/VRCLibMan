@@ -291,7 +291,7 @@ export function FilesTab({ panel }: { panel?: RightPanelValue } = {}) {
   };
 
   const pickFolder = () => {
-    void chooseFolder().then(
+    void chooseFolder("ファイルタブで見るフォルダを選ぶ").then(
       (path) => {
         if (path) void load({ kind: "dir", path });
       },
@@ -396,7 +396,7 @@ export function FilesTab({ panel }: { panel?: RightPanelValue } = {}) {
         </button>
         {dir && !inZip && (
           <button className="button" type="button" disabled={busy} onClick={() => reveal(dir.path)}>
-            OS で開く
+            フォルダを表示
           </button>
         )}
         {location && (
@@ -406,7 +406,7 @@ export function FilesTab({ panel }: { panel?: RightPanelValue } = {}) {
         )}
       </div>
       {(dirCrumbs.length > 0 || (inZip && zip)) && (
-        <nav className="files-breadcrumbs" aria-label="現在地のパンくず">
+        <nav className="files-breadcrumbs" aria-label="現在の場所">
           {inZip && zip ? (
             <>
               {zipParentCrumbs.map((crumb, index) => (

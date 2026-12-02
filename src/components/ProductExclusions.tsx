@@ -242,7 +242,7 @@ export function ExcludeProductButton({
                 openSettingsSection("settings-asset-updates");
               }}
             >
-              更新確認の対象（全商品）
+              更新確認の設定を開く（全商品が対象）
             </button>
           )}
           {(watchState === "on" || watchState === "off") && (
@@ -267,7 +267,7 @@ export function ExcludeProductButton({
                   .finally(() => setBusy(false));
               }}
             >
-              {watchState === "on" ? "更新確認の対象から外す" : "更新確認の対象にする"}
+              {watchState === "on" ? "確認対象から外す" : "確認対象に追加する"}
             </button>
           )}
           <button

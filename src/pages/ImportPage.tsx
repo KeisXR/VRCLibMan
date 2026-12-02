@@ -496,7 +496,7 @@ export function ImportPage({
                   disabled={busy}
                   onClick={() => void scan(true)}
                 >
-                  フォルダを変更
+                  ライブラリのフォルダを変える
                 </button>
               )}
             </div>

@@ -1,6 +1,7 @@
 import { ASSET_GENRES, GENRE_FREE, GENRE_LABEL, GENRE_UNSET, WORLD_GENRES } from "./types";
 import { genreHref } from "./genreBrowseUtils";
 import { SETTINGS_NAV_ITEMS } from "./settingsNav";
+import type { RightPanelKind } from "./rightPanel";
 
 /**
  * 検索ページの「画面と設定」。サイドバーの項目、各画面の中の項目、ジャンル、設定の節と行を、
@@ -25,8 +26,8 @@ export interface AppSearchEntry {
   /** `target` が出ていないとき（条件を満たさない・まだ無い）に見せる親の id。 */
   fallback?: string;
   requires?: AppSearchRequirement;
-  /** 右パネルのタブを開く項目（画面遷移ではなく右パネルを開く）。 */
-  panelTab?: "files" | "preview" | "browser";
+  /** 右パネルのタブを開く項目（画面遷移ではなく右パネルを開く）。`RIGHT_PANEL_OPEN_EVENT` の `kind` に渡す。 */
+  panelTab?: RightPanelKind;
 }
 
 /** 今の状態。分からないときは null（注記を出さない）。 */

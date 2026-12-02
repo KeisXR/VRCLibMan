@@ -2,10 +2,10 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { useShell } from "../App";
 import { readWithTimeout } from "../ipcRecovery";
-import { RIGHT_PANEL_OPEN_EVENT, useRightPanelPreviewOptional } from "../components/RightPanel";
+import { RIGHT_PANEL_OPEN_EVENT, type RightPanelOpenDetail, useRightPanelPreviewOptional } from "../components/RightPanel";
 import { useRemoteProductProbe } from "../remoteProductProbe";
 import { PROJECT_KIND_LABEL, filterProjects, projectDetailHref } from "../unityProjects";
-import type { AvatarCard, GenreProducts, UnityProjectList } from "../types";
+import type { AvatarCard, GenreProducts, ItemView, UnityProjectList } from "../types";
 import { errorText } from "../ui";
 import { ItemCard } from "./AvatarDetailPage";
 import { AvatarCardLink } from "./AvatarsPage";
@@ -23,6 +23,11 @@ const LOADING = { status: "loading" } as const;
 
 /** 「画面と設定」を最初に出す件数。残りは「さらに表示」で開く。 */
 export const APP_RESULTS_SHOWN = 8;
+
+/** リモートのファイルを確かめる商品の数（アバター詳細・プロジェクト詳細の 1 回に見せる数と同じ）。 */
+export const SEARCH_PROBE_LIMIT = 30;
+/** 入力が止まってからリモートを確かめるまでの待ち。打鍵ごとに NAS などへ確かめにいかない。 */
+export const SEARCH_PROBE_DELAY_MS = 400;
 
 /**
  * One search over the whole library: avatars, asset products and world products, plus the
@@ -135,7 +140,17 @@ export function SearchPage() {
     [projects, hasQuery, query],
   );
   const combinedProducts = useMemo(() => [...foundAssets, ...foundWorlds], [foundAssets, foundWorlds]);
-  const { items: probedProducts, statusFor, retryProbe } = useRemoteProductProbe(combinedProducts);
+  const [probeTargets, setProbeTargets] = useState<ItemView[]>([]);
+  useEffect(() => {
+    const next = combinedProducts.slice(0, SEARCH_PROBE_LIMIT);
+    if (next.length === 0) {
+      setProbeTargets([]);
+      return;
+    }
+    const timer = setTimeout(() => setProbeTargets(next), SEARCH_PROBE_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [combinedProducts]);
+  const { items: probedProducts, statusFor, retryProbe } = useRemoteProductProbe(probeTargets);
   const probedMap = useMemo(
     () => new Map(probedProducts.map((item) => [item.boothId, item])),
     [probedProducts],
@@ -265,7 +280,7 @@ export function SearchPage() {
                       <span className="search-project-head">
                         <strong>{project.name}</strong>
                         <span className="badge">{PROJECT_KIND_LABEL[project.kind]}</span>
-                        {project.running === "open" && <span className="badge recommend">起動中</span>}
+                        {project.running === "open" && <span className="badge recommend">開いています</span>}
                       </span>
                       <span className="meta">
                         {project.avatars.length > 0
@@ -342,7 +357,7 @@ function AppEntryLink({ entry, context }: { entry: AppSearchEntry; context: AppS
       onClick={(event) => {
         event.preventDefault();
         if (entry.panelTab) {
-          window.dispatchEvent(new CustomEvent(RIGHT_PANEL_OPEN_EVENT, { detail: { tab: entry.panelTab } }));
+          window.dispatchEvent(new CustomEvent<RightPanelOpenDetail>(RIGHT_PANEL_OPEN_EVENT, { detail: { kind: entry.panelTab } }));
           return;
         }
         jumpToAppLocation(entry.href, target, fallback);

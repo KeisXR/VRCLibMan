@@ -743,6 +743,16 @@ pub(crate) fn product_refs(
 }
 
 /// ライブラリにあり、除外しておらず、分類が決まっている商品だけ。贈っただけの商品はライブラリに無いので出ない。
+/// 1 件の商品のアプリ内の行き先（ダウンロード一覧・ファイルタブ・Unity のダイアログから商品へ移るとき）。
+/// 規則は `library_link` と同じ。除外した商品・ライブラリに無い商品・分類の決まっていない商品は `None`。
+pub(crate) fn product_library_link(
+    connection: &Connection,
+    booth_id: &str,
+) -> Result<Option<LibraryLink>, String> {
+    let library = load_library_in(connection, ALL_PRODUCTS_SCOPE)?;
+    Ok(library_link(&library, booth_id))
+}
+
 fn library_link(library: &Library, booth_id: &str) -> Option<LibraryLink> {
     let product = library
         .products
@@ -1578,6 +1588,31 @@ mod tests {
         // 除外した商品とライブラリに無い商品は入らない。分類の決まっていない商品は行き先が無い。
         assert!(!refs.contains_key("9101") && !refs.contains_key("9999"));
         assert!(refs["9102"].link.is_none());
+    }
+
+    #[test]
+    fn a_single_product_link_follows_the_library_link_rule() {
+        let connection = db();
+        product(&connection, "9200", "小物", false);
+        product(&connection, "9201", "除外した衣装", false);
+        product(&connection, "9202", "未分類", false);
+        connection
+            .execute_batch(
+                "UPDATE products SET category = 'accessory' WHERE booth_id = '9200';
+                 UPDATE products SET category = 'outfit' WHERE booth_id = '9201';
+                 INSERT INTO product_exclusions (booth_id, excluded_at) VALUES ('9201', '2026-01-01');",
+            )
+            .unwrap();
+        assert_eq!(
+            product_library_link(&connection, "9200")
+                .unwrap()
+                .map(|link| link.kind),
+            Some("asset")
+        );
+        // 除外した商品・分類の決まっていない商品・ライブラリに無い商品は行き先が無い。
+        assert!(product_library_link(&connection, "9201").unwrap().is_none());
+        assert!(product_library_link(&connection, "9202").unwrap().is_none());
+        assert!(product_library_link(&connection, "9999").unwrap().is_none());
     }
 
     #[test]

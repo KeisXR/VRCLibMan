@@ -624,6 +624,17 @@ pub fn product_for_edit(
     view::product_edit_view(&snapshot, &boothId).ok_or_else(|| "商品が見つかりません".to_string())
 }
 
+/// 商品のアプリ内の行き先。除外中・分類未定・ライブラリに無い商品は `null`（画面側で商品の管理へ送る）。
+#[tauri::command(async)]
+#[allow(non_snake_case)]
+pub fn product_library_link(
+    state: State<'_, AppState>,
+    boothId: String,
+) -> Result<Option<crate::purchases::LibraryLink>, String> {
+    let connection = db(&state)?;
+    crate::purchases::product_library_link(&connection, boothId.trim())
+}
+
 #[tauri::command(async)]
 pub fn list_unlinked_files(
     state: State<'_, AppState>,

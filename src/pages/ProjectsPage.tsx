@@ -473,7 +473,7 @@ function ProjectEntry({
                     </optgroup>
                   )}
                   {unownedLinkable.length > 0 && (
-                    <optgroup label="未所持のアバター">
+                    <optgroup label="未所持アバター">
                       {unownedLinkable.map((avatar) => (
                         <option key={avatar.id} value={avatar.id}>
                           {avatar.displayName}

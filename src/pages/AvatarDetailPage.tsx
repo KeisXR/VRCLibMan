@@ -74,7 +74,7 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
   const [heroSize, setHeroSize] = useState<AvatarHeroSize>("small");
   const [intoId, setIntoId] = useState("");
   const [itemFilter, setItemFilter] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"all" | "local" | "remote" | "missing" | "notInstalled">("all");
+  const [statusFilter, setStatusFilter] = useState<ItemStatusFilter>("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const deferredItemFilter = useDeferredValue(itemFilter);
   const rightPanel = useRightPanelPreviewOptional();
@@ -162,6 +162,10 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
     [id],
   );
   const [marks, setMarks] = useState<{ project: string; verdicts: Map<string, "installed" | "partial"> } | null>(null);
+  // 「未導入（プロジェクト）」の選択肢が消えたら（対象プロジェクトを外したら）、絞り込みも戻す。
+  useEffect(() => {
+    if (!marks) setStatusFilter((current) => (current === "notInstalled" ? "all" : current));
+  }, [marks]);
   useEffect(() => {
     setMarks(null);
     if (!markId) return;
@@ -196,18 +200,12 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
         ].join("\n");
         if (!matchesSearch(haystack, deferredItemFilter)) return false;
       }
-      if (statusFilter === "all") return true;
-      const hasLocal =
-        item.localFileCount > 0 ||
-        item.downloads.some(
-          (file) => file.state === "local" || Boolean(finishedPathIn(downloads.board.entries, item.boothId, file)),
-        );
-      const hasRemote = item.downloads.some((file) => file.state === "remote");
-      if (statusFilter === "local") return hasLocal;
-      if (statusFilter === "remote") return !hasLocal && hasRemote;
-      if (statusFilter === "missing") return !hasLocal && !hasRemote;
-      if (statusFilter === "notInstalled") return marks ? !marks.verdicts.has(item.boothId) : true;
-      return true;
+      return matchesItemStatus(
+        item,
+        statusFilter,
+        (file) => Boolean(finishedPathIn(downloads.board.entries, item.boothId, file)),
+        marks?.verdicts ?? null,
+      );
     },
     [probedMap, deferredItemFilter, statusFilter, downloads.board.entries, marks],
   );
@@ -403,9 +401,9 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
                 onChange={(event) => setStatusFilter(event.target.value as typeof statusFilter)}
               >
                 <option value="all">すべて</option>
-                <option value="local">ローカルあり</option>
-                <option value="remote">リモートのみ</option>
-                <option value="missing">未DL</option>
+                <option value="local">ローカル</option>
+                <option value="remote">リモート</option>
+                <option value="missing">未ダウンロード</option>
                 {marks && <option value="notInstalled">未導入（{marks.project}）</option>}
               </select>
               {filterActive && (
@@ -589,7 +587,7 @@ function AvatarAssetsPanel({
                         rightPanel.openFilesAt(file.path);
                       }}
                     >
-                      中身を見る
+                      ファイルタブで見る
                     </button>
                   ) : null}
                   {!file.isDir && isUnityOpenableName(file.filename) ? (
@@ -797,6 +795,29 @@ function UnsupportedOutfits({
       )}
     </details>
   );
+}
+
+/** アバター詳細の「状態」の絞り込み。 */
+export type ItemStatusFilter = "all" | "local" | "remote" | "missing" | "notInstalled";
+
+/**
+ * 商品が「状態」の絞り込みに合うか。`finished` はこの起動中に受け取り終えたファイル、
+ * `installed` は選んだプロジェクトに入っている商品（無ければ「未導入」は絞り込まない）。
+ */
+export function matchesItemStatus(
+  item: Pick<ItemView, "boothId" | "downloads" | "localFileCount">,
+  status: ItemStatusFilter,
+  finished: (file: DownloadView) => boolean,
+  installed: ReadonlyMap<string, unknown> | null,
+): boolean {
+  if (status === "all") return true;
+  if (status === "notInstalled") return installed ? !installed.has(item.boothId) : true;
+  const hasLocal = item.localFileCount > 0 || item.downloads.some((file) => file.state === "local" || finished(file));
+  const hasRemote = item.downloads.some((file) => file.state === "remote");
+  if (status === "local") return hasLocal;
+  if (status === "remote") return !hasLocal && hasRemote;
+  // ファイル情報の無い商品は「未ダウンロード」に入れない（ダウンロードできるファイルが分かっていない）。
+  return !hasLocal && !hasRemote && item.downloads.some((file) => file.state === "missing");
 }
 
 export function ItemCard({
@@ -1026,7 +1047,7 @@ export function ItemCard({
                           rightPanel.openFilesAt(file.path);
                         }}
                       >
-                        中身を見る
+                        ファイルタブで見る
                       </button>
                     )}
                     {!file.isDir && isUnityOpenableName(file.filename) && (
@@ -1239,7 +1260,7 @@ function DownloadRow({
               rightPanel.openFilesAt(zipInspectPath);
             }}
           >
-            中身を見る
+            ファイルタブで見る
           </button>
         )}
         {unityPath && isUnityOpenableName(unityPath) && (

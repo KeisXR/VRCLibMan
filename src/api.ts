@@ -46,6 +46,7 @@ import type {
   ProductOption,
   ProductUpdate,
   ProductEditView,
+  PurchaseLibraryLink,
   UnlinkedFilesPage,
   ClassificationRunPage,
   ClassificationEntry,
@@ -255,6 +256,9 @@ export const api = {
   probeRemoteFiles: (id: string) => call<AvatarDetail>("probe_remote_files", { id }),
   probeRemoteProducts: (ids: string[]) => call<import("./types").RemoteProductProbe[]>("probe_remote_products", { ids }),
   productForEdit: (boothId: string) => call<ProductEditView>("product_for_edit", { boothId }),
+  /** 商品のアプリ内の行き先。除外中・分類未定・ライブラリに無い商品は null。 */
+  productLibraryLink: (boothId: string) =>
+    call<PurchaseLibraryLink | null>("product_library_link", { boothId }),
   unlinkedFiles: (offset = 0, limit = 50) =>
     call<UnlinkedFilesPage>("list_unlinked_files", { offset, limit }),
   classificationRuns: (offset = 0, limit = 50) =>
@@ -526,7 +530,8 @@ export async function revealInFolder(path: string): Promise<void> {
   await revealItemInDir(path);
 }
 
-export async function chooseFolder(): Promise<string | null> {
+/** フォルダを選ぶ OS のダイアログ。`title` はダイアログの題（何のためのフォルダか）。 */
+export async function chooseFolder(title = "アセットのフォルダを選ぶ"): Promise<string | null> {
   if (!isTauri()) {
     throw new Error("フォルダ選択はデスクトップアプリで使えます");
   }
@@ -534,7 +539,7 @@ export async function chooseFolder(): Promise<string | null> {
   const selected = await open({
     directory: true,
     multiple: false,
-    title: "アセットのフォルダを選ぶ",
+    title,
   });
   return typeof selected === "string" ? selected : null;
 }
