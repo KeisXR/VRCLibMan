@@ -83,6 +83,8 @@ export function ChipBar({
     return () => track.removeEventListener("wheel", onWheel);
   }, []);
 
+  // 選んでいる項目が変わったときだけ寄せる。描き直しのたびに寄せると、利用者が横へ送った位置が
+  // 親の再描画で引き戻される。
   useLayoutEffect(() => {
     const track = trackRef.current;
     if (!track) return;
@@ -92,8 +94,13 @@ export function ChipBar({
       const goal = revealScrollLeft({ left, width: active.offsetWidth }, track, 36);
       if (goal !== null) track.scrollLeft = goal;
     }
+  }, [activeKey]);
+
+  // 項目の数や幅が変わると、帯の幅は同じでも端の印が変わる（ResizeObserver は帯の幅しか見ない）。
+  // 描き直しのたびに測り直すだけで、位置は動かさない。
+  useLayoutEffect(() => {
     updateEdges();
-  }, [activeKey, children, updateEdges]);
+  });
 
   const page = (direction: 1 | -1) => {
     const track = trackRef.current;

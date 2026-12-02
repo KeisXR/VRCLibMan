@@ -78,6 +78,13 @@ export function UnityBridgeSettings({ onNotify, onFail }: { onNotify: (message: 
             <button className="button secondary" type="button" onClick={() => void revealInFolder(status.folder).catch((err: unknown) => onFail(errorText(err)))}>フォルダを表示</button>
           </SettingRow>
         )}
+        {status.folder && (
+          <details className="settings-details" id="settings-unity-bridge-alcom">
+            <summary>ALCOM での追加のしかた</summary>
+            <p>ALCOM の設定の「パッケージ」→「ユーザーパッケージ」の「追加」で、このフォルダを選びます。そのあと、プロジェクトの「管理」で「VRCLibMan」を追加してください。</p>
+            <p>VRCLibMan を更新すると、このフォルダも新しい版になります。</p>
+          </details>
+        )}
         <SettingRow
           id="settings-unity-bridge-auto-thumb"
           label="アップロード時にサムネイルを自動取得"

@@ -679,7 +679,7 @@ settings はキーと値の表です。どのキーも `INSERT OR IGNORE` で足
 | `--surface` | `#fff` | `#1c1c1f` | 選択中のタブ、操作バー、ページの表示域 |
 | `--surface-secondary` | `#f7f7f9` | `#26262b` | 押された・開いたアイコン |
 | `--sunken` | `#f7f7f9` | `#26262b` | アドレス欄 |
-| `--text` / `--text-secondary` | `#20222b` / `#858995` | `#f3f3f5` / `#9b9ba6` | 選択中 / 通常のタブ |
+| `--text` / `--text-secondary` | `#20222b` / `#686c78` | `#f3f3f5` / `#9b9ba6` | 選択中 / 通常のタブ |
 | `--line` | `#e9eaf0` | `#2e2e34` | 本文のカードの枠、選択中のタブの輪郭、ツール行の下の線、移動ボタンのまとまりとアドレス欄の枠 |
 | `--hover` | `#f4f5f8` | `#2a2a30` | ホバー |
 | `--button` | `#20222b` | `#f5f5f7` | 並べ替えの挿入線 |
@@ -700,7 +700,7 @@ ChatGPT アプリのサイドパネルにならい、タブ列はアプリの地
 - `.right-panel-head`：`padding: var(--space-2) var(--space-2) var(--space-2) 0`、`gap: 4px`。タブの種類を切り替えても高さは変わりません。浮かぶパネルでは左を `--space-1` にして先頭に 24px 幅のつまみを置き、空いたところは `cursor: grab` です。全面表示では左にも `--space-2`。
 - ヘッダー右端の並びは、列のときは「ウィンドウとして浮かせる」・全面表示・×、浮かせているときは「右側に戻す」（広い窓だけ）・× です。
 - `.right-panel-tabs`：横スクロールで、スクロールバーは出しません（`scrollbar-width: none`）。`gap: 4px`。`flex: 0 1 auto` なので ＋ はタブの直後に並び、全面表示と × は `.right-panel-actions` の `margin-left: auto` で右端に寄せます。
-  - タブが入りきらないときは、縦のホイールも横のスクロールに回し、選んだタブを帯の中の見える位置へ寄せます。続きのある側の端は 24px の `mask-image` でぼかします（`data-more-start` / `data-more-end`、計算は `src/scrollEdges.ts`）。
+  - タブが入りきらないときは、縦のホイールも横のスクロールに回し（動かす向きの端に着いたら回さない）、選んだタブを帯の中の見える位置へ寄せます。続きのある側の端は 24px の `mask-image` でぼかします（`data-more-start` / `data-more-end`、計算は `src/scrollEdges.ts`）。
 - `.right-panel-tab`
   - 角丸は `--radius-sm`、文字は `--text-secondary` です。ホバーで `--hover` と `--text` になります。
   - 選択中は `--surface`、`font-weight: 650`、`--line` の 1px の輪郭と弱い影です。

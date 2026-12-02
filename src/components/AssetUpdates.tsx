@@ -85,7 +85,7 @@ export function AssetUpdates({ hidden = false }: { hidden?: boolean }) {
         id="settings-asset-updates-all"
         label="全商品をまとめて確認対象にする"
         badge={status ? <span className="badge">{enabledCount} / {status.totalProducts} 件対象</span> : undefined}
-        help="今後追加する商品も含めて対象にします。一覧のスイッチをオフにすると、その商品だけ対象から外せます。全体をオフにすると、全商品が確認対象から外れます。"
+        help="今後追加する商品も含めて対象にします。一覧のスイッチをオフにすると、その商品だけ対象から外せます。このスイッチをオフにすると、全商品が確認対象から外れます。"
       >
         <label className="switch-label">
           <input

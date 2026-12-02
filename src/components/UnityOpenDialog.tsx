@@ -568,7 +568,7 @@ function UnityOpenDialog({
     const all = list.packages.map((item) => item.entry);
     body = (
       <>
-        <h2 id="unity-open-title">Unity に渡すパッケージを選ぶ</h2>
+        <h2 id="unity-open-title">Unity に渡すパッケージ</h2>
         <p className="meta">
           zip の中に {list.packages.length} 件あります。選んだものを順に 1 件ずつ Unity に渡します。Unity の Import 画面でそれぞれ確認してください。
         </p>

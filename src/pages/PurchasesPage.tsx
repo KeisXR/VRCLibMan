@@ -121,7 +121,8 @@ function LabelPicker({ item, labels, onChanged }: { item: PurchaseItemView; labe
       if (ref.current && !ref.current.contains(event.target as Node)) setOpen(false);
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      // 日本語入力の変換中の Escape は変換の取り消しなので、閉じない。
+      if (event.key !== "Escape" || event.isComposing) return;
       event.preventDefault();
       event.stopPropagation();
       setOpen(false);
@@ -289,7 +290,8 @@ function OrderCard({
       if (menuRef.current && !menuRef.current.contains(event.target as Node)) setMenuOpen(false);
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      // 日本語入力の変換中の Escape は変換の取り消しなので、閉じない。
+      if (event.key !== "Escape" || event.isComposing) return;
       event.preventDefault();
       event.stopPropagation();
       setMenuOpen(false);
@@ -431,7 +433,7 @@ function LabelManager({ labels, onChanged }: { labels: PurchaseLabel[]; onChange
                 }}
               />
               <span className="meta">{label.items} 件</span>
-              <button className="button secondary danger" type="button" onClick={() => void remove(label)}>
+              <button className="button danger" type="button" onClick={() => void remove(label)}>
                 削除
               </button>
             </li>

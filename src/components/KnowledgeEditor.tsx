@@ -404,7 +404,7 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail, onDirtyCha
       ) : (
         <div className="panel knowledge-editor">
           <header className="knowledge-editor-head">
-            <h2>{body.id ? bodyBase.displayName : "素体を追加"} <span className="badge">手動保存</span></h2>
+            <h2>{body.id ? bodyBase.displayName : "素体を追加"} <span className="badge">保存で確定</span></h2>
             {bodyDirty && <span className="knowledge-dirty">未保存の変更があります</span>}
           </header>
           <p className="meta">同じ素体に入れたアバターどうしは、片方向けの衣装をもう片方の詳細にも出します。髪は対象外です。</p>
@@ -416,9 +416,9 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail, onDirtyCha
             {body.id && <button className="button danger" type="button" disabled={busy} onClick={removeBody}>削除</button>}
           </div>
           <div className="knowledge-members">
-            <h3>この素体のアバター <span className="badge">即時保存</span></h3>
+            <h3>この素体のアバター <span className="badge">すぐ保存</span></h3>
             {body.id ? <>
-              <p className="note-strong">アバターの追加・解除は操作した時点で即座に保存されます（上の「保存」ボタンとは別です）。</p>
+              <p className="note-strong">アバターを入れる・外すと、その場で保存します（上の「保存」ボタンは不要です）。</p>
               <div className="knowledge-member-list">
                 {members.map((record) => (
                   <span className="alias-chip" key={record.id}>

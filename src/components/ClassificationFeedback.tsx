@@ -56,7 +56,7 @@ export function ClassificationFeedback() {
       </SettingRow>
       <SettingRow
         label="分類改善用データ"
-        help="説明の先頭、手動で移した履歴、いま固定している分類を JSON にします。認証コードやファイルの場所は含めません。"
+        help="説明の先頭、手動で移した履歴、いま固定している分類を JSON にします。接続用のコードやファイルの場所は含めません。"
       >
         <div className="inline-control">
           <button className="button secondary" type="button" disabled={busy} onClick={() => void run("save")}>

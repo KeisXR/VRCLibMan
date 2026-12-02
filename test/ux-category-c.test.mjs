@@ -80,7 +80,7 @@ test("C2: flat ImportPage, ChipBar overflow controls, TOC heading, dialog button
   assert.match(chipBar, /overflowEdges/, "ChipBar tracks start/end overflow edges");
 
   const genreColumn = readFileSync("src/components/GenreColumn.tsx", "utf8");
-  assert.match(genreColumn, /heading="ジャンル目次"/, "AvatarGenreColumn labels itself as TOC");
+  assert.match(genreColumn, /heading="ジャンルの目次"/, "AvatarGenreColumn labels itself as TOC");
   assert.match(genreColumn, /hint="見出しへ移動"/, "AvatarGenreColumn hints jump behavior");
 
   const editDialog = readFileSync("src/components/ProductEditDialog.tsx", "utf8");
@@ -106,10 +106,10 @@ test("C3-3 & C4: configureAllLabel distinguishes empty/manual/unreadable states 
   try {
     const { configureAllLabel } = await server.ssrLoadModule("/src/components/AgentClients.tsx");
     assert.equal(configureAllLabel(null), "確認中…");
-    assert.equal(configureAllLabel([]), "検出されたエージェントはありません");
+    assert.equal(configureAllLabel([]), "見つかったエージェントはありません");
     assert.equal(
       configureAllLabel([{ id: "a", label: "A", installed: false, automatic: true, config: "none", skill: "none", verified: true, manual: "" }]),
-      "検出されたエージェントはありません",
+      "見つかったエージェントはありません",
     );
     assert.equal(
       configureAllLabel([{ id: "a", label: "A", installed: true, automatic: false, config: "manual", skill: "unsupported", verified: true, manual: "" }]),
@@ -117,7 +117,12 @@ test("C3-3 & C4: configureAllLabel distinguishes empty/manual/unreadable states 
     );
     assert.equal(
       configureAllLabel([{ id: "a", label: "A", installed: true, automatic: true, config: "unreadable", skill: "none", verified: true, manual: "" }]),
-      "手動での確認が必要です",
+      "手動で設定してください",
+    );
+    // claude CLI が PATH に無い・`mcp get` が失敗したとき（agent_setup.rs の Unknown）も「設定済み」と出さない。
+    assert.equal(
+      configureAllLabel([{ id: "a", label: "A", installed: true, automatic: true, config: "unknown", skill: "none", verified: true, manual: "" }]),
+      "手動で設定してください",
     );
     assert.equal(
       configureAllLabel([{ id: "a", label: "A", installed: true, automatic: true, config: "current", skill: "current", verified: true, manual: "" }]),
@@ -133,10 +138,199 @@ test("C3-3 & C4: configureAllLabel distinguishes empty/manual/unreadable states 
 
   const settingsPage = readFileSync("src/pages/SettingsPage.tsx", "utf8");
   assert.doesNotMatch(settingsPage, /実機未確認|未検証/, "internal verification memo removed from user UI");
-  assert.match(settingsPage, /nav\.setBeforeLeave\(/, "SettingsPage guards leaving unsaved KnowledgeEditor");
+  assert.match(settingsPage, /nav\.setBeforeLeave\(/, "SettingsPage guards switching categories with an unsaved KnowledgeEditor");
+  assert.doesNotMatch(settingsPage, /addEventListener\("click"/, "leaving is guarded at the hash layer, not by catching link clicks");
   assert.match(settingsPage, /className="settings-status error-text"/, "save errors use error-text");
 
   const knowledgeEditor = readFileSync("src/components/KnowledgeEditor.tsx", "utf8");
-  assert.match(knowledgeEditor, /手動保存/, "base body header marks manual save");
-  assert.match(knowledgeEditor, /即時保存/, "base body member section marks immediate save");
+  assert.match(knowledgeEditor, /<span className="badge">保存で確定<\/span>/, "base body header marks save-to-confirm");
+  assert.match(knowledgeEditor, /<span className="badge">すぐ保存<\/span>/, "base body member section marks immediate save");
+  assert.match(knowledgeEditor, /アバターを入れる・外すと、その場で保存します/);
+});
+
+function fakeHashWindow(initial) {
+  let hash = initial;
+  const listeners = new Set();
+  const fire = () => { for (const listener of [...listeners]) listener(); };
+  const win = {
+    location: {},
+    history: { replaceState: (_state, _title, url) => { hash = url === "#" ? "" : url; } },
+    addEventListener: (_type, listener) => listeners.add(listener),
+    removeEventListener: (_type, listener) => listeners.delete(listener),
+    /** 戻る／進む・リンク・検索欄・通知・拡張と同じく、hash が変わって hashchange が届く。 */
+    go(next) { hash = next; fire(); },
+    listeners,
+  };
+  Object.defineProperty(win.location, "hash", {
+    get: () => hash,
+    // 実ブラウザと同じく、hash を入れると（値が変わったときだけ）あとで hashchange が届く。
+    set: (next) => { if (next === hash) return; hash = next; queueMicrotask(fire); },
+  });
+  return win;
+}
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+test("C2-1: an unsaved draft holds every hash change until confirmed, and cancelling keeps the screen", async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  try {
+    const { installHashGate, setLeaveGuard } = await server.ssrLoadModule("/src/leaveGuard.ts");
+    const win = fakeHashWindow("#/settings");
+    const shown = [];
+    const stop = installHashGate(win, (hash) => shown.push(hash));
+
+    // 確認が無ければ、そのまま切り替わる。
+    win.go("#/projects");
+    win.go("#/settings");
+    assert.deepEqual(shown, ["#/projects", "#/settings"]);
+
+    // 取り消すと hash が元に戻り、画面は切り替わらない。
+    const asked = [];
+    let answer = false;
+    const remove = setLeaveGuard(async (next) => { asked.push(next); return answer; });
+    win.go("#/search");
+    assert.equal(win.location.hash, "#/settings", "the hash is put back while asking");
+    await settle();
+    assert.deepEqual(asked, ["#/search"]);
+    assert.deepEqual(shown, ["#/projects", "#/settings"], "the screen did not change");
+    assert.equal(win.location.hash, "#/settings");
+
+    // 確認中に続けて届いた変化（検索欄へ続けて打つ等）は、確認を重ねない。
+    win.go("#/search");
+    win.go("#/search");
+    await settle();
+    assert.deepEqual(asked, ["#/search", "#/search"], "one question per pending move");
+
+    // 確かめて進むと、その行き先へ 1 回だけ切り替わり、もう一度は聞かない。
+    answer = true;
+    win.go("#/asset-update-log");
+    await settle();
+    assert.equal(win.location.hash, "#/asset-update-log");
+    assert.equal(shown.at(-1), "#/asset-update-log");
+    assert.equal(asked.length, 3, "the confirmed move is not asked again");
+
+    // 外したあとは確認しない。拡張からの移動（hash を入れるだけ）もそのまま通る。
+    remove();
+    win.location.hash = "#/avatar/lime";
+    await settle();
+    assert.equal(shown.at(-1), "#/avatar/lime");
+    assert.equal(asked.length, 3);
+
+    // 後から登録された確認を、前の確認の後始末が外さない。
+    const removeOld = setLeaveGuard(() => false);
+    const removeNew = setLeaveGuard(() => false);
+    removeOld();
+    win.go("#/projects");
+    await settle();
+    assert.equal(win.location.hash, "#/avatar/lime", "the newer guard still holds");
+    assert.equal(shown.at(-1), "#/avatar/lime");
+    removeNew();
+    stop();
+    assert.equal(win.listeners.size, 0, "the listener is removed");
+  } finally {
+    await server.close();
+  }
+});
+
+test("C2-2: wheel over an overflowing strip moves it sideways only until the edge, then lets the page scroll", async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  try {
+    const { horizontalWheelDelta } = await server.ssrLoadModule("/src/scrollEdges.ts");
+    const { settingsNavWheelDelta } = await server.ssrLoadModule("/src/settingsNav.ts");
+    const wheel = (deltaY, deltaX = 0) => ({ deltaX, deltaY, deltaMode: 0, ctrlKey: false });
+    const strip = (scrollLeft) => ({ clientWidth: 300, scrollWidth: 800, scrollLeft });
+    assert.equal(horizontalWheelDelta(wheel(100), strip(0)), 100, "at the start, wheel down moves the strip");
+    assert.equal(horizontalWheelDelta(wheel(-100), strip(0)), null, "at the start, wheel up scrolls the page");
+    assert.equal(horizontalWheelDelta(wheel(100), strip(500)), null, "at the end, wheel down scrolls the page");
+    assert.equal(horizontalWheelDelta(wheel(100), strip(499.5)), null, "a sub-pixel remainder counts as the end");
+    assert.equal(horizontalWheelDelta(wheel(-100), strip(500)), -100, "at the end, wheel up moves the strip back");
+    assert.equal(horizontalWheelDelta(wheel(40), strip(200)), 40, "in the middle the strip moves");
+    assert.equal(horizontalWheelDelta(wheel(0), strip(200)), null, "no movement, nothing to take");
+    // 設定のカテゴリ帯と右パネルのタブも同じ計算を使う。
+    assert.equal(settingsNavWheelDelta(wheel(100), strip(500)), null);
+    assert.equal(settingsNavWheelDelta(wheel(100), strip(0)), 100);
+  } finally {
+    await server.close();
+  }
+});
+
+test("C2-3: ChipBar keeps the user's sideways position across re-renders and only reveals a newly chosen chip", async (t) => {
+  const { parseHTML } = await import("linkedom");
+  const { window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+  const saved = {};
+  const globals = { window, document: window.document, HTMLElement: window.HTMLElement, Event: window.Event };
+  for (const [name, value] of Object.entries(globals)) {
+    saved[name] = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+  }
+  t.after(() => {
+    for (const [name, descriptor] of Object.entries(saved)) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  });
+  // 帯は幅 300px、中身は 100px のチップが 8 個（800px）。linkedom は配置を計算しないので、ここで与える。
+  const proto = window.HTMLElement.prototype;
+  const layout = (name, read) => Object.defineProperty(proto, name, { configurable: true, get() { return read(this); } });
+  const scrollLeft = new WeakMap();
+  Object.defineProperty(proto, "scrollLeft", {
+    configurable: true,
+    get() { return scrollLeft.get(this) ?? 0; },
+    set(value) { scrollLeft.set(this, Math.max(0, Math.min(500, value))); },
+  });
+  const isTrack = (node) => node.classList?.contains("chip-bar-track");
+  layout("clientWidth", (node) => (isTrack(node) ? 300 : 100));
+  layout("scrollWidth", (node) => (isTrack(node) ? 800 : 100));
+  layout("offsetWidth", () => 100);
+  layout("offsetLeft", (node) => (node.getAttribute?.("data-index") ? Number(node.getAttribute("data-index")) * 100 : 0));
+
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const { act, createElement } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  let root;
+  try {
+    const { ChipBar } = await server.ssrLoadModule("/src/components/ChipBar.tsx");
+    const render = (active, label = "a") => createElement(
+      ChipBar,
+      { label: "ジャンル", activeKey: String(active) },
+      Array.from({ length: 8 }, (_, index) => createElement(
+        "a",
+        { key: index, href: `#/assets/${index}`, "data-index": String(index), className: index === active ? "chip-bar-item active" : "chip-bar-item" },
+        `${label}${index}`,
+      )),
+    );
+    root = createRoot(window.document.getElementById("root"));
+    await act(async () => root.render(render(0)));
+    const track = window.document.querySelector(".chip-bar-track");
+    assert.equal(track.scrollLeft, 0);
+
+    // 利用者が帯を横へ送る（ホイール）。帯の途中なのでページは動かさない。
+    const spin = (deltaY) => {
+      const event = new window.Event("wheel", { cancelable: true });
+      Object.assign(event, { deltaX: 0, deltaY, deltaMode: 0, ctrlKey: false });
+      track.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    assert.equal(spin(300), true, "the strip takes the wheel while it can move");
+    assert.equal(track.scrollLeft, 300);
+
+    // 親が描き直しても（子の要素は毎回新しい）、選んだチップへ引き戻さない。
+    await act(async () => root.render(render(0, "b")));
+    await act(async () => root.render(render(0, "c")));
+    assert.equal(track.scrollLeft, 300, "re-rendering keeps the position the user chose");
+
+    // 端まで送ったら、ホイールはページに返す。
+    assert.equal(spin(300), true);
+    assert.equal(track.scrollLeft, 500);
+    assert.equal(spin(100), false, "at the end the page scrolls instead");
+    assert.equal(track.scrollLeft, 500);
+
+    // 選んでいるチップが変わったときは、見える位置へ寄せる。
+    await act(async () => root.render(render(1)));
+    assert.equal(track.scrollLeft, 100 - 36, "a newly chosen chip is brought into view");
+  } finally {
+    if (root) await act(async () => root.unmount());
+    await server.close();
+  }
 });

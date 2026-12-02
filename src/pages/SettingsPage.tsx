@@ -22,6 +22,7 @@ import { AVATAR_HERO_CHOICES, AVATAR_HERO_BASE, normalizeAvatarHero } from "../a
 import { readWithTimeout } from "../ipcRecovery";
 import { HOW_TO_USE_URL } from "../helpLinks";
 import { confirmAction } from "../confirm";
+import { setLeaveGuard } from "../leaveGuard";
 import { settingsCategoryForTarget } from "../settingsNav";
 import { useSettingsNavOrLocal } from "../settingsNavContext";
 import {
@@ -83,32 +84,23 @@ export function SettingsPage() {
     return () => { nav.setBeforeLeave(null); };
   }, [nav, activeCategory, knowledgeDirty]);
 
+  // 設定の外へ移る経路（リンク・検索欄への入力・戻る／進む・通知・拡張）は、App の hash 切り替えの層で止める。
   useEffect(() => {
     if (!knowledgeDirty) return;
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
       event.preventDefault();
       event.returnValue = "";
     };
-    const onClickCapture = (event: MouseEvent) => {
-      const target = event.target as HTMLElement | null;
-      const link = target?.closest?.("a[href]") as HTMLAnchorElement | null;
-      if (!link) return;
-      const href = link.getAttribute("href") ?? "";
-      if (!href.startsWith("#/") || href === "#/settings" || href === window.location.hash) return;
-      event.preventDefault();
-      event.stopPropagation();
-      void (async () => {
-        if (!await confirmAction("対応表に保存していない変更があります。破棄して移動しますか？")) return;
-        knowledgeDiscardRef.current?.();
-        setKnowledgeDirty(false);
-        window.location.hash = href;
-      })();
-    };
+    const removeGuard = setLeaveGuard(async () => {
+      if (!await confirmAction("対応表に保存していない変更があります。破棄して移動しますか？")) return false;
+      knowledgeDiscardRef.current?.();
+      setKnowledgeDirty(false);
+      return true;
+    });
     window.addEventListener("beforeunload", onBeforeUnload);
-    document.addEventListener("click", onClickCapture, true);
     return () => {
+      removeGuard();
       window.removeEventListener("beforeunload", onBeforeUnload);
-      document.removeEventListener("click", onClickCapture, true);
     };
   }, [knowledgeDirty]);
 
@@ -249,16 +241,11 @@ export function SettingsPage() {
   const saveState = (() => {
     if (!settings) return null;
     if (savePhase === "saving") return { text: "保存中…", tone: "meta" };
-    if (savePhase === "error") return { text: "未保存の設定があります", tone: "error-text" };
-    if (!searching && activeCategory === "settings-knowledge") {
-      return knowledgeDirty
-        ? { text: "未保存の変更があります", tone: "warn-text" }
-        : { text: "「保存」ボタンで確定します", tone: "meta" };
-    }
-    if (!searching && activeCategory === "settings-debug") return null;
-    if (!searching && (activeCategory === "settings-asset-updates" || activeCategory === "settings-unity")) {
-      return { text: "変更はすぐに反映されます", tone: "meta" };
-    }
+    if (savePhase === "error") return { text: "保存できなかった設定があります", tone: "error-text" };
+    // 対応表の編集中は、項目ごとに「保存で確定」「すぐ保存」の印と「未保存の変更があります」を出すので、
+    // ヘッダでは繰り返さない。設定内検索で対応表が隠れている間は、下書きが残っていることをここで知らせる。
+    if (knowledgeDirty) return searching ? { text: "対応表に保存していない変更があります", tone: "warn-text" } : null;
+    if (!searching && (activeCategory === "settings-knowledge" || activeCategory === "settings-debug")) return null;
     return { text: "自動保存済み", tone: "meta" };
   })();
   const saveStateNode = saveState ? (
@@ -272,7 +259,7 @@ export function SettingsPage() {
       <div className="page-head">
         <div>
           <h1>設定</h1>
-          <p>一般設定は自動保存されます。対応表の編集は保存ボタンで確定してください。</p>
+          <p>一般設定は自動保存されます。対応表は、項目ごとの印（保存で確定・すぐ保存）のとおりに保存します。</p>
         </div>
         {saveStateNode}
       </div>
@@ -611,7 +598,7 @@ export function SettingsPage() {
             >
               <header>
                 <h2>対応表を編集</h2>
-                <p>アバターの別名と共通素体を編集します。変更は「保存」ボタンで確定します。</p>
+                <p>アバターの別名と共通素体を編集します。名前やメモは「保存」で確定し、素体にアバターを入れる・外すのはその場で保存します。</p>
               </header>
               {knowledge ? (
                 <KnowledgeEditor
@@ -721,7 +708,7 @@ export function SettingsPage() {
             >
               <header>
                 <h2>デバッグ</h2>
-                <p>分類ルールの改善に使うデータ書き出しとメンテナンス操作です。</p>
+                <p>分類ルールの改善用データの書き出しと、メンテナンスの操作です。</p>
               </header>
               <ClassificationFeedback />
               <SettingRow id="settings-maintenance" label="メンテナンス" help="不足している初期データの追加や、商品の対応アバターの見直しを行います。通常は更新・編集時に自動で見直します。">

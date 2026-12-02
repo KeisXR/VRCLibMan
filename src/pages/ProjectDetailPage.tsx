@@ -174,7 +174,7 @@ export function ProjectDetailPage({ id }: { id: string }) {
   if (list && !project) {
     return (
       <section>
-        <p className="back-link-row"><a className="button back-link" href="#/projects">プロジェクト一覧へ</a></p>
+        <p className="back-link-row"><a className="button back-link" href="#/projects">プロジェクト一覧へ戻る</a></p>
         <div className="empty"><p>プロジェクトが見つかりません。一覧から隠したか、ALCOM の一覧から消えた可能性があります。</p></div>
       </section>
     );
@@ -184,7 +184,7 @@ export function ProjectDetailPage({ id }: { id: string }) {
 
   return (
     <section className="project-detail">
-      <p className="back-link-row"><a className="button back-link" href="#/projects">プロジェクト一覧へ</a></p>
+      <p className="back-link-row"><a className="button back-link" href="#/projects">プロジェクト一覧へ戻る</a></p>
       <div className="page-head">
         <div className="project-detail-head-main">
           {project && (

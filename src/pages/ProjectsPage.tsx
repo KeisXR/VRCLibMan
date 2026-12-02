@@ -226,7 +226,7 @@ export function ProjectsPage() {
               ))}
             </nav>
             <div className="projects-view-controls">
-              <div className="segment-control" role="group" aria-label="まとめ方">
+              <div className="segment-control" role="group" aria-label="表示のまとめ方">
                 <button
                   type="button"
                   className="segment-button"

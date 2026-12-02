@@ -1213,7 +1213,6 @@ button.account-pill:hover { background: var(--hover); }
   transition: background-color var(--motion) ease, color var(--motion) ease, filter var(--motion) ease;
 }
 .button:hover { background: var(--hover); }
-.button.avatar-back-link,
 .button.back-link {
   display: inline-flex;
   align-items: center;
@@ -1222,7 +1221,6 @@ button.account-pill:hover { background: var(--hover); }
   background: var(--surface);
   border: 1px solid var(--control-border);
 }
-.button.avatar-back-link:hover,
 .button.back-link:hover { background: var(--hover); text-decoration: none; }
 .back-link-row { margin: 0 0 var(--space-3); }
 .button.primary {

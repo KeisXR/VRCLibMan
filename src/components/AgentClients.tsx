@@ -15,11 +15,11 @@ const CONFIG_TEXT: Record<AgentClient["config"], string> = {
 };
 
 const SKILL_TEXT: Record<AgentClient["skill"], string> = {
-  unsupported: "使い方ガイド（SKILL）には対応していません",
-  none: "使い方ガイド（SKILL）は入っていません",
-  current: "使い方ガイド（SKILL）は入っています",
-  outdated: "使い方ガイド（SKILL）が古くなっています",
-  foreign: "同じ名前の別のガイド（SKILL）があります",
+  unsupported: "AI 向けの手順書（SKILL）には対応していません",
+  none: "AI 向けの手順書（SKILL）は入っていません",
+  current: "AI 向けの手順書（SKILL）は入っています",
+  outdated: "AI 向けの手順書（SKILL）が古くなっています",
+  foreign: "同じ名前の別の手順書（SKILL）があります",
 };
 
 /** エージェントを並べる順：見つかったもの、確かめたもの、名前。 */
@@ -33,16 +33,16 @@ export function agentsToConfigure(agents: AgentClient[]): AgentClient[] {
   return agents.filter((agent) => agent.installed && agent.automatic && (agent.config === "none" || agent.config === "otherPath"));
 }
 
-/** 一括設定ボタンの文言。0 件や手動対応のみの状態を「設定済み」と誤記しない。 */
+/** 一括設定ボタンの文言。0 件・手動対応のみ・設定を確かめられない状態を「設定済み」と誤記しない。 */
 export function configureAllLabel(agents: AgentClient[] | null): string {
   if (!agents) return "確認中…";
   const pending = agentsToConfigure(agents);
   if (pending.length > 0) return `見つかった ${pending.length} 件に設定`;
   const installed = agents.filter((agent) => agent.installed);
-  if (installed.length === 0) return "検出されたエージェントはありません";
+  if (installed.length === 0) return "見つかったエージェントはありません";
   const autoInstalled = installed.filter((agent) => agent.automatic);
   if (autoInstalled.length === 0) return "自動設定できるエージェントはありません";
-  if (autoInstalled.some((agent) => agent.config === "unreadable")) return "手動での確認が必要です";
+  if (autoInstalled.some((agent) => agent.config === "unreadable" || agent.config === "unknown")) return "手動で設定してください";
   return "見つかったエージェントは設定済み";
 }
 
@@ -125,7 +125,7 @@ export function AgentClients({ onNotify, onFail }: { onNotify: (message: string,
           </button>
         </div>
       </SettingRow>
-      <SettingRow id="settings-ai-agent-client" label="エージェント" help="入っていないものには「見つかりません」、動作検証前のものには「試験対応」の印を付けています。">
+      <SettingRow id="settings-ai-agent-client" label="エージェント" help="入っていないものには「見つかりません」、この PC で動作を確かめていないものには「試験対応」の印を付けています。">
         <select aria-label="エージェント" value={selected} disabled={!agents} onChange={(e) => setSelected(e.target.value)}>
           {agents?.map((item) => <option key={item.id} value={item.id}>{optionLabel(item)}</option>)}
         </select>
@@ -136,13 +136,13 @@ export function AgentClients({ onNotify, onFail }: { onNotify: (message: string,
           <span>{CONFIG_TEXT[agent.config]}{agent.skill !== "unsupported" && <span className="meta">・{SKILL_TEXT[agent.skill]}</span>}</span>
         </p>
         {agent.skill !== "unsupported" && (
-          <p className="meta">使い方ガイド（SKILL）を入れると、AI エージェントが VRCLibMan の操作手順を正確に把握できます。</p>
+          <p className="meta">AI 向けの手順書（SKILL）を入れると、AI エージェントが VRCLibMan の操作手順を正確に把握できます。</p>
         )}
         {agent.automatic && <div className="inline-control">
           <button className={configPrimary ? "button primary" : "button secondary"} type="button" disabled={busy} onClick={() => void run(async () => changeMessage(await api.changeAgentConfig(agent.id, true), "に設定しました。エージェントを起動し直すと使えます", "は、すでに設定済みです"))}>{agent.config === "otherPath" ? "この VRCLibMan に直す" : "設定する"}</button>
           {(agent.config === "current" || agent.config === "otherPath") && <button className="button secondary" type="button" disabled={busy} onClick={() => void run(async () => changeMessage(await api.changeAgentConfig(agent.id, false), "から外しました", "には設定されていません"))}>外す</button>}
-          {agent.skill !== "unsupported" && agent.skill !== "foreign" && <button className={skillPrimary ? "button primary" : "button secondary"} type="button" disabled={busy} onClick={() => void run(async () => changeMessage(await api.changeAgentSkill(agent.id, true), "に使い方ガイド（SKILL）を入れました", "に使い方ガイド（SKILL）を入れました"))}>{agent.skill === "outdated" ? "ガイド（SKILL）を更新" : agent.skill === "current" ? "ガイド（SKILL）を入れ直す" : "ガイド（SKILL）を入れる"}</button>}
-          {(agent.skill === "current" || agent.skill === "outdated") && <button className="button secondary" type="button" disabled={busy} onClick={() => void run(async () => changeMessage(await api.changeAgentSkill(agent.id, false), "の使い方ガイド（SKILL）を外しました", "には使い方ガイド（SKILL）が入っていません"))}>ガイド（SKILL）を外す</button>}
+          {agent.skill !== "unsupported" && agent.skill !== "foreign" && <button className={skillPrimary ? "button primary" : "button secondary"} type="button" disabled={busy} onClick={() => void run(async () => changeMessage(await api.changeAgentSkill(agent.id, true), "に手順書（SKILL）を入れました", "に手順書（SKILL）を入れました"))}>{agent.skill === "outdated" ? "手順書（SKILL）を入れ直す" : agent.skill === "current" ? "手順書（SKILL）を入れ直す" : "手順書（SKILL）を入れる"}</button>}
+          {(agent.skill === "current" || agent.skill === "outdated") && <button className="button secondary" type="button" disabled={busy} onClick={() => void run(async () => changeMessage(await api.changeAgentSkill(agent.id, false), "の手順書（SKILL）を外しました", "には手順書（SKILL）が入っていません"))}>手順書（SKILL）を外す</button>}
         </div>}
         <details className="settings-details" open={manualOpen} onToggle={(e) => setManualOpen(e.currentTarget.open)}>
           <summary>手動で設定する</summary>

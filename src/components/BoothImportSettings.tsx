@@ -93,7 +93,7 @@ export function ExtensionInstructions({ collapsible = false }: { collapsible?: b
         <li>
           「パッケージ化されていない拡張機能を読み込む」を押し、上のフォルダを選びます。フォルダを選ぶ画面のアドレス欄に、コピーしたパスを貼り付けると早く選べます。
         </li>
-        <li>拡張機能のアイコンを押し、ペアリングコードを貼って「接続する」を押します。</li>
+        <li>拡張機能のボタン（ツールバーのパズル型アイコンの中）を押し、ペアリングコードを貼って「接続する」を押します。</li>
       </ol>
       <p className="meta">
         以後はアプリを更新すると、このフォルダの拡張機能も同じ版に置き換わり、拡張機能が自分で読み込み直します。フォルダを移動・削除しないでください。
@@ -131,7 +131,7 @@ export function extensionReceiveText(link: ExtensionLink, state: IntegrationStat
     return { text: `拡張機能から受信しました（最終: ${receivedAt(state.extensionLastSeenAt)}${version}）`, received: true };
   }
   return {
-    text: "受信の準備ができています。まだ拡張機能から届いていません。拡張機能のアイコンを押し、コードを貼って「接続する」を押すと「受信しました」に変わります。",
+    text: "受信の準備ができています。まだ拡張機能から届いていません。拡張機能のボタン（ツールバーのパズル型アイコンの中）を押し、ペアリングコードを貼って「接続する」を押してください。届くと「拡張機能から受信しました」に変わります。",
     received: false,
   };
 }

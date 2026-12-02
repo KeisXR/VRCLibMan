@@ -12,6 +12,8 @@ test("setup, import and version flows with synthetic local data", async (t) => {
     '<!doctype html><html><body><div id="root"></div></body></html>',
   );
   window.location = new URL("http://127.0.0.1:1420/");
+  // 未保存の確認で取り消したとき、App は history.replaceState で hash を戻す（src/leaveGuard.ts）。
+  window.history = { replaceState: (_state, _title, url) => { if (url) window.location.hash = url; } };
   window.confirm = () => true;
   for (const name of [
     "window",
@@ -127,7 +129,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
         assert.ok(wizard().querySelector(".badge.recommend"), "the built-in browser is marked as recommended");
         assert.ok(wizard().querySelector(".import-mark.yes") && wizard().querySelector(".import-mark.no"), "the table shows what each method can and cannot do");
         assert.equal(wizard().querySelector(".import-mark.no").getAttribute("aria-label"), "できない", "the marks are announced, not only drawn");
-        assert.match(wizard().querySelector("tr.is-emphasis").textContent, /普段のブラウザのログインだけで使う/, "the login row is emphasized");
+        assert.match(wizard().querySelector("tr.is-emphasis").textContent, /ログイン状態をアプリに保存しない/, "the login row is emphasized");
         assert.ok(!wizard().textContent.includes("開いた商品ページ"));
         // 内蔵ブラウザは、確かめる画面に保存するものと注意を出す。キャンセルは選んだことにしない。
         await click(radio("内蔵ブラウザ", wizard()));
@@ -331,7 +333,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       async () => {
         assert.equal(button("設定を保存"), undefined);
         assert.ok(text().includes("一般設定は自動保存"));
-        assert.ok(text().includes("対応表の編集は保存ボタンで確定"));
+        assert.ok(text().includes("対応表は、項目ごとの印（保存で確定・すぐ保存）のとおりに保存します"));
         await click(radio("大（400px）"));
         await wait(async () => (await api.settings()).avatarHero === "large");
         await click(radio("小（320px）"));
@@ -376,6 +378,41 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       assert.equal(debug.hidden, false, "selecting debug shows it");
       assert.equal(document.getElementById("settings-library").hidden, true, "previous category hides");
       assert.equal(nav.querySelector("[aria-current]").textContent, "デバッグ");
+    });
+
+    await t.test("an unsaved knowledge draft asks before any hash change and stays when cancelled", async () => {
+      await route("#/settings");
+      await wait(() => document.querySelector(".settings-rail button[data-target]"));
+      const nav = document.querySelector(".settings-rail");
+      await click([...nav.querySelectorAll("button[data-target]")].find((node) => node.textContent === "対応表を編集"));
+      const section = () => document.getElementById("settings-knowledge");
+      await wait(() => section() && !section().hidden && section().querySelector(".knowledge-editor label.field input"));
+      const nameInput = () => section().querySelector(".knowledge-editor label.field input");
+      await typeInto(nameInput(), "下書きのアバター");
+      await wait(() => section().textContent.includes("未保存の変更があります"));
+
+      const asked = [];
+      // サイドバー検索欄への入力・戻る／進む・通知・拡張からの移動は、どれも hash の書き換えだけで起きる。
+      window.confirm = (message) => { asked.push(message); return false; };
+      for (const hash of ["#/search", "#/asset-update-log", "#/avatar/lime"]) {
+        await route(hash);
+        await act(delay);
+        assert.equal(location.hash, "#/settings", `cancel restores the hash: ${hash}`);
+        assert.ok(document.querySelector(".settings-page"), `the settings page stays: ${hash}`);
+        assert.equal(nameInput()?.value, "下書きのアバター", `the draft stays: ${hash}`);
+      }
+      assert.equal(asked.length, 3, "each move asks once");
+      assert.match(asked[0], /対応表に保存していない変更があります/);
+
+      window.confirm = (message) => { asked.push(message); return true; };
+      await route("#/search");
+      await act(delay);
+      assert.equal(location.hash, "#/search", "confirming moves on");
+      // 実ブラウザでは hash を入れ直すと hashchange が起きる。ここでは手で知らせる。
+      await act(async () => { window.dispatchEvent(new window.Event("hashchange")); await delay(); });
+      await wait(() => !document.querySelector(".settings-page"));
+      assert.equal(asked.length, 4, "the confirmed move does not ask twice");
+      window.confirm = () => true;
     });
 
     await t.test("settings design section picks avatar hero size without restoring Liquid", async () => {

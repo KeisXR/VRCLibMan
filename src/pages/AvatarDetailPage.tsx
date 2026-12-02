@@ -202,7 +202,7 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
   const subtitle = `${detail.owned ? "所持アバター" : "所持未登録"}${detail.baseBodyName ? ` ・ ${detail.baseBodyName}` : ""}`;
   const addAction = <AddAvatarItem avatarId={detail.id} linkedIds={linkedIds} />;
   const primaryOwned = detail.ownedProducts[0] ?? null;
-  const backLink = <a className="button avatar-back-link" href="#/">アバター一覧へ</a>;
+  const backLink = <a className="button back-link" href="#/">アバター一覧へ戻る</a>;
   const heroImage = avatarHeroSource(detail);
   const itemCount = genreSections.reduce((sum, section) => sum + section.items.length, 0) + detail.genericItems.length;
   // ヒーローと本体ファイルの下にある対応アイテムへ、1回で移る。ハッシュは画面の切り替えに使うので、スクロールだけにする。
@@ -212,7 +212,7 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
       type="button"
       onClick={() => document.getElementById("avatar-items")?.scrollIntoView?.({ block: "start", behavior: prefersReducedMotion() ? "auto" : "smooth" })}
     >
-      対応アイテムへ（{itemCount}）
+      対応アイテムへ（{itemCount}件）
     </button>
   );
 
@@ -504,7 +504,8 @@ function AddAvatarItem({ avatarId, linkedIds }: { avatarId: string; linkedIds: R
       if (!containerRef.current?.contains(event.target as Node)) setOpen(false);
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      // 日本語入力の変換中の Escape は変換の取り消しなので、閉じない。
+      if (event.key !== "Escape" || event.isComposing) return;
       event.preventDefault();
       event.stopPropagation();
       setOpen(false);

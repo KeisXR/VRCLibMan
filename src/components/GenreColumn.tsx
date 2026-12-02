@@ -261,7 +261,7 @@ export function AvatarGenreColumn({ collapsed, onToggle }: { collapsed: boolean;
       entries={entries}
       collapsed={collapsed}
       onToggle={onToggle}
-      heading="ジャンル目次"
+      heading="ジャンルの目次"
       hint="見出しへ移動"
       ariaLabel="ジャンルの目次"
     />
