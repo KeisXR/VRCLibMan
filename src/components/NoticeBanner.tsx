@@ -182,6 +182,11 @@ export function NoticeBanner({
           {notice.action.label}
         </button>
       )}
+      {notice.extraActions?.map((extra, index) => (
+        <button key={index} className="button" type="button" onClick={() => onAction({ ...notice, action: extra })}>
+          {extra.label}
+        </button>
+      ))}
       <CloseButton onClick={() => onDismiss(id)} />
       {timer && <NoticeTimerBar key={timer.key} timer={timer.value} />}
     </div>

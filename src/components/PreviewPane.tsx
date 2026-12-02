@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, isTauri, onUnityIndexChanged, openBoothLink } from "../api";
+import { isZipPath, parentOf } from "../fileBrowser";
 import { filePresence, mediaSrc } from "../media";
 import { PREVIEW_SETTLE_MS, shouldRequestLargePreview } from "../previewPane";
 import { GENRE_LABEL } from "../types";
@@ -162,19 +163,44 @@ function genreLabel(genre: string | null): string {
   return GENRE_LABEL[genre] ?? genre;
 }
 
+function preferredFilesTabPath(item: ItemView): { path: string; isZip: boolean } | null {
+  for (const file of item.downloads) {
+    const path = file.localPath || file.remotePath;
+    if (path && isZipPath(path)) return { path, isZip: true };
+  }
+  for (const file of item.localFiles) {
+    if (!file.isDir && isZipPath(file.path)) return { path: file.path, isZip: true };
+  }
+  for (const file of item.downloads) {
+    const path = file.localPath || file.remotePath;
+    if (path) {
+      const folder = parentOf(path);
+      if (folder) return { path: folder, isZip: false };
+    }
+  }
+  for (const file of item.localFiles) {
+    const folder = file.isDir ? file.path : parentOf(file.path);
+    if (folder) return { path: folder, isZip: false };
+  }
+  return null;
+}
+
 export function PreviewPane({
   item,
   largePath,
   phase,
   onReveal,
+  onOpenFiles,
   emptyText = "商品を選ぶと、ここに画像を表示します。",
 }: {
   item: ItemView | null;
   largePath: string | null;
   phase: Phase;
   onReveal: () => void;
+  onOpenFiles?: (path: string) => void;
   emptyText?: string;
 }) {
+  const filesTarget = item ? preferredFilesTabPath(item) : null;
   return (
     <section className="panel preview-pane" id="asset-preview" aria-label="プレビュー">
       {item == null ? (
@@ -226,6 +252,11 @@ export function PreviewPane({
             <button className="button" type="button" onClick={() => void openBoothLink(item.url)}>
               BOOTH
             </button>
+            {onOpenFiles && filesTarget && (
+              <button className="button secondary" type="button" onClick={() => onOpenFiles(filesTarget.path)}>
+                ファイルタブで見る
+              </button>
+            )}
           </div>
         </>
       )}

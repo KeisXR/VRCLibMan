@@ -300,7 +300,15 @@ test("Category D: D-1 through D-7 safety, feedback, prompts, progress, downloads
       const root = freshRoot();
       try {
         await act(async () => {
-          root.render(createElement(DownloadsProvider, { value }, createElement(SidebarDownloads, { compact: false })));
+          // 「商品を開く」の失敗を出すために、一覧はシェルの fail を使う。
+          const { ShellProvider } = await server.ssrLoadModule("/src/App.tsx");
+          root.render(
+            createElement(
+              ShellProvider,
+              { value: { fail() {} } },
+              createElement(DownloadsProvider, { value }, createElement(SidebarDownloads, { compact: false })),
+            ),
+          );
         });
         await act(async () => {
           document.querySelector(".sidebar-downloads-button").dispatchEvent(new window.Event("click", { bubbles: true }));

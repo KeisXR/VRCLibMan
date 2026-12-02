@@ -84,10 +84,17 @@ export interface RemoteProductProbe {
   downloads: DownloadView[];
 }
 
+export interface AvatarLink {
+  id: string;
+  displayName: string;
+}
+
 export interface ItemView {
   purchasedEditions: PurchasedEditions;
   /** 「対応版未設定」の印を出すか（Rust が決める）。対応先があって、買った対応版を判定できないときだけ。 */
   editionUnset: boolean;
+  /** 対応先として登録されているアバター（所持アバター先頭・表示名順）。 */
+  compatibleAvatars?: AvatarLink[];
   boothId: string;
   title: string;
   shop: string;
@@ -404,6 +411,8 @@ export interface FileLabel {
   title: string;
   /** BOOTH の年齢制限。ライブラリ一覧と同じ「R-18」バッジを出す。 */
   adult: boolean;
+  /** 該当商品へジャンプするための商品 ID。 */
+  boothId?: string;
 }
 
 export interface DirListing {
@@ -519,6 +528,8 @@ export interface PurchaseItemView {
   amountYen: number | null;
   quantity: number;
   inLibrary: boolean;
+  excluded?: boolean;
+  uncategorized?: boolean;
   libraryLink: PurchaseLibraryLink | null;
   thumbnailPath: string | null;
   thumbnailUrl: string | null;

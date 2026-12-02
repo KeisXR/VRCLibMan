@@ -308,6 +308,7 @@ pub fn run() {
             commands::probe_remote_files,
             commands::probe_remote_products,
             commands::product_for_edit,
+            commands::product_library_link,
             commands::list_unlinked_files,
             commands::classification_log_runs,
             commands::classification_log_entries,

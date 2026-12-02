@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "react";
+import { useShell } from "../App";
 import { downloadDetail, downloadPercent, downloadsLabel, isDownloadActive, overallDownload } from "../downloads";
+import { openProductByBoothId } from "../productNavigation";
 import { useDownloads } from "../useDownloads";
+import { isUnityOpenableName } from "../unityOpen";
 import { ProgressTrack } from "../ui";
 import { DownloadIcon } from "./navIcons";
 
@@ -9,7 +12,8 @@ import { DownloadIcon } from "./navIcons";
  * 一覧はアプリを閉じるまで残り、「完了した項目を消す」「失敗した項目を消す」で片付ける。
  */
 export function SidebarDownloads({ compact }: { compact: boolean }) {
-  const { board, active, start, clearFinished, clearFailed, removeEntry, reveal } = useDownloads();
+  const { fail } = useShell();
+  const { board, active, start, clearFinished, clearFailed, removeEntry, reveal, openInUnity } = useDownloads();
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -88,37 +92,65 @@ export function SidebarDownloads({ compact }: { compact: boolean }) {
                     label={`${entry.filename}: ${downloadDetail(entry)}`}
                   />
                 )}
-                {entry.phase === "done" && entry.path && (
-                  <button type="button" className="download-popover-reveal" onClick={() => reveal(entry.path!)}>
-                    保存先を開く
-                  </button>
-                )}
-                {entry.phase === "error" && (
+                {(entry.phase === "done" && entry.path) || entry.boothId || entry.phase === "error" ? (
                   <div className="download-popover-actions">
-                    <button
-                      type="button"
-                      className="download-popover-retry"
-                      onClick={() =>
-                        start({
-                          boothId: entry.boothId,
-                          variation: entry.variation,
-                          filename: entry.filename,
-                          title: entry.title,
-                        })
-                      }
-                    >
-                      再試行
-                    </button>
-                    <button
-                      type="button"
-                      className="download-popover-dismiss"
-                      aria-label={`${entry.filename} を一覧から消す`}
-                      onClick={() => removeEntry(entry.key)}
-                    >
-                      消す
-                    </button>
+                    {entry.phase === "done" && entry.path && openInUnity && isUnityOpenableName(entry.path) && (
+                      <button
+                        type="button"
+                        className="download-popover-reveal download-popover-unity"
+                        onClick={() => {
+                          setOpen(false);
+                          void openInUnity({ path: entry.path!, boothId: entry.boothId });
+                        }}
+                      >
+                        Unityで開く
+                      </button>
+                    )}
+                    {entry.phase === "done" && entry.path && (
+                      <button type="button" className="download-popover-reveal" onClick={() => reveal(entry.path!)}>
+                        保存先を開く
+                      </button>
+                    )}
+                    {entry.phase === "error" && (
+                      <button
+                        type="button"
+                        className="download-popover-retry"
+                        onClick={() =>
+                          start({
+                            boothId: entry.boothId,
+                            variation: entry.variation,
+                            filename: entry.filename,
+                            title: entry.title,
+                          })
+                        }
+                      >
+                        再試行
+                      </button>
+                    )}
+                    {entry.boothId && (
+                      <button
+                        type="button"
+                        className="download-popover-reveal"
+                        onClick={() => {
+                          setOpen(false);
+                          void openProductByBoothId(entry.boothId, fail);
+                        }}
+                      >
+                        商品を開く
+                      </button>
+                    )}
+                    {entry.phase === "error" && (
+                      <button
+                        type="button"
+                        className="download-popover-dismiss"
+                        aria-label={`${entry.filename} を一覧から消す`}
+                        onClick={() => removeEntry(entry.key)}
+                      >
+                        消す
+                      </button>
+                    )}
                   </div>
-                )}
+                ) : null}
               </li>
             ))}
           </ul>

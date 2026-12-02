@@ -24,6 +24,8 @@ import {
 import type { NoticeAction, NotifyOptions } from "./notice";
 import { invalidateRemoteProbe } from "./remoteProductProbe";
 import { errorText } from "./ui";
+import { isUnityOpenableName } from "./unityOpen";
+import { unityNoticeAction, type UnityOpenTarget } from "./components/UnityOpenDialog";
 
 export interface DownloadsValue {
   board: DownloadBoard;
@@ -34,6 +36,8 @@ export interface DownloadsValue {
   clearFailed: () => void;
   removeEntry: (key: string) => void;
   reveal: (path: string) => void;
+  /** ダウンロード済みファイルを Unity へ渡す。App 側の共有ダイアログを開く。 */
+  openInUnity?: (target: UnityOpenTarget) => Promise<void>;
   /** BOOTH に無かったファイル。先頭から「このアセットを更新しますか？」で尋ねる。更新中は空。 */
   vanished: VanishedFile[];
   /** 先頭の 1 件（`all` ならたまっているすべて）を更新する。ライブラリを読み直し、新しいファイルを受け取る。 */
@@ -58,12 +62,14 @@ export function useDownloadBoard({
   fail,
   resolveFailure,
   refresh,
+  openInUnity,
 }: {
   notify: (message: string, action?: NoticeAction, options?: NotifyOptions) => void;
   fail: (message: string) => void;
   /** やり直しが成功したとき、そのファイルで前に出した失敗の帯を片付ける。 */
   resolveFailure?: (message: string) => void;
   refresh: () => void;
+  openInUnity?: (target: UnityOpenTarget) => Promise<void>;
 }): DownloadsValue {
   const [board, setBoard] = useState<DownloadBoard>(EMPTY_DOWNLOADS);
   const boardRef = useRef(board);
@@ -83,8 +89,8 @@ export function useDownloadBoard({
   const checking = useRef(new Set<string>());
   // ファイルごとに最後に出した失敗の帯の文言。成功したらそれを片付ける。
   const failures = useRef(new Map<string, string>());
-  const handlers = useRef({ notify, fail, resolveFailure, refresh });
-  handlers.current = { notify, fail, resolveFailure, refresh };
+  const handlers = useRef({ notify, fail, resolveFailure, refresh, openInUnity });
+  handlers.current = { notify, fail, resolveFailure, refresh, openInUnity };
   const failFor = useCallback((key: string, message: string) => {
     failures.current.set(key, message);
     handlers.current.fail(message);
@@ -132,10 +138,19 @@ export function useDownloadBoard({
           const failed = failures.current.get(key);
           failures.current.delete(key);
           if (failed !== undefined) handlers.current.resolveFailure?.(failed);
-          handlers.current.notify(
-            `${target.filename} をライブラリに移しました`,
-            placed ? { label: "保存先を開く", run: () => reveal(placed) } : undefined,
-          );
+          const unityOpen = handlers.current.openInUnity;
+          if (placed && unityOpen && isUnityOpenableName(placed)) {
+            handlers.current.notify(
+              `${target.filename} をライブラリに移しました`,
+              unityNoticeAction(unityOpen, { path: placed, boothId: target.boothId }),
+              { extraActions: [{ label: "保存先を開く", run: () => reveal(placed) }] },
+            );
+          } else {
+            handlers.current.notify(
+              `${target.filename} をライブラリに移しました`,
+              placed ? { label: "保存先を開く", run: () => reveal(placed) } : undefined,
+            );
+          }
           handlers.current.refresh();
         },
         (err: unknown) => {
@@ -252,11 +267,12 @@ export function useDownloadBoard({
       clearFailed,
       removeEntry,
       reveal,
+      openInUnity,
       vanished: shownVanished,
       updateVanished,
       dismissVanished,
     }),
-    [board, start, clearFinished, clearFailed, removeEntry, reveal, shownVanished, updateVanished, dismissVanished],
+    [board, start, clearFinished, clearFailed, removeEntry, reveal, openInUnity, shownVanished, updateVanished, dismissVanished],
   );
 }
 

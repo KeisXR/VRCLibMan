@@ -45,8 +45,17 @@ function leaveSettingsSubpage() {
   if (next) window.location.hash = next;
 }
 
-export function SettingsNavProvider({ bar, children }: { bar: boolean; children: ReactNode }) {
-  const [active, setActive] = useState<string>(() => consumePendingSettingsCategory() ?? DEFAULT_SETTINGS_CATEGORY);
+export function SettingsNavProvider({
+  bar,
+  subpageCategory,
+  children,
+}: {
+  bar: boolean;
+  /** サブページ（`#/settings/agent-permissions` など）を開いているときの対応カテゴリ。 */
+  subpageCategory?: string;
+  children: ReactNode;
+}) {
+  const [active, setActive] = useState<string>(() => subpageCategory ?? consumePendingSettingsCategory() ?? DEFAULT_SETTINGS_CATEGORY);
   const [query, setQuery] = useState("");
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -55,6 +64,13 @@ export function SettingsNavProvider({ bar, children }: { bar: boolean; children:
   const setBeforeLeave = useCallback((guard: BeforeLeaveGuard | null) => {
     beforeLeaveRef.current = guard;
   }, []);
+
+  useEffect(() => {
+    if (subpageCategory) {
+      setQuery("");
+      setActive(subpageCategory);
+    }
+  }, [subpageCategory]);
 
   // ほかの画面・検索の結果から選ばれたカテゴリ（selectSettingsTarget）。開いている間に届いた分の保留は消す。
   useEffect(() => {

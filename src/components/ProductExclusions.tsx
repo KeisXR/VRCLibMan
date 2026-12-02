@@ -1,7 +1,9 @@
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api } from "../api";
+import { openSettingsSection } from "../anchorScroll";
+import { api, assetUpdates, notifyAssetUpdatesConfigured } from "../api";
 import { useShell } from "../App";
 import { classificationLogHref } from "../classificationLog";
+import { matchesSearch } from "../searchUtils";
 import { popoverOpensUp } from "../popoverPlacement";
 import { CATEGORY_LABEL, GENRE_LABEL, genresForKind } from "../types";
 import type { GenreKind, ManagedProduct } from "../types";
@@ -52,6 +54,7 @@ export function ExcludeProductButton({
   const [candidates, setCandidates] = useState<string[]>([]);
   const [draft, setDraft] = useState("");
   const [kind, setKind] = useState<GenreKind>(category === "world" ? "world" : "asset");
+  const [watchState, setWatchState] = useState<"idle" | "all" | "on" | "off">("idle");
   const container = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const kindButton = useRef<HTMLButtonElement>(null);
@@ -66,8 +69,24 @@ export function ExcludeProductButton({
     if (!open) {
       setPicking(false);
       setNaming(false);
+      return;
     }
-  }, [open]);
+    let alive = true;
+    void assetUpdates.status().then(
+      (status) => {
+        if (!alive) return;
+        if (status.allProducts) setWatchState("all");
+        else if (status.rows.some((row) => row.boothId === boothId && row.enabled)) setWatchState("on");
+        else setWatchState("off");
+      },
+      () => {
+        if (alive) setWatchState("idle");
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, [open, boothId]);
 
   useLayoutEffect(() => {
     if (!open || !container.current) return;
@@ -217,6 +236,45 @@ export function ExcludeProductButton({
               }}
             >
               自動分類に戻す
+            </button>
+          )}
+          {watchState === "all" && (
+            <button
+              className="button"
+              type="button"
+              role="menuitem"
+              disabled={busy}
+              onClick={() => {
+                setOpen(false);
+                openSettingsSection("settings-asset-updates");
+              }}
+            >
+              更新確認の設定を開く（全商品が対象）
+            </button>
+          )}
+          {(watchState === "on" || watchState === "off") && (
+            <button
+              className="button"
+              type="button"
+              role="menuitem"
+              disabled={busy}
+              onClick={() => {
+                const nextEnabled = watchState !== "on";
+                setOpen(false);
+                setBusy(true);
+                void assetUpdates
+                  .configure({ boothId, enabled: nextEnabled })
+                  .then(
+                    () => {
+                      notifyAssetUpdatesConfigured();
+                      notify(nextEnabled ? `「${title}」を更新確認の対象にしました` : `「${title}」を更新確認の対象から外しました`);
+                    },
+                    (err: unknown) => fail(errorText(err)),
+                  )
+                  .finally(() => setBusy(false));
+              }}
+            >
+              {watchState === "on" ? "確認対象から外す" : "確認対象に追加する"}
             </button>
           )}
           <button
@@ -369,7 +427,7 @@ export function ProductExclusions({
   const [pending, setPending] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<string | null>(null);
   const closeEditor = useCallback(() => setEditing(null), []);
-  const needle = useDeferredValue(query.trim().toLocaleLowerCase("ja"));
+  const needle = useDeferredValue(query.trim());
 
   useEffect(() => {
     setLimit(EXCLUSION_PAGE_SIZE);
@@ -411,12 +469,11 @@ export function ProductExclusions({
         if (filter === "excluded" && !product.excluded) return false;
         if (filter === "active" && product.excluded) return false;
         if (filter === "uncategorized" && (product.excluded || product.category != null)) return false;
-        return `${product.title} ${product.shop} ${product.boothId}`
-          .toLocaleLowerCase("ja")
-          .includes(needle);
+        return matchesSearch(`${product.title} ${product.shop} ${product.boothId}`, needle);
       }),
     [products, filter, needle],
   );
+  const editingProduct = editing ? products?.find((product) => product.boothId === editing) ?? null : null;
   const excludedCount = useMemo(
     () => (products ?? []).filter((product) => product.excluded).length,
     [products],
@@ -542,7 +599,9 @@ export function ProductExclusions({
               </button>
             </div>
           )}
-          {editing && <ProductEditDialog boothId={editing} onClose={closeEditor} />}
+          {editing && products != null && !editingProduct?.excluded && (
+            <ProductEditDialog boothId={editing} onClose={closeEditor} />
+          )}
         </>
       )}
     </div>

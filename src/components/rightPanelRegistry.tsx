@@ -21,10 +21,11 @@ function PreviewTab({ panel }: { panel: RightPanelValue }) {
       largePath={preview.largePath}
       phase={preview.phase}
       onReveal={preview.reveal}
+      onOpenFiles={panel.openFilesAt}
       emptyText={
         panel.preview
           ? "商品を選ぶと、ここに画像を表示します。"
-          : "アセットかワールドの一覧で商品を選ぶと、ここに画像を表示します。"
+          : "アバター詳細・アセット・ワールド・検索・プロジェクト詳細で商品を選ぶと、ここに画像を表示します。"
       }
     />
   );

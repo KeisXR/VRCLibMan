@@ -7,6 +7,7 @@ import {
 } from "../settingsNav";
 import { useSettingsNav } from "../settingsNavContext";
 import { GenreToggleIcon } from "./genreIcons";
+import { NavIcon } from "./navIcons";
 import { SettingsIcon } from "./settingsIcons";
 
 const reducedMotion = () =>
@@ -41,12 +42,22 @@ function SettingsSearch({ query, onQueryChange, className }: { query: string; on
  */
 export function SettingsRail({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void }) {
   const nav = useSettingsNav();
+  const focusSearchOnExpand = useRef(false);
+  const railRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    if (!collapsed && focusSearchOnExpand.current) {
+      focusSearchOnExpand.current = false;
+      railRef.current?.querySelector<HTMLInputElement>(".settings-rail-search input")?.focus();
+    }
+  }, [collapsed]);
+
   if (!nav) return null;
   const { active, select, query, setQuery } = nav;
   const searching = query.trim().length > 0;
   const toggleLabel = collapsed ? "設定の項目を開く" : "設定の項目を閉じる";
   return (
-    <aside className={collapsed ? "genre-rail settings-rail collapsed" : "genre-rail settings-rail"} aria-label="設定の項目" data-collapsed={collapsed ? "true" : "false"}>
+    <aside ref={railRef} className={collapsed ? "genre-rail settings-rail collapsed" : "genre-rail settings-rail"} aria-label="設定の項目" data-collapsed={collapsed ? "true" : "false"}>
       <header className="genre-rail-head">
         <h2>設定</h2>
         <button
@@ -61,7 +72,23 @@ export function SettingsRail({ collapsed, onToggle }: { collapsed: boolean; onTo
           <GenreToggleIcon collapsed={collapsed} />
         </button>
       </header>
-      {!collapsed && <SettingsSearch className="settings-rail-search" query={query} onQueryChange={setQuery} />}
+      {collapsed ? (
+        <button
+          type="button"
+          className="genre-link settings-rail-search-btn"
+          aria-label="設定を検索"
+          title="設定を検索"
+          onClick={() => {
+            focusSearchOnExpand.current = true;
+            onToggle();
+          }}
+        >
+          <NavIcon name="search" />
+          <span className="genre-link-label">設定を検索</span>
+        </button>
+      ) : (
+        <SettingsSearch className="settings-rail-search" query={query} onQueryChange={setQuery} />
+      )}
       <nav id="settings-rail-nav" className="genre-rail-nav" aria-label="設定の項目">
         {SETTINGS_NAV_ITEMS.map((item) => {
           const isCurrent = !searching && active === item.id;

@@ -97,8 +97,17 @@ export interface RightPanelValue extends RightPanelShell {
   previewActive: boolean;
   preview: PreviewSelection | null;
   publishPreview: (selection: PreviewSelection | null) => void;
-  /** The asset screen's preview button: show the preview tab, or hide the panel when it is already shown. */
+  /** The asset screen's preview button: show the preview tab, close it if other tabs exist, or hide the panel when alone. */
   togglePreview: () => void;
+  /** ファイルタブを開いて指定のフォルダまたは zip へ移動する。 */
+  openFilesAt: (path: string) => void;
+  /** 外部（商品カード等）からファイルタブへ要求されたパス。 */
+  filesRequest: { path: string; nonce: number } | null;
+  /** 内蔵ブラウザが別ウィンドウで開いているか（パネルに Web タブが無いときの復帰導線に使う）。 */
+  browserInWindow: boolean;
+  panelCanDock: boolean;
+  dockBrowserWindow: () => void;
+  raiseBrowserWindow: () => void;
   openKind: (kind: RightPanelKind) => void;
   select: (id: string) => void;
   closeTabById: (id: string) => void;
@@ -114,7 +123,13 @@ export interface RightPanelPreview {
   previewActive: boolean;
   publishPreview: (selection: PreviewSelection | null) => void;
   togglePreview: () => void;
+  openFilesAt: (path: string) => void;
 }
+
+/** 検索結果などから右パネルの固定タブを開くためのイベント名。 */
+export const RIGHT_PANEL_OPEN_EVENT = "vrclibman:open-right-panel";
+/** `RIGHT_PANEL_OPEN_EVENT` の中身。`path` があればファイルタブをその場所で、無ければ `kind` のタブを開く。 */
+export type RightPanelOpenDetail = { kind?: RightPanelKind; path?: string };
 
 const RightPanelContext = createContext<RightPanelValue | null>(null);
 const RightPanelPreviewContext = createContext<RightPanelPreview | null>(null);
@@ -130,6 +145,11 @@ export function useRightPanelPreview(): RightPanelPreview {
   const value = useContext(RightPanelPreviewContext);
   if (!value) throw new Error("right panel missing");
   return value;
+}
+
+/** テスト等で RightPanelProvider の外から単体描画される画面向けの任意版。 */
+export function useRightPanelPreviewOptional(): RightPanelPreview | null {
+  return useContext(RightPanelPreviewContext);
 }
 
 /** Runs a browser command and keeps its (numbered) result as the window's browser state. */
@@ -320,9 +340,18 @@ function useRightPanelTabs(shell: RightPanelShell): RightPanelValue {
   }, [commit]);
 
   const panelCanDock = useRef(true);
+  const [panelCanDockState, setPanelCanDockState] = useState(true);
+  const [browserInWindow, setBrowserInWindow] = useState(false);
+  const [filesRequest, setFilesRequest] = useState<{ path: string; nonce: number } | null>(null);
+  const filesNonce = useRef(0);
   const applyBrowser = useCallback(
     (state: BrowserState) => {
       panelCanDock.current = state.panelSupported;
+      setPanelCanDockState(state.panelSupported);
+      const hasWindowHost =
+        state.open &&
+        (state.host === "window" || state.hosts.some((item) => item.kind === "window" && item.tabIds.length > 0));
+      setBrowserInWindow(hasWindowHost);
       const host = state.hosts.find((item) => item.id === "panel");
       const pages = (host?.tabIds ?? []).map((tabId) => {
         const info = state.tabs.find((tab) => tab.id === tabId);
@@ -340,6 +369,7 @@ function useRightPanelTabs(shell: RightPanelShell): RightPanelValue {
 
   useEffect(() => {
     if (!builtinBrowser) {
+      setBrowserInWindow(false);
       commit(mergePanelWebTabs(tabsRef.current, []));
       return;
     }
@@ -432,6 +462,15 @@ function useRightPanelTabs(shell: RightPanelShell): RightPanelValue {
     [saveTabs, gates],
   );
 
+  const openFilesAt = useCallback(
+    (path: string) => {
+      filesNonce.current += 1;
+      setFilesRequest({ path, nonce: filesNonce.current });
+      openKind("files");
+    },
+    [openKind],
+  );
+
   const openPage = useCallback(() => {
     const hostId = panelCanDock.current ? "panel" : undefined;
     void browserAction({ kind: "newTab", hostId })
@@ -441,6 +480,18 @@ function useRightPanelTabs(shell: RightPanelShell): RightPanelValue {
       .catch(report);
   }, [report]);
 
+  const dockBrowserWindow = useCallback(() => {
+    void browserAction({ kind: "dock", area: null })
+      .then(() => {
+        if (!openRef.current) setOpenRef.current(true);
+      })
+      .catch(report);
+  }, [report]);
+
+  const raiseBrowserWindow = useCallback(() => {
+    void api.openBoothBrowser().catch(report);
+  }, [report]);
+
   const detachPage = useCallback(
     (tabId: string, x: number, y: number) => {
       void browserAction({ kind: "detachTab", tabId, x, y }).catch(report);
@@ -448,13 +499,29 @@ function useRightPanelTabs(shell: RightPanelShell): RightPanelValue {
     [report],
   );
 
+  useEffect(() => {
+    const onOpenPanel = (event: Event) => {
+      const detail = (event as CustomEvent<RightPanelOpenDetail>).detail;
+      if (detail?.path) openFilesAt(detail.path);
+      else if (detail?.kind) openKind(detail.kind);
+    };
+    window.addEventListener(RIGHT_PANEL_OPEN_EVENT, onOpenPanel);
+    return () => window.removeEventListener(RIGHT_PANEL_OPEN_EVENT, onOpenPanel);
+  }, [openFilesAt, openKind]);
+
   const active = activeTab(tabs, gates);
   const previewActive = open && active?.kind === "preview";
 
   const togglePreview = useCallback(() => {
-    if (previewActive) setOpenRef.current(false);
-    else openKind("preview");
-  }, [openKind, previewActive]);
+    if (previewActive) {
+      const shown = visibleTabs(tabsRef.current, gates);
+      const previewTab = shown.find((tab) => tab.kind === "preview");
+      if (previewTab && shown.length > 1) closeTabById(previewTab.id);
+      else setOpenRef.current(false);
+    } else {
+      openKind("preview");
+    }
+  }, [closeTabById, gates, openKind, previewActive]);
 
   const publishPreview = useCallback((selection: PreviewSelection | null) => {
     setPreview((current) => {
@@ -473,6 +540,12 @@ function useRightPanelTabs(shell: RightPanelShell): RightPanelValue {
       preview,
       publishPreview,
       togglePreview,
+      openFilesAt,
+      filesRequest,
+      browserInWindow,
+      panelCanDock: panelCanDockState,
+      dockBrowserWindow,
+      raiseBrowserWindow,
       openKind,
       select,
       closeTabById,
@@ -481,7 +554,28 @@ function useRightPanelTabs(shell: RightPanelShell): RightPanelValue {
       openPage,
       detachPage,
     }),
-    [shell, tabs, active, previewActive, preview, publishPreview, togglePreview, openKind, select, closeTabById, move, arrange, openPage, detachPage],
+    [
+      shell,
+      tabs,
+      active,
+      previewActive,
+      preview,
+      publishPreview,
+      togglePreview,
+      openFilesAt,
+      filesRequest,
+      browserInWindow,
+      panelCanDockState,
+      dockBrowserWindow,
+      raiseBrowserWindow,
+      openKind,
+      select,
+      closeTabById,
+      move,
+      arrange,
+      openPage,
+      detachPage,
+    ],
   );
 }
 
@@ -491,10 +585,10 @@ function useRightPanelTabs(shell: RightPanelShell): RightPanelValue {
  */
 export function RightPanelProvider({ value: shell, children }: { value: RightPanelShell; children?: ReactNode }) {
   const panel = useRightPanelTabs(shell);
-  const { previewActive, publishPreview, togglePreview } = panel;
+  const { previewActive, publishPreview, togglePreview, openFilesAt } = panel;
   const preview = useMemo<RightPanelPreview>(
-    () => ({ previewActive, publishPreview, togglePreview }),
-    [previewActive, publishPreview, togglePreview],
+    () => ({ previewActive, publishPreview, togglePreview, openFilesAt }),
+    [previewActive, publishPreview, togglePreview, openFilesAt],
   );
   return (
     <RightPanelContext.Provider value={panel}>
@@ -650,6 +744,7 @@ function AddTabMenu({ panel }: { panel: RightPanelValue }) {
       {pageTabsAllowed(panel.gates) && (() => {
         const allowed = canAddWebTab(panel.tabs, panel.gates);
         return (
+          <>
           <button
             type="button"
             role="menuitem"
@@ -663,6 +758,31 @@ function AddTabMenu({ panel }: { panel: RightPanelValue }) {
             ブラウザ
             {!allowed && <span className="meta">{RIGHT_PANEL_MAX_TABS}個まで</span>}
           </button>
+          {panel.browserInWindow && panel.panelCanDock && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                panel.dockBrowserWindow();
+              }}
+            >
+              ブラウザをパネルに戻す
+            </button>
+          )}
+          {panel.browserInWindow && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                panel.raiseBrowserWindow();
+              }}
+            >
+              ブラウザを前面に
+            </button>
+          )}
+          </>
         );
       })()}
     </div>
@@ -1109,10 +1229,34 @@ function PanelBody({ panel, floating }: { panel: RightPanelValue; floating: bool
     return (
       <div className="right-panel-body" id="right-panel-body">
         <div className="right-panel-empty">
-          <p className="meta">タブがありません。</p>
-          <button className="button" type="button" onClick={() => panel.openKind("preview")}>
-            プレビューを開く
-          </button>
+          <p className="meta">
+            {panel.browserInWindow && pageTabsAllowed(panel.gates)
+              ? "タブがありません。ブラウザは別ウィンドウで開いています。"
+              : "タブがありません。"}
+          </p>
+          <div className="row-actions right-panel-empty-actions">
+            <button className="button secondary" type="button" onClick={() => panel.openKind("preview")}>
+              プレビューを開く
+            </button>
+            <button className="button secondary" type="button" onClick={() => panel.openKind("files")}>
+              ファイルを開く
+            </button>
+            {pageTabsAllowed(panel.gates) && (
+              <button className="button secondary" type="button" onClick={panel.openPage}>
+                ブラウザを開く
+              </button>
+            )}
+            {pageTabsAllowed(panel.gates) && panel.browserInWindow && panel.panelCanDock && (
+              <button className="button primary" type="button" onClick={panel.dockBrowserWindow}>
+                ブラウザをパネルに戻す
+              </button>
+            )}
+            {pageTabsAllowed(panel.gates) && panel.browserInWindow && (
+              <button className="button secondary" type="button" onClick={panel.raiseBrowserWindow}>
+                ブラウザを前面に
+              </button>
+            )}
+          </div>
         </div>
       </div>
     );

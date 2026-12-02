@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { openSettingsSection } from "../anchorScroll";
 import { api, appVersion, chooseFolder, openExternal } from "../api";
 import { useShell } from "../App";
 import type { CatalogInfo, IntegrationStatus, Knowledge, RemoteSyncStatus } from "../types";
@@ -61,6 +62,8 @@ export function SettingsPage() {
   const [version, setVersion] = useState("");
   const [catalog, setCatalog] = useState<CatalogInfo | null>(null);
   const [remoteSync, setRemoteSync] = useState<RemoteSyncStatus | null>(null);
+  const [unityBridgeEnabled, setUnityBridgeEnabled] = useState<boolean | null>(null);
+  const [mcpEnabled, setMcpEnabled] = useState<boolean | null>(null);
   const [sessionStored, setSessionStored] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [loadingSettings, setLoadingSettings] = useState(true);
@@ -175,6 +178,8 @@ export function SettingsPage() {
     load("連携状態", api.integrationStatus, setIntegration);
     load("カタログ情報", api.catalogInfo, setCatalog);
     load("アプリの版", appVersion, setVersion);
+    void api.unityBridgeStatus().then((value) => { if (!cancelled) setUnityBridgeEnabled(value.enabled); }, () => { if (!cancelled) setUnityBridgeEnabled(null); });
+    void api.mcpStatus().then((value) => { if (!cancelled) setMcpEnabled(value.enabled); }, () => { if (!cancelled) setMcpEnabled(null); });
     return () => {
       cancelled = true;
     };
@@ -298,8 +303,10 @@ export function SettingsPage() {
     () => ({
       builtinBrowser: Boolean(settings?.builtinBrowser),
       extension: integration ? integration.mode !== "browser" : null,
+      unityBridge: unityBridgeEnabled,
+      mcpEnabled,
     }),
-    [settings?.builtinBrowser, integration],
+    [settings?.builtinBrowser, integration, unityBridgeEnabled, mcpEnabled],
   );
   const searchHits = useMemo(
     () => (searching ? filterAppEntries(SETTINGS_SEARCH_ENTRIES, searchQuery) : []),
@@ -497,7 +504,15 @@ export function SettingsPage() {
                   <input aria-label="リモートへ自動同期" role="switch" type="checkbox" checked={settings.remoteAutoSync} disabled={!settings.remoteLibraryFolder.trim()} onChange={(e) => changeSettings({ remoteAutoSync: e.target.checked })} />
                 </label>
               </SettingRow>
-              {settings.remoteAutoSync && <RemoteSyncReport status={remoteSync} onRetry={() => void api.retryRemoteSync().catch((err: unknown) => fail(errorText(err)))} />}
+              {settings.remoteAutoSync && (
+                <RemoteSyncReport
+                  status={remoteSync}
+                  onRetry={() => void api.retryRemoteSync().catch((err: unknown) => fail(errorText(err)))}
+                  libraryFolder={settings.libraryFolder}
+                  remoteFolder={settings.remoteLibraryFolder}
+                  onFail={fail}
+                />
+              )}
               <details className="settings-details" id="settings-remote-about">
                 <summary>リモートライブラリについて</summary>
                 <p>自動同期は既定でオフです。オンにすると、登録済みのファイルをリモートの商品IDフォルダへコピーします。保存先を変更すると自動同期はオフになります。除外した商品と未登録のファイルは対象外です。同名ファイルは上書きせず、ローカルとリモートのファイルを削除しません。同じ名前で大きさの違うファイルがリモートにあるときは、競合として一覧に出し、コピーしません。同じ名前で同じ大きさなら同じファイルとみなします。</p>
@@ -718,6 +733,22 @@ export function SettingsPage() {
               <header>
                 <h2>対応表を編集</h2>
                 <p>アバターの別名と共通素体を編集します。名前やメモは「保存」で確定し、素体にアバターを入れる・外すのはその場で保存します。</p>
+                <div className="row-actions knowledge-crosslinks">
+                  <button
+                    className="button secondary"
+                    type="button"
+                    onClick={() => jumpToAppLocation("#/settings", "settings-catalog", "settings-data")}
+                  >
+                    「同梱の対応表」へ
+                  </button>
+                  <button
+                    className="button secondary"
+                    type="button"
+                    onClick={() => jumpToAppLocation("#/settings", "settings-maintenance", "settings-debug")}
+                  >
+                    「メンテナンス」へ
+                  </button>
+                </div>
               </header>
               {knowledge ? (
                 <KnowledgeEditor
@@ -796,6 +827,7 @@ export function SettingsPage() {
                 <SettingRow id="settings-catalog" label="同梱の対応表" help={`${catalog.credit}（${catalog.author}）・${catalog.count} 件`}>
                   <div className="inline-control">
                     <button className="button primary" type="button" onClick={() => void refreshCatalog()}>対応表を更新</button>
+                    <button className="button secondary" type="button" onClick={() => openSettingsSection("settings-knowledge")}>対応表を編集</button>
                     <button className="button secondary" type="button" onClick={() => void openExternal(catalog.sourceUrl)}>出典</button>
                     <button className="button secondary" type="button" onClick={() => void openExternal(catalog.termsUrl)}>利用規約</button>
                   </div>
@@ -834,6 +866,7 @@ export function SettingsPage() {
                 <div className="inline-control">
                   <button className="button secondary" type="button" onClick={() => void restore()}>初期データを追加</button>
                   <button className="button secondary" type="button" onClick={() => void reresolve()}>対応表を再適用</button>
+                  <button className="button secondary" type="button" onClick={() => openSettingsSection("settings-knowledge")}>対応表を編集</button>
                 </div>
               </SettingRow>
             </section>

@@ -46,10 +46,12 @@ export function useBanners() {
   }, []);
   const notify = useCallback((message: string, action?: NoticeAction | (() => void), options?: NotifyOptions) => {
     const now = Date.now();
+    const extraActions = options?.extraActions?.length ? options.extraActions : undefined;
     const entry: NoticeEntry = {
       id: ++serial.current,
       message,
       action: noticeAction(action),
+      ...(extraActions ? { extraActions } : {}),
       persist: options?.persist === true,
     };
     entry.expiresAt = noticeExpiry(entry, now);

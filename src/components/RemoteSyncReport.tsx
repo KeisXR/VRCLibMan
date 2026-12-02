@@ -1,5 +1,8 @@
+import { openPageSection } from "../anchorScroll";
+import { revealInFolder } from "../api";
 import { formatBytes } from "../media";
 import type { RemoteSyncStatus } from "../types";
+import { errorText } from "../ui";
 
 function more(count: number, listed: number): string {
   return count > listed ? `ほか ${count - listed} 件` : "";
@@ -21,7 +24,22 @@ export function remoteSyncSummary(status: RemoteSyncStatus | null): string {
 }
 
 /** 設定の「リモートへ自動同期」の下に出す内訳と再試行の入口。 */
-export function RemoteSyncReport({ status, onRetry }: { status: RemoteSyncStatus | null; onRetry: () => void }) {
+export function RemoteSyncReport({
+  status,
+  onRetry,
+  libraryFolder,
+  remoteFolder,
+  onFail,
+}: {
+  status: RemoteSyncStatus | null;
+  onRetry: () => void;
+  libraryFolder?: string;
+  remoteFolder?: string;
+  onFail?: (message: string) => void;
+}) {
+  const openFolder = (path: string) => {
+    void revealInFolder(path).catch((err: unknown) => onFail?.(errorText(err)));
+  };
   return (
     <div className="section-body remote-sync-report">
       <p className="meta" role="status">{remoteSyncSummary(status)}</p>
@@ -56,6 +74,15 @@ export function RemoteSyncReport({ status, onRetry }: { status: RemoteSyncStatus
           </ul>
           {more(status.sourceMissing, status.sourceMissingFiles.length) && <p className="meta">{more(status.sourceMissing, status.sourceMissingFiles.length)}</p>}
           <p className="meta">移動や名前の変更をした場合は、ライブラリを調べ直すか、インポート画面の「手元のファイル」で登録し直してください。</p>
+          <div className="row-actions">
+            <button
+              className="button secondary"
+              type="button"
+              onClick={() => openPageSection("#/import", "import-existing-files")}
+            >
+              インポートの「手元のファイル」へ
+            </button>
+          </div>
         </details>
       )}
       {status && status.missing > 0 && (
@@ -72,6 +99,16 @@ export function RemoteSyncReport({ status, onRetry }: { status: RemoteSyncStatus
         <button className="button secondary" type="button" disabled={status?.running} onClick={onRetry}>
           今すぐ再試行
         </button>
+        {libraryFolder?.trim() && (
+          <button className="button" type="button" onClick={() => openFolder(libraryFolder)}>
+            ライブラリのフォルダを表示
+          </button>
+        )}
+        {remoteFolder?.trim() && (
+          <button className="button" type="button" onClick={() => openFolder(remoteFolder)}>
+            リモートのフォルダを表示
+          </button>
+        )}
       </div>
     </div>
   );

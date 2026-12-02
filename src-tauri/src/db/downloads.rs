@@ -777,6 +777,7 @@ pub(crate) fn product_labels(
                     crate::file_browser::EntryLabel {
                         title: title.to_string(),
                         adult,
+                        booth_id: Some(booth_id.clone()),
                     },
                 );
             }

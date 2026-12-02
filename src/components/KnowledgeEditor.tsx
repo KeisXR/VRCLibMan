@@ -1,6 +1,8 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { api } from "../api";
+import { KNOWLEDGE_JUMP_EVENT, consumePendingKnowledgeJump, type KnowledgeJumpRequest } from "../knowledgeJump";
 import type { NoticeAction, NotifyOptions } from "../notice";
+import { matchesSearch } from "../searchUtils";
 import type { AvatarInput, AvatarRecord, BaseBody, Knowledge } from "../types";
 import { errorText } from "../ui";
 import { confirmAction } from "../confirm";
@@ -63,8 +65,7 @@ function splitAliases(text: string) {
 }
 
 function matches(needle: string, ...values: (string | null | undefined)[]) {
-  if (!needle) return true;
-  return values.join(" ").toLowerCase().includes(needle);
+  return matchesSearch(values.join(" "), needle);
 }
 
 /**
@@ -164,6 +165,39 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail, onDirtyCha
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [knowledge]);
 
+  const applyJump = useCallback(
+    (jump: KnowledgeJumpRequest) => {
+      setMode("avatars");
+      setAvatarFilter("all");
+      if (jump.avatarId) {
+        const record = knowledge.avatars.find((item) => item.id === jump.avatarId);
+        if (record) {
+          const next = avatarDraft(record);
+          setAvatar(next);
+          setAvatarBase(next);
+          setAliasInput("");
+          setFilter("");
+          return;
+        }
+      }
+      if (jump.query !== undefined) {
+        setFilter(jump.query);
+      }
+    },
+    [knowledge.avatars],
+  );
+
+  useEffect(() => {
+    const pending = consumePendingKnowledgeJump();
+    if (pending) applyJump(pending);
+    const onJump = (event: Event) => {
+      consumePendingKnowledgeJump();
+      const detail = (event as CustomEvent<KnowledgeJumpRequest>).detail;
+      if (detail) applyJump(detail);
+    };
+    window.addEventListener(KNOWLEDGE_JUMP_EVENT, onJump);
+    return () => window.removeEventListener(KNOWLEDGE_JUMP_EVENT, onJump);
+  }, [applyJump]);
   useEffect(() => {
     setAvatarLimit(LIST_LIMIT);
     setBodyLimit(LIST_LIMIT);
@@ -379,7 +413,7 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail, onDirtyCha
 
   const deferredFilter = useDeferredValue(filter);
   const deferredMemberQuery = useDeferredValue(memberQuery);
-  const needle = deferredFilter.trim().toLowerCase();
+  const needle = deferredFilter.trim();
   const matchedAvatars = useMemo(
     () =>
       knowledge.avatars
@@ -407,7 +441,7 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail, onDirtyCha
 
   const siblings = avatar.baseBody ? (membersOf.get(avatar.baseBody) ?? []).filter((item) => item.id !== avatar.id) : [];
   const members = body.id ? (membersOf.get(body.id) ?? []) : [];
-  const memberNeedle = deferredMemberQuery.trim().toLowerCase();
+  const memberNeedle = deferredMemberQuery.trim();
   const candidates = useMemo(
     () =>
       memberNeedle

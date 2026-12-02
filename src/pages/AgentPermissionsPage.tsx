@@ -10,12 +10,15 @@ import {
 } from "../agentPermissions";
 import { useShell } from "../App";
 import { SettingRow } from "../components/SettingRow";
+import { SettingsNav } from "../components/SettingsNav";
+import { useSettingsNav } from "../settingsNavContext";
 import type { DownloadPermission, McpPermissions, McpStatus } from "../types";
 import { errorText } from "../ui";
 
 /** 設定のサブページ `#/settings/agent-permissions`。AI エージェント（MCP）に許可する操作を項目ごとに管理する。 */
 export function AgentPermissionsPage() {
   const { fail, notify } = useShell();
+  const nav = useSettingsNav();
   const [status, setStatus] = useState<McpStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -105,7 +108,16 @@ export function AgentPermissionsPage() {
       )}
 
       {status && permissions && (
-        <div className="settings-sections">
+        <div className="settings-layout">
+          {nav?.bar && (
+            <SettingsNav
+              active="settings-unity"
+              onSelect={nav.select}
+              query={nav.query}
+              onQueryChange={nav.setQuery}
+            />
+          )}
+          <div className="settings-sections">
           {!status.enabled && (
             <section className="settings-section" id="agent-perm-disabled">
               <SettingRow
@@ -285,6 +297,7 @@ export function AgentPermissionsPage() {
               <p>ブラウザやほかのアプリのページからは使えません。変更は、AI エージェントが次に操作するときから反映されます（ツール一覧の更新には、エージェント側の再接続が必要な場合があります）。</p>
             </details>
           </section>
+          </div>
         </div>
       )}
     </section>

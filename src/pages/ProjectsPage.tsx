@@ -6,6 +6,7 @@ import { confirmAction } from "../confirm";
 import { popoverOpensUp } from "../popoverPlacement";
 import type { AvatarCard, UnityProject } from "../types";
 import { ProgressTrack, errorText } from "../ui";
+import { readViewState, writeViewState } from "../viewState";
 import {
   PROJECT_KIND_LABEL,
   type ProjectGroupMode,
@@ -29,11 +30,19 @@ export function ProjectsPage() {
   const { list, loading, error, reload, apply } = useUnityProjects();
   const bgSync = backgroundSyncProgress(progressBoard);
   const { open, opening } = useOpenUnityProject();
-  const [query, setQuery] = useState("");
-  const [kind, setKind] = useState<ProjectKindFilter>("all");
-  const [groupMode, setGroupMode] = useState<ProjectGroupMode>("recent");
+  const initialView = useMemo(
+    () => readViewState("projects", { query: "", kind: "all" as ProjectKindFilter, groupMode: "recent" as ProjectGroupMode, showHidden: false }),
+    [],
+  );
+  const [query, setQuery] = useState(initialView.query);
+  const [kind, setKind] = useState<ProjectKindFilter>(initialView.kind);
+  const [groupMode, setGroupMode] = useState<ProjectGroupMode>(initialView.groupMode);
   const [viewMode, setViewMode] = useState<ProjectViewMode>("list");
-  const [showHidden, setShowHidden] = useState(false);
+  const [showHidden, setShowHidden] = useState(initialView.showHidden);
+
+  useEffect(() => {
+    writeViewState("projects", { query, kind, groupMode, showHidden });
+  }, [query, kind, groupMode, showHidden]);
   const [allAvatars, setAllAvatars] = useState<AvatarCard[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
@@ -80,7 +89,6 @@ export function ProjectsPage() {
     };
   }, [openMenuId]);
 
-  const ownedAvatars = useMemo(() => allAvatars.filter((card) => card.owned), [allAvatars]);
   const avatarsById = useMemo(() => new Map(allAvatars.map((card) => [card.id, card])), [allAvatars]);
 
   const visibleBase = useMemo(
@@ -416,7 +424,7 @@ export function ProjectsPage() {
                   key={project.id}
                   project={project}
                   viewMode={viewMode}
-                  avatars={ownedAvatars}
+                  avatars={allAvatars}
                   avatarsById={avatarsById}
                   busy={busy === project.id}
                   opening={opening === project.id}
@@ -490,6 +498,8 @@ function ProjectEntry({
   const linkedIds = new Set(project.avatars.map((avatar) => avatar.id));
   // ワールドのプロジェクトはアバターに結び付けない。ワールドの商品の「Unityで開く」で、結び付けなしに候補になる。
   const linkable = project.kind === "world" ? [] : avatars.filter((avatar) => !linkedIds.has(avatar.id));
+  const ownedLinkable = linkable.filter((avatar) => avatar.owned);
+  const unownedLinkable = linkable.filter((avatar) => !avatar.owned);
   const modified = modifiedLabel(project.modified);
   const thumb = resolveProjectThumb(project, avatarsById);
   const hasCustomThumb = Boolean(project.thumbnailPath);
@@ -567,11 +577,24 @@ function ProjectEntry({
                   }}
                 >
                   <option value="">アバターを選ぶ…</option>
-                  {linkable.map((avatar) => (
-                    <option key={avatar.id} value={avatar.id}>
-                      {avatar.displayName}
-                    </option>
-                  ))}
+                  {ownedLinkable.length > 0 && (
+                    <optgroup label="所持アバター">
+                      {ownedLinkable.map((avatar) => (
+                        <option key={avatar.id} value={avatar.id}>
+                          {avatar.displayName}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {unownedLinkable.length > 0 && (
+                    <optgroup label="未所持アバター">
+                      {unownedLinkable.map((avatar) => (
+                        <option key={avatar.id} value={avatar.id}>
+                          {avatar.displayName}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                 </select>
               </div>
             ) : (
