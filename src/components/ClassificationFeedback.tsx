@@ -39,7 +39,7 @@ export function ClassificationFeedback() {
   return (
     <>
       <SettingRow id="settings-classification-feedback" label="対象" help="「その他」はカテゴリがその他の商品です。未分類はカテゴリが決まっていない商品です。">
-        <fieldset className="scope-choices" aria-label="書き出す対象">
+        <fieldset className="segment-control scope-choices" aria-label="書き出す対象">
           {SCOPES.map((choice) => (
             <label key={choice.value}>
               <input
@@ -49,20 +49,20 @@ export function ClassificationFeedback() {
                 checked={scope === choice.value}
                 onChange={() => setScope(choice.value)}
               />
-              {choice.label}
+              <span>{choice.label}</span>
             </label>
           ))}
         </fieldset>
       </SettingRow>
       <SettingRow
         label="分類改善用データ"
-        help="説明の先頭、手動で移した履歴、いま固定している分類を JSON にします。トークンやファイルの場所は含めません。"
+        help="説明の先頭、手動で移した履歴、いま固定している分類を JSON にします。認証コードやファイルの場所は含めません。"
       >
         <div className="inline-control">
-          <button className="button" type="button" disabled={busy} onClick={() => void run("save")}>
+          <button className="button secondary" type="button" disabled={busy} onClick={() => void run("save")}>
             分類改善用データを書き出す
           </button>
-          <button className="button" type="button" disabled={busy} onClick={() => void run("copy")}>
+          <button className="button secondary" type="button" disabled={busy} onClick={() => void run("copy")}>
             クリップボードにコピー
           </button>
         </div>

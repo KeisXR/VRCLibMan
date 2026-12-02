@@ -76,13 +76,13 @@ export function Pager({
   if (total <= pageSize) return null;
   return (
     <div className="row-actions pager">
-      <button className="button" type="button" disabled={offset === 0} onClick={() => onChange(Math.max(0, offset - pageSize))}>
+      <button className="button secondary" type="button" disabled={offset === 0} onClick={() => onChange(Math.max(0, offset - pageSize))}>
         前へ
       </button>
       <span className="meta">
         {offset + 1}〜{Math.min(offset + pageSize, total)} / {total} 件
       </span>
-      <button className="button" type="button" disabled={offset + pageSize >= total} onClick={() => onChange(offset + pageSize)}>
+      <button className="button secondary" type="button" disabled={offset + pageSize >= total} onClick={() => onChange(offset + pageSize)}>
         次へ
       </button>
     </div>

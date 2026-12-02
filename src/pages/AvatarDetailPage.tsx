@@ -35,6 +35,7 @@ import {
   useRemoteProductProbe,
 } from "../remoteProductProbe";
 import { confirmAction } from "../confirm";
+import { popoverOpensUp } from "../popoverPlacement";
 
 /** 統合の確認。統合元は消え、元に戻す操作は無い。 */
 export function mergeConfirmText(from: string, into: string): string {
@@ -473,9 +474,12 @@ function FileCheckButton({ boothId, kind }: { boothId: string; kind: FileCheckKi
 function AddAvatarItem({ avatarId, linkedIds }: { avatarId: string; linkedIds: ReadonlySet<string> }) {
   const { refresh, notify, fail } = useShell();
   const [open, setOpen] = useState(false);
+  const [openUp, setOpenUp] = useState(false);
   const [query, setQuery] = useState("");
   const [options, setOptions] = useState<ProductOption[]>([]);
   const [busy, setBusy] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -494,8 +498,32 @@ function AddAvatarItem({ avatarId, linkedIds }: { avatarId: string; linkedIds: R
     };
   }, [open, fail]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onOutside = (event: PointerEvent) => {
+      if (!containerRef.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      triggerRef.current?.focus();
+    };
+    document.addEventListener("pointerdown", onOutside);
+    document.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("pointerdown", onOutside);
+      document.removeEventListener("keydown", onKey, true);
+    };
+  }, [open]);
+
   useLayoutEffect(() => {
-    if (open) inputRef.current?.focus();
+    if (!open) return;
+    if (containerRef.current) {
+      setOpenUp(popoverOpensUp(containerRef.current.getBoundingClientRect(), window.innerHeight, 280));
+    }
+    inputRef.current?.focus();
   }, [open]);
 
   const visible = useMemo(() => {
@@ -527,9 +555,10 @@ function AddAvatarItem({ avatarId, linkedIds }: { avatarId: string; linkedIds: R
   }
 
   return (
-    <div className="avatar-add">
+    <div className="avatar-add" ref={containerRef}>
       <button
-        className="button"
+        ref={triggerRef}
+        className="button secondary"
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
@@ -537,12 +566,14 @@ function AddAvatarItem({ avatarId, linkedIds }: { avatarId: string; linkedIds: R
         アイテムを追加
       </button>
       {open && (
-        <div className="avatar-add-panel">
+        <div className={openUp ? "avatar-add-panel up" : "avatar-add-panel"} role="dialog" aria-label="アイテムを追加">
           <input
             ref={inputRef}
             className="search"
+            type="search"
             value={query}
             placeholder="商品を検索"
+            aria-label="追加する商品を検索"
             onChange={(event) => setQuery(event.target.value)}
           />
           <div className="picker">
@@ -603,6 +634,7 @@ function UnsupportedOutfits({
           </p>
           <input
             className="search"
+            type="search"
             aria-label="ほかの衣装を検索"
             placeholder="商品名・ショップ名・商品IDで検索"
             value={query}
@@ -624,7 +656,7 @@ function UnsupportedOutfits({
           </div>
           {matches.length > limit && (
             <button
-              className="button"
+              className="button secondary"
               type="button"
               onClick={() => setLimit((value) => value + 30)}
             >
@@ -755,7 +787,7 @@ export function ItemCard({
         <h3>
           {item.title}
           {item.classificationPinned && <span className="badge">手動</span>}
-          {item.editionUnset && <span className="badge" title={EDITION_UNSET_HINT}>対応版未設定</span>}
+          {item.editionUnset && <span className="badge attention" title={EDITION_UNSET_HINT}>対応版未設定</span>}
           {item.unpublished && <span className="badge">非公開</span>}
           {item.isFree && <span className="badge">無料</span>}
           {item.isAdult && <span className="badge adult">R-18</span>}
@@ -807,7 +839,7 @@ export function ItemCard({
               <p className="meta">リモートのフォルダを確認できません。接続してからもう一度開いてください。</p>
             )}
           {!hideFiles && remoteProbeStatus === "failed" && onRetryRemoteProbe && (
-            <button className="button" type="button" onClick={onRetryRemoteProbe}>
+            <button className="button secondary" type="button" onClick={onRetryRemoteProbe}>
               もう一度確認
             </button>
           )}
@@ -842,7 +874,7 @@ export function ItemCard({
           )}
         </div>
       </div>
-      <div className="row-actions"><button className="button" type="button" onClick={() => void openBoothLink(item.url)}>BOOTH</button><ExcludeProductButton boothId={item.boothId} title={item.title} category={item.category} genre={item.genre} classificationPinned={item.classificationPinned} /></div>
+      <div className="row-actions"><button className="button secondary" type="button" onClick={() => void openBoothLink(item.url)}>BOOTH</button><ExcludeProductButton boothId={item.boothId} title={item.title} category={item.category} genre={item.genre} classificationPinned={item.classificationPinned} /></div>
     </article>
   );
 }
@@ -993,7 +1025,7 @@ function DownloadRow({
         <span className="download-name">{file.filename}</span>
         {file.isNew ? <span className="badge new-file">新しいファイル</span> : null}
         {file.variation ? <span className="meta"> {file.variation}</span> : null}
-        <span className={status?.phase === "error" ? "meta warn-text" : `meta state-${file.state}`}>
+        <span className={status?.phase === "error" ? "meta error-text" : `meta state-${file.state}`}>
           {" "}
           {status ? downloadDetail(status) : placeLabelForFile(file, item, remoteProbeStatus)}
         </span>

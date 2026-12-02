@@ -398,11 +398,11 @@ function UnityOpenDialog({
         <p className="meta">渡すのは止めません。Unity の Import 画面で中身を確かめてから取り込めます。</p>
         <div className="row-actions">
           <button className="button primary" type="button" disabled={chosen.length === 0} onClick={onSendReviewed}>
-            {check.installed ? "もう一度渡す" : "渡す"}
+            {check.installed ? "もう一度 Unity に渡す" : "Unity に渡す"}
             {entries.length > 1 && chosen.length > 0 ? `（${chosen.length}件）` : ""}
           </button>
-          <button className="button" type="button" onClick={onClose}>
-            やめる
+          <button className="button secondary" type="button" onClick={onClose}>
+            キャンセル
           </button>
         </div>
       </>
@@ -425,7 +425,7 @@ function UnityOpenDialog({
           ))}
         </ul>
         <div className="row-actions">
-          <button className="button" type="button" onClick={onClose}>
+          <button className="button secondary" type="button" onClick={onClose}>
             閉じる
           </button>
         </div>
@@ -465,7 +465,7 @@ function UnityOpenDialog({
           <button className="button primary" type="button" disabled={chosen == null} onClick={onSendToTarget}>
             この Unity に渡す
           </button>
-          <button className="button" type="button" onClick={onClose}>
+          <button className="button secondary" type="button" onClick={onClose}>
             キャンセル
           </button>
         </div>
@@ -491,8 +491,8 @@ function UnityOpenDialog({
           <button className="button primary" type="button" onClick={onResume}>
             続きを Unity に渡す
           </button>
-          <button className="button" type="button" onClick={onClose}>
-            やめる
+          <button className="button secondary" type="button" onClick={onClose}>
+            キャンセル
           </button>
         </div>
       </>
@@ -502,7 +502,7 @@ function UnityOpenDialog({
     const destination = state.list.destination ?? "";
     body = (
       <>
-        <h2 id="unity-open-title">Unity に入れる</h2>
+        <h2 id="unity-open-title">Unity に渡すファイル</h2>
         <ul className="file-list unity-open-list">
           <li>
             <span className="download-name">{item.name}</span>
@@ -526,12 +526,12 @@ function UnityOpenDialog({
               <button className="button primary" type="button" onClick={onSettings}>
                 設定を開く
               </button>
-              <button className="button" type="button" onClick={() => onImport(state.entries, "system")}>
+              <button className="button secondary" type="button" onClick={() => onImport(state.entries, "system")}>
                 関連付けで開く
               </button>
             </>
           )}
-          <button className="button" type="button" onClick={onClose}>
+          <button className="button secondary" type="button" onClick={onClose}>
             キャンセル
           </button>
         </div>
@@ -553,10 +553,10 @@ function UnityOpenDialog({
           <button className="button primary" type="button" onClick={onSettings}>
             設定を開く
           </button>
-          <button className="button" type="button" onClick={() => onImport(state.entries, "system")}>
+          <button className="button secondary" type="button" onClick={() => onImport(state.entries, "system")}>
             関連付けで開く
           </button>
-          <button className="button" type="button" onClick={onClose}>
+          <button className="button secondary" type="button" onClick={onClose}>
             キャンセル
           </button>
         </div>
@@ -568,7 +568,7 @@ function UnityOpenDialog({
     const all = list.packages.map((item) => item.entry);
     body = (
       <>
-        <h2 id="unity-open-title">インポートする Unity パッケージ</h2>
+        <h2 id="unity-open-title">Unity に渡すパッケージを選ぶ</h2>
         <p className="meta">
           zip の中に {list.packages.length} 件あります。選んだものを順に 1 件ずつ Unity に渡します。Unity の Import 画面でそれぞれ確認してください。
         </p>
@@ -587,17 +587,17 @@ function UnityOpenDialog({
         {mode === "system" && <p className="meta warn-text">{state.missing ? UNITY_MISSING : UNITY_NOT_SET}</p>}
         <div className="row-actions">
           <button className="button primary" type="button" disabled={chosen.length === 0} onClick={() => onImport(chosen, mode)}>
-            選んだものをインポート{chosen.length ? `（${chosen.length}件）` : ""}
+            選んだものを Unity に渡す{chosen.length ? `（${chosen.length}件）` : ""}
           </button>
-          <button className="button" type="button" onClick={() => onImport(all, mode)}>
-            すべてインポート
+          <button className="button secondary" type="button" onClick={() => onImport(all, mode)}>
+            すべて Unity に渡す
           </button>
           {mode === "system" && (
-            <button className="button" type="button" onClick={onSettings}>
+            <button className="button secondary" type="button" onClick={onSettings}>
               設定を開く
             </button>
           )}
-          <button className="button" type="button" onClick={onClose}>
+          <button className="button secondary" type="button" onClick={onClose}>
             キャンセル
           </button>
         </div>

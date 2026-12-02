@@ -72,18 +72,18 @@ export function ExtensionInstructions({ collapsible = false }: { collapsible?: b
               >
                 {copied ? "コピーしました" : "パスをコピー"}
               </button>
-              <button className="button" type="button" onClick={() => void revealInFolder(pkg.path).catch((err: unknown) => setError(errorText(err)))}>
+              <button className="button secondary" type="button" onClick={() => void revealInFolder(pkg.path).catch((err: unknown) => setError(errorText(err)))}>
                 フォルダを開く
               </button>
             </>
           )}
           {pkg?.bundledVersion && (
-            <button className={installed ? "button" : "button secondary"} type="button" disabled={busy} onClick={() => void prepare()}>
+            <button className="button secondary" type="button" disabled={busy} onClick={() => void prepare()}>
               {installed ? "用意し直す" : "拡張機能を用意する"}
             </button>
           )}
         </div>
-        {error && <p className="note-strong" role="alert">{error}</p>}
+        {error && <p className="note-strong error-text" role="alert">{error}</p>}
       </div>
       <ol className="setup-steps">
         <li>
@@ -99,7 +99,7 @@ export function ExtensionInstructions({ collapsible = false }: { collapsible?: b
         以後はアプリを更新すると、このフォルダの拡張機能も同じ版に置き換わり、拡張機能が自分で読み込み直します。フォルダを移動・削除しないでください。
       </p>
       <button
-        className="button"
+        className="button secondary"
         type="button"
         onClick={() => void openExternal(EXTENSION_RELEASES_URL)}
       >
@@ -131,7 +131,7 @@ export function extensionReceiveText(link: ExtensionLink, state: IntegrationStat
     return { text: `拡張機能から受信しました（最終: ${receivedAt(state.extensionLastSeenAt)}${version}）`, received: true };
   }
   return {
-    text: "受信の準備ができています。まだ拡張機能から届いていません。拡張にコードを貼って保存すると「受信しました」に変わります。",
+    text: "受信の準備ができています。まだ拡張機能から届いていません。拡張機能のアイコンを押し、コードを貼って「接続する」を押すと「受信しました」に変わります。",
     received: false,
   };
 }
@@ -282,7 +282,7 @@ export function BoothImportSettings({
       </div>
       {!state && (
         <button
-          className="button"
+          className="button secondary"
           type="button"
           onClick={() =>
             void load().catch((err: unknown) => onFail(errorText(err)))
@@ -331,7 +331,7 @@ export function BoothImportSettings({
                   {copied ? "コピーしました" : "コードをコピー"}
                 </button>
                 <button
-                  className="button"
+                  className="button secondary"
                   type="button"
                   onClick={() => void regenerate()}
                 >

@@ -88,8 +88,9 @@ test("row actions read as buttons on product cards and purchase orders", () => {
   const row = detail.slice(detail.indexOf("function DownloadRow({"), detail.indexOf("\n}\n", detail.indexOf("function DownloadRow({")));
   assert.equal((row.match(/className="button secondary"/g) ?? []).length, 5, "every file-row action is a secondary button");
   const purchases = readFileSync("src/pages/PurchasesPage.tsx", "utf8");
-  const menu = purchases.slice(purchases.indexOf('<details className="purchase-order-menu">'), purchases.indexOf("</details>", purchases.indexOf('<details className="purchase-order-menu">')));
+  const menuStart = purchases.indexOf("purchase-order-menu");
+  const menu = purchases.slice(menuStart, purchases.indexOf("</details>", menuStart));
   assert.match(menu, /purchase-gift-select/, "the gift choice is folded into the order menu");
   const css = readFileSync("src/styles.css", "utf8");
-  assert.match(css, /\.purchase-order-menu > summary \{ list-style: none; padding: 3px 10px; border-radius: var\(--radius-sm\)/);
+  assert.match(css, /\.purchase-order-menu > summary \{ list-style: none; display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0; border-radius: var\(--radius-sm\)/);
 });

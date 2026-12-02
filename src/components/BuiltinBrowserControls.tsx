@@ -94,7 +94,7 @@ export function BuiltinBrowserImport() {
           ライブラリ全取得
         </button>
         <button
-          className="button"
+          className="button secondary"
           type="button"
           disabled={!walking}
           onClick={() => void api.cancelBoothLibrary().catch((err) => fail(errorText(err)))}
@@ -183,8 +183,7 @@ export function BuiltinBrowserAccessSettings() {
       <SettingRow
         id="settings-booth-interval"
         label="BOOTHへのアクセス間隔"
-        help="ライブラリ全取得・購入履歴の読み込み間隔です。短い間隔はアクセス制限やアカウントへの影響の可能性があります。高速設定でも制限を回避するものではありません。"
-        note="ログインと年齢確認は開いたブラウザで行います。インポート画面の「ライブラリ全取得」は商品情報だけを読み込み、ファイルはダウンロードしません。公開の商品情報は1件ずつ3秒以上あけて確認します。年齢制限の商品は確認しません。"
+        help="ライブラリ全取得・購入履歴の読み込み間隔です。短い間隔はアクセス制限やアカウントへの影響の可能性があります。"
       >
         <select
           aria-label="BOOTHへのアクセス間隔（ライブラリ全取得・購入履歴）"
@@ -197,6 +196,11 @@ export function BuiltinBrowserAccessSettings() {
           <option value={250}>0.25秒（高リスク）</option>
         </select>
       </SettingRow>
+      <details className="settings-details" id="settings-booth-interval-about">
+        <summary>読み込みの仕組みについて</summary>
+        <p>高速設定でもアクセス制限を回避するものではありません。ログインと年齢確認は開いたブラウザで行います。</p>
+        <p>インポート画面の「ライブラリ全取得」は商品情報だけを読み込み、ファイルはダウンロードしません。公開の商品情報は1件ずつ3秒以上あけて確認します。年齢制限の商品は確認しません。</p>
+      </details>
       <details className="settings-details" id="settings-browser-troubleshooting" onToggle={(event) => { if (event.currentTarget.open) void refreshLog(); }}>
         <summary>内蔵ブラウザのトラブルシューティング</summary>
         <div className="row-actions" style={{ marginTop: 12 }}>

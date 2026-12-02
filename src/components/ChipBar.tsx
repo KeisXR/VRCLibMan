@@ -1,10 +1,15 @@
-import { useLayoutEffect, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { horizontalWheelDelta, overflowEdges, revealScrollLeft } from "../scrollEdges";
+
+const reducedMotion = () =>
+  typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /**
  * A one-line strip of choices that stays at the top of the scrolling page (`.chip-bar`).
- * It scrolls sideways when the choices do not fit. Used for the genres of a narrow window and
- * meant for other section pickers too (see docs/design/README.md#チップ帯).
+ * It scrolls sideways when the choices do not fit, converts vertical wheel into horizontal scroll,
+ * and shows edge fades with `‹` / `›` buttons when items overflow (shared with `SettingsNav` via
+ * `scrollEdges.ts`, see docs/design/README.md#チップ帯).
  *
  * Children are links or buttons with `.chip-bar-item`; the current one has `.active` and
  * `aria-current`. An optional `.chip-bar-count` shows a count, `.chip-bar-sep` and
@@ -23,22 +28,113 @@ export function ChipBar({
   children: ReactNode;
 }) {
   const trackRef = useRef<HTMLDivElement>(null);
+  const [edges, setEdges] = useState({ start: false, end: false });
+
+  const updateEdges = useCallback(() => {
+    const track = trackRef.current;
+    if (!track) return;
+    const next = overflowEdges(true, track);
+    setEdges((current) => (current.start === next.start && current.end === next.end ? current : next));
+  }, []);
+
+  useEffect(() => {
+    const track = trackRef.current;
+    if (!track) return;
+    let frame = 0;
+    const raf =
+      typeof window.requestAnimationFrame === "function"
+        ? window.requestAnimationFrame.bind(window)
+        : (run: () => void) => window.setTimeout(run, 16);
+    const schedule = () => {
+      if (!frame) {
+        frame = raf(() => {
+          frame = 0;
+          updateEdges();
+        });
+      }
+    };
+    track.addEventListener("scroll", updateEdges, { passive: true });
+    window.addEventListener("resize", schedule);
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(schedule) : null;
+    observer?.observe(track);
+    schedule();
+    return () => {
+      track.removeEventListener("scroll", updateEdges);
+      window.removeEventListener("resize", schedule);
+      observer?.disconnect();
+      if (frame) {
+        if (typeof window.cancelAnimationFrame === "function") window.cancelAnimationFrame(frame);
+        else window.clearTimeout(frame);
+      }
+    };
+  }, [updateEdges]);
+
+  // 横にあふれた帯の上のホイールは、ページを縦に動かさず帯だけを横に動かす（SettingsNav と共通）。
+  useEffect(() => {
+    const track = trackRef.current;
+    if (!track) return;
+    const onWheel = (event: WheelEvent) => {
+      const delta = horizontalWheelDelta(event, track);
+      if (delta === null) return;
+      event.preventDefault();
+      track.scrollLeft += delta;
+    };
+    track.addEventListener("wheel", onWheel, { passive: false });
+    return () => track.removeEventListener("wheel", onWheel);
+  }, []);
 
   useLayoutEffect(() => {
     const track = trackRef.current;
     if (!track) return;
     const active = track.querySelector<HTMLElement>(".chip-bar-item.active");
-    if (!active) return;
-    const start = active.offsetLeft - track.offsetLeft;
-    const end = start + active.offsetWidth;
-    if (start < track.scrollLeft) track.scrollLeft = Math.max(0, start - 8);
-    else if (end > track.scrollLeft + track.clientWidth) track.scrollLeft = end - track.clientWidth + 8;
-  }, [activeKey]);
+    if (active) {
+      const left = active.offsetLeft - track.offsetLeft;
+      const goal = revealScrollLeft({ left, width: active.offsetWidth }, track, 36);
+      if (goal !== null) track.scrollLeft = goal;
+    }
+    updateEdges();
+  }, [activeKey, children, updateEdges]);
+
+  const page = (direction: 1 | -1) => {
+    const track = trackRef.current;
+    if (!track) return;
+    const left = track.scrollLeft + direction * Math.max(80, track.clientWidth * 0.7);
+    if (typeof track.scrollTo === "function") {
+      track.scrollTo({ left, behavior: reducedMotion() ? "instant" : "smooth" });
+    } else {
+      track.scrollLeft = left;
+    }
+  };
 
   return (
-    <nav className={className ? `chip-bar ${className}` : "chip-bar"} aria-label={label}>
+    <nav
+      className={className ? `chip-bar ${className}` : "chip-bar"}
+      aria-label={label}
+      data-more-start={edges.start ? "" : undefined}
+      data-more-end={edges.end ? "" : undefined}
+    >
       <div className="chip-bar-track" ref={trackRef}>
+        <button
+          className="chip-bar-more start"
+          type="button"
+          tabIndex={-1}
+          aria-label="前の項目を表示"
+          hidden={!edges.start}
+          onClick={() => page(-1)}
+        >
+          <span aria-hidden="true">‹</span>
+        </button>
         {children}
+        <button
+          className="chip-bar-more end"
+          type="button"
+          tabIndex={-1}
+          aria-label="続きの項目を表示"
+          hidden={!edges.end}
+          onClick={() => page(1)}
+        >
+          <span aria-hidden="true">›</span>
+        </button>
       </div>
     </nav>
   );

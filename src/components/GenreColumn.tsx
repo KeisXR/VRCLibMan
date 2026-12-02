@@ -122,17 +122,23 @@ export function GenreRail({
   other,
   collapsed,
   onToggle,
+  heading = "ジャンル",
+  hint,
+  ariaLabel = "ジャンル",
 }: {
   entries: GenreEntry[];
   other?: GenreOtherGroup | null;
   collapsed: boolean;
   onToggle: () => void;
+  heading?: string;
+  hint?: string;
+  ariaLabel?: string;
 }) {
   const toggleLabel = collapsed ? "ジャンル列を開く" : "ジャンル列を閉じる";
   return (
-    <aside className={collapsed ? "genre-rail collapsed" : "genre-rail"} aria-label="ジャンル" data-collapsed={collapsed ? "true" : "false"}>
+    <aside className={collapsed ? "genre-rail collapsed" : "genre-rail"} aria-label={ariaLabel} data-collapsed={collapsed ? "true" : "false"}>
       <header className="genre-rail-head">
-        <h2>ジャンル</h2>
+        <h2>{heading}</h2>
         <button
           type="button"
           className="genre-rail-toggle"
@@ -145,6 +151,7 @@ export function GenreRail({
           <GenreToggleIcon collapsed={collapsed} />
         </button>
       </header>
+      {hint && <p className="genre-rail-hint">{hint}</p>}
       <nav id="genre-rail-nav" className="genre-rail-nav">
         {entries.map(({ key, ...entry }) => (
           <GenreTarget key={key} {...entry} className="genre-link" compact={collapsed} />
@@ -246,9 +253,18 @@ export function GenreColumn({ collapsed, onToggle }: { collapsed: boolean; onTog
   return <GenreRail entries={entries} other={other} collapsed={collapsed} onToggle={onToggle} />;
 }
 
-/** The genre column of the avatar detail page. */
+/** The genre column of the avatar detail page (in-page table of contents). */
 export function AvatarGenreColumn({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void }) {
   const { entries } = useAvatarGenreEntries();
-  return <GenreRail entries={entries} collapsed={collapsed} onToggle={onToggle} />;
+  return (
+    <GenreRail
+      entries={entries}
+      collapsed={collapsed}
+      onToggle={onToggle}
+      heading="ジャンル目次"
+      hint="見出しへ移動"
+      ariaLabel="ジャンルの目次"
+    />
+  );
 }
 

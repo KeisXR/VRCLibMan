@@ -90,11 +90,11 @@ function PromptBox({
             更新する
           </button>
           {others > 0 && (
-            <button className="button" type="button" onClick={onUpdateAll}>
+            <button className="button secondary" type="button" onClick={onUpdateAll}>
               すべて更新する（{others + 1}件）
             </button>
           )}
-          <button className="button" type="button" onClick={onClose}>
+          <button className="button secondary" type="button" onClick={onClose}>
             閉じる
           </button>
         </div>

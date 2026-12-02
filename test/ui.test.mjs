@@ -127,7 +127,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
         assert.ok(wizard().querySelector(".badge.recommend"), "the built-in browser is marked as recommended");
         assert.ok(wizard().querySelector(".import-mark.yes") && wizard().querySelector(".import-mark.no"), "the table shows what each method can and cannot do");
         assert.equal(wizard().querySelector(".import-mark.no").getAttribute("aria-label"), "できない", "the marks are announced, not only drawn");
-        assert.match(wizard().querySelector("tr.is-emphasis").textContent, /ログイン状態をアプリに保存しない/, "the login row is emphasized");
+        assert.match(wizard().querySelector("tr.is-emphasis").textContent, /普段のブラウザのログインだけで使う/, "the login row is emphasized");
         assert.ok(!wizard().textContent.includes("開いた商品ページ"));
         // 内蔵ブラウザは、確かめる画面に保存するものと注意を出す。キャンセルは選んだことにしない。
         await click(radio("内蔵ブラウザ", wizard()));
@@ -259,7 +259,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
           stopped = true;
           finish({ processed: 1, cancelled: true, boothSettled: 0, ruleFilled: 1 });
         };
-        await click(button("中断"));
+        await click(button("中止"));
         assert.ok(stopped);
         await wait(() => !button("すべて再分類").disabled);
         api.extractProducts = async () => ({
@@ -364,8 +364,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       assert.equal(document.getElementById("settings-library").hidden, false, "initial category is visible");
       assert.equal(document.getElementById("settings-unity").hidden, true, "inactive categories stay hidden");
       const debug = document.getElementById("settings-debug");
-      assert.equal(debug.tagName, "DETAILS");
-      assert.ok(!debug.hasAttribute("open"));
+      assert.equal(debug.tagName, "SECTION");
       for (const name of ["初期データを追加", "対応表を再適用"]) {
         assert.ok(button(name, debug), `maintenance lives in debug: ${name}`);
         assert.equal(button(name, document.getElementById("settings-data")), undefined);
@@ -376,9 +375,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       await click(buttons.find((node) => node.textContent === "デバッグ"));
       assert.equal(debug.hidden, false, "selecting debug shows it");
       assert.equal(document.getElementById("settings-library").hidden, true, "previous category hides");
-      assert.ok(debug.hasAttribute("open"), "jumping to debug opens it");
       assert.equal(nav.querySelector("[aria-current]").textContent, "デバッグ");
-      debug.removeAttribute("open");
     });
 
     await t.test("settings design section picks avatar hero size without restoring Liquid", async () => {
@@ -443,7 +440,8 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       assert.match(details.querySelector("summary").textContent, /強制ダークモードについて/);
       details.open = true;
       assert.match(details.textContent, /再起動は要りません/);
-      assert.match(details.textContent, /未検証/);
+      assert.match(details.textContent, /環境やサイトの作りによっては色味が異なる場合があります/);
+      assert.doesNotMatch(details.textContent, /未検証|実機未確認/);
       const setChecked = async (node, value) => {
         await act(async () => {
           node.checked = value;
@@ -535,10 +533,9 @@ test("setup, import and version flows with synthetic local data", async (t) => {
 
     await t.test("debug export copies classification feedback without secrets", async () => {
       await route("#/settings");
-      await wait(() => document.querySelector("details.debug-section"));
-      const details = document.querySelector("details.debug-section");
-      assert.equal(details.hasAttribute("open"), false);
-      assert.ok(details.querySelector("summary").textContent.includes("デバッグ"));
+      await wait(() => document.querySelector("section.debug-section"));
+      const details = document.querySelector("section.debug-section");
+      assert.ok(details.querySelector("header h2").textContent.includes("デバッグ"));
       assert.ok(button("分類改善用データを書き出す", details));
       assert.ok(button("クリップボードにコピー", details));
       const scope = details.querySelector(".scope-choices");

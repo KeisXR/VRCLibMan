@@ -22,9 +22,9 @@
 
   /* 文字 */
   --text: #20222b;
-  --text-secondary: #858995;
+  --text-secondary: #686c78;    /* 補足・未選択のナビやタブ。白地で約 5.2:1、--bg で約 4.8:1、--sidebar で約 4.5:1 */
   --avatar-hero-sub: #5d616c;
-  --text-note: #5d616c;         /* 操作の結果・前提条件・失敗の説明（.note-strong）。白地で約 6.2:1 */
+  --text-note: #4e525d;         /* 操作の結果・前提条件・失敗の説明（.note-strong）。白地で約 7.8:1、--bg で約 7.2:1 */
   --muted: var(--text-secondary);
   --faint: #a0a4ae;             /* 件数ゼロ・小見出し・欠けている状態 */
 
@@ -44,7 +44,7 @@
   /* 線・ホバー・影・トグル */
   --line: #e9eaf0;
   --border: #e9eaf0;
-  --control-border: #d4d7e0;    /* 副ボタン・設定入力欄の控えめな枠線 */
+  --control-border: #d4d7e0;    /* 副ボタン・全画面の単独入力欄・選択欄の控えめな枠線 */
   --hover: #f4f5f8;
   --row-hover: rgba(32, 34, 43, 0.028);
   --toggle-border: #6d7280;     /* WinUI 3 調トグルの OFF 枠 */

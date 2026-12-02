@@ -64,6 +64,53 @@ export function SettingsPage() {
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [loadingSettings, setLoadingSettings] = useState(true);
   const [loadErrors, setLoadErrors] = useState<Record<string, string>>({});
+  const [knowledgeDirty, setKnowledgeDirty] = useState(false);
+  const knowledgeDiscardRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    if (activeCategory !== "settings-knowledge" || !knowledgeDirty) {
+      nav.setBeforeLeave(null);
+      return;
+    }
+    nav.setBeforeLeave(async () => {
+      const ok = await confirmAction("対応表に保存していない変更があります。破棄して移動しますか？");
+      if (ok) {
+        knowledgeDiscardRef.current?.();
+        setKnowledgeDirty(false);
+      }
+      return ok;
+    });
+    return () => { nav.setBeforeLeave(null); };
+  }, [nav, activeCategory, knowledgeDirty]);
+
+  useEffect(() => {
+    if (!knowledgeDirty) return;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    const onClickCapture = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      const link = target?.closest?.("a[href]") as HTMLAnchorElement | null;
+      if (!link) return;
+      const href = link.getAttribute("href") ?? "";
+      if (!href.startsWith("#/") || href === "#/settings" || href === window.location.hash) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void (async () => {
+        if (!await confirmAction("対応表に保存していない変更があります。破棄して移動しますか？")) return;
+        knowledgeDiscardRef.current?.();
+        setKnowledgeDirty(false);
+        window.location.hash = href;
+      })();
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    document.addEventListener("click", onClickCapture, true);
+    return () => {
+      window.removeEventListener("beforeunload", onBeforeUnload);
+      document.removeEventListener("click", onClickCapture, true);
+    };
+  }, [knowledgeDirty]);
 
   useEffect(() => {
     if (!settings?.remoteAutoSync) return;
@@ -199,13 +246,24 @@ export function SettingsPage() {
   const isHidden = (id: string) => searching || activeCategory !== id;
   const heroChoice = settings ? normalizeAvatarHero(settings.avatarHero) : "large";
   const heroHelp = AVATAR_HERO_CHOICES.find((choice) => choice.value === heroChoice)?.help;
-  const saveStateNode = settings ? (
-    <p
-      className={savePhase === "error" ? "settings-save-state warn-text" : "settings-save-state meta"}
-      role="status"
-      aria-live="polite"
-    >
-      {savePhase === "saving" ? "保存中…" : savePhase === "error" ? "未保存の設定があります" : "自動保存済み"}
+  const saveState = (() => {
+    if (!settings) return null;
+    if (savePhase === "saving") return { text: "保存中…", tone: "meta" };
+    if (savePhase === "error") return { text: "未保存の設定があります", tone: "error-text" };
+    if (!searching && activeCategory === "settings-knowledge") {
+      return knowledgeDirty
+        ? { text: "未保存の変更があります", tone: "warn-text" }
+        : { text: "「保存」ボタンで確定します", tone: "meta" };
+    }
+    if (!searching && activeCategory === "settings-debug") return null;
+    if (!searching && (activeCategory === "settings-asset-updates" || activeCategory === "settings-unity")) {
+      return { text: "変更はすぐに反映されます", tone: "meta" };
+    }
+    return { text: "自動保存済み", tone: "meta" };
+  })();
+  const saveStateNode = saveState ? (
+    <p className={`settings-save-state ${saveState.tone}`} role="status" aria-live="polite">
+      {saveState.text}
     </p>
   ) : null;
 
@@ -400,7 +458,7 @@ export function SettingsPage() {
                   <summary>強制ダークモードについて</summary>
                   <p>開いているページにはすぐに反映されます。設定を変えたあと別のページへ移ると、読み込みが終わるまで元の色が一瞬見えることがあります。そのときはそのページを再読み込みすると、すぐに暗い表示になります。再起動は要りません。</p>
                   <p>ログインや入力は操作できます。ログイン状態は変わりません。画像・動画・キャンバスは元の色のままです。色の付いた文字やボタンは明るさも色相も反転します。画像に白い背景が含まれているとその部分は明るく残ります。CSS で指定した背景画像は色が反転することがあります。</p>
-                  <p>Windows・macOS・Linux で同じ方法を使います。Windows の WebView2 での見た目は実機未確認です。macOS と Linux も未検証です。</p>
+                  <p>Windows・macOS・Linux で同じ仕組みを使っています。環境やサイトの作りによっては色味が異なる場合があります。</p>
                 </details>
               )}
               {settings.builtinBrowser && (
@@ -555,7 +613,16 @@ export function SettingsPage() {
                 <h2>対応表を編集</h2>
                 <p>アバターの別名と共通素体を編集します。変更は「保存」ボタンで確定します。</p>
               </header>
-              {knowledge ? <KnowledgeEditor knowledge={knowledge} onChanged={refresh} notify={notify} fail={fail} /> : <p className="section-body meta">対応表を読み込んでから編集できます。</p>}
+              {knowledge ? (
+                <KnowledgeEditor
+                  knowledge={knowledge}
+                  onChanged={refresh}
+                  notify={notify}
+                  fail={fail}
+                  onDirtyChange={setKnowledgeDirty}
+                  discardRef={knowledgeDiscardRef}
+                />
+              ) : <p className="section-body meta">対応表を読み込んでから編集できます。</p>}
             </section>
 
             <section
@@ -646,16 +713,16 @@ export function SettingsPage() {
               </details>
             </section>
 
-            <details
+            <section
               className="settings-section debug-section"
               id="settings-debug"
               data-settings-category="settings-debug"
               hidden={isHidden("settings-debug")}
             >
-              <summary>
-                <span className="debug-summary-title">デバッグ</span>
-                <span className="debug-summary-help">分類ルールの改善に渡すデータです。普段は閉じておきます。</span>
-              </summary>
+              <header>
+                <h2>デバッグ</h2>
+                <p>分類ルールの改善に使うデータ書き出しとメンテナンス操作です。</p>
+              </header>
               <ClassificationFeedback />
               <SettingRow id="settings-maintenance" label="メンテナンス" help="不足している初期データの追加や、商品の対応アバターの見直しを行います。通常は更新・編集時に自動で見直します。">
                 <div className="inline-control">
@@ -663,11 +730,11 @@ export function SettingsPage() {
                   <button className="button secondary" type="button" onClick={() => void reresolve()}>対応表を再適用</button>
                 </div>
               </SettingRow>
-            </details>
+            </section>
           </div>
         </div>
       )}
-      {saveError && <p className="settings-status warn-text" role="alert">設定を保存できませんでした。{saveError}</p>}
+      {saveError && <p className="settings-status error-text" role="alert">設定を保存できませんでした。{saveError}</p>}
       {status && <p className="settings-status">{status}</p>}
     </section>
   );
