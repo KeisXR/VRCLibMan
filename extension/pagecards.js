@@ -27,7 +27,7 @@
     try {
       const result = await act.send({ type: "open-in-app", id: String(boothId) });
       const text = result?.ok
-        ? "VRCLibMan でこの商品を開きました。ウィンドウが前に出ないときは、タスクバーの VRCLibMan を押してください。"
+        ? "VRCLibMan でこの商品を開きました。ウィンドウが前に出ないときは、タスクバー（Mac では Dock）の VRCLibMan を押してください。"
         : result?.error || "アプリで開けませんでした";
       act.say(text, result?.ok ? "good" : "warn", target === "files" ? { target: "files", fileId } : "item");
     } finally {
@@ -101,7 +101,7 @@
       },
     });
     return h("section", { class: "card" },
-      h("span", { class: "title", text: "アプリとつなぐ" }),
+      h("span", { class: "title", text: "VRCLibMan に接続する" }),
       h("p", { class: `note ${hasToken ? "warn" : ""}`, text: status.message }),
       input,
       h("button", { class: "btn primary block", type: "button", text: "接続する", on: { click: () => onSave?.(input.value) } }),
@@ -199,7 +199,7 @@
         action = h("button", {
           class: "btn secondary small",
           type: "button",
-          text: busy ? "開始中…" : started ? "取得待ち" : "取得",
+          text: busy ? "取得を始めています…" : started ? "取得中" : "取得",
           disabled: busy || started,
           on: {
             click: async () => {
@@ -267,8 +267,19 @@
     );
   }
 
+  // 取得を始めたあと、ブラウザで取り消したり失敗したりすると background が記録を消す。
+  // 記録が無くなったファイルは「取得」に戻す（started は画面が覚えている取得中のファイルの ID）。
+  function forgetEndedDownloads(started, intents) {
+    if (!started) return;
+    const active = new Set((intents || []).map((row) => String(row.file?.downloadableId || "")));
+    for (const id of [...started]) {
+      if (!active.has(id)) started.delete(id);
+    }
+  }
+
   root.VrcLibManPageCards = {
     pageFiles,
+    forgetEndedDownloads,
     openInApp,
     purchaseLines,
     pageCountLine,

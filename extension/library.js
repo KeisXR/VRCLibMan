@@ -347,7 +347,7 @@
           h("button", {
             class: "btn secondary small",
             type: "button",
-            text: "絞り込みをクリア",
+            text: "絞り込みを外す",
             on: {
               click: () => {
                 state.filter = "";
@@ -402,9 +402,12 @@
       if (scope === state.scope) return;
       state.scope = scope;
       state.sections = null;
-      // アバターや一覧を切り替えたときに古い検索文字が残留しないようにクリアする。
-      state.filter = "";
-      filterInput.value = "";
+      // 本人がアバターや一覧を切り替えたときだけ、古い絞り込みを外す
+      // （ページを移ったときの自動の切り替えでは、打っている途中の文字を消さない）。
+      if (byUser) {
+        state.filter = "";
+        filterInput.value = "";
+      }
       renderRail();
       renderList();
       if (state.reachable && state.avatars) loadItems();

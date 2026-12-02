@@ -140,7 +140,7 @@ async function popupHarness({ stored = {}, tab = { id: 1, url: "https://booth.pm
 test("without a code the popup only offers pairing; a rejected code says how to fix it", async () => {
   const unpaired = await popupHarness({ stored: { pairingToken: "" }, connection: { hasToken: false, status: null } });
   assert.equal(unpaired.chip(), "未接続");
-  assert.match(unpaired.text(), /アプリとつなぐ/);
+  assert.match(unpaired.text(), /VRCLibMan に接続する/);
   assert.deepEqual(unpaired.buttons(), ["接続する"]);
   assert.equal(unpaired.document.querySelector("#footer").hidden, true);
   const rejected = await popupHarness({ connection: { hasToken: true, status: 401 } });
@@ -182,7 +182,7 @@ test("on an item page the popup shows the product's state, one send action and t
   // Until the app answers, the state is unknown and the button only names the destination,
   // and paired-offline also offers immediate JSON save without waiting 8 seconds.
   const waiting = await popupHarness({ products: [product], connection: { hasToken: true, status: null } });
-  assert.deepEqual(waiting.buttons().slice(0, 2), ["VRCLibMan に送る", "このページを JSON として保存"]);
+  assert.deepEqual(waiting.buttons().slice(0, 2), ["VRCLibMan に送る", "このページの商品情報をファイルに保存"]);
   // Popup shows purchase date / order link on item pages and missing count on library pages.
   const withPurchase = await popupHarness({
     products: [product],

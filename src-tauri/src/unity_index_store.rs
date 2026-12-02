@@ -1218,6 +1218,56 @@ fn indexed_source<'a>(source: &Path, stored: impl Iterator<Item = &'a str>) -> O
 
 const SAME_FILE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// このプロジェクトを最後まで調べた新しい結果があるか（調べていない・古い・途中まで、のどれでもない）。
+pub(crate) fn scan_usable(connection: &Connection, project_id: &str) -> Result<bool, String> {
+    let usable: Option<bool> = sql(connection
+        .query_row(
+            "SELECT complete = 1 AND stale = 0 FROM project_scans WHERE project_id = ?1",
+            params![project_id],
+            |row| row.get(0),
+        )
+        .optional())?;
+    Ok(usable == Some(true))
+}
+
+/// 選んだパッケージについて、`package_needs` が「足りないもの」を確かめられるか。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NeedsKnown {
+    /// 確かめられる（無いと言えば、本当に無い）。
+    Checked,
+    /// このプロジェクトを調べていない・古い・途中までしか調べられなかった。
+    ProjectUnknown,
+    /// 選んだパッケージの中身をまだ読んでいない（索引に無い・読めなかった）。
+    PackageUnknown,
+}
+
+/// `package_needs` の結果を信じてよいか。プロジェクトの結果が新しく、選んだパッケージをすべて索引で読めているときだけ
+/// `Checked`（`package_needs` は知らないパッケージについて「足りないもの無し」を返すため、区別する）。
+pub(crate) fn needs_known(
+    connection: &Connection,
+    project_id: &str,
+    source: &Path,
+    entries: &[String],
+) -> Result<NeedsKnown, String> {
+    if !scan_usable(connection, project_id)? {
+        return Ok(NeedsKnown::ProjectUnknown);
+    }
+    if entries.is_empty() {
+        return Ok(NeedsKnown::PackageUnknown);
+    }
+    let found = package_ids(connection, source, entries)?;
+    Ok(
+        if entries
+            .iter()
+            .all(|entry| found.iter().any(|(_, known, _)| known == entry))
+        {
+            NeedsKnown::Checked
+        } else {
+            NeedsKnown::PackageUnknown
+        },
+    )
+}
+
 /// 選んだパッケージが外に必要としていて、このプロジェクトに無かったもの（持ち主ごとの参照の数）。
 /// 調べていない・古い・途中までしか歩けなかったときは `None`（足りないと言わない）。
 /// `project_vpm` はいまのプロジェクトの `vpm-manifest.json` の名前と版。
@@ -1228,14 +1278,7 @@ pub(crate) fn package_needs(
     entries: &[String],
     project_vpm: &[(String, String)],
 ) -> Result<Option<Vec<(NeedOwner, usize)>>, String> {
-    let usable: Option<bool> = sql(connection
-        .query_row(
-            "SELECT complete = 1 AND stale = 0 FROM project_scans WHERE project_id = ?1",
-            params![project_id],
-            |row| row.get(0),
-        )
-        .optional())?;
-    if usable != Some(true) {
+    if !scan_usable(connection, project_id)? {
         return Ok(None);
     }
     let mut missing = sql(connection.prepare(
@@ -1665,6 +1708,10 @@ mod tests {
             package_needs(&f.connection, "p1", &cloth, &entries, &[]).unwrap(),
             None
         );
+        assert_eq!(
+            needs_known(&f.connection, "p1", &cloth, &entries).unwrap(),
+            NeedsKnown::ProjectUnknown
+        );
         let vpm = vec![("jp.lilxyzw.liltoon".to_string(), "2.4.1".to_string())];
         scan_project(&mut f.connection, "p1", &f.project, &vpm).unwrap();
         let lil = NeedOwner::Vpm("jp.lilxyzw.liltoon".into());
@@ -1695,23 +1742,39 @@ mod tests {
             package_needs(&f.connection, "p1", &cloth, &entries, &[]).unwrap(),
             Some(vec![(lil, 1)])
         );
+        assert_eq!(
+            needs_known(&f.connection, "p1", &cloth, &entries).unwrap(),
+            NeedsKnown::Checked
+        );
         // 渡したあと（古い結果）と、知らないファイルについては言わない。
         mark_project_stale(&f.connection, "p1").unwrap();
         assert_eq!(
             package_needs(&f.connection, "p1", &cloth, &entries, &[]).unwrap(),
             None
         );
-        scan_project(&mut f.connection, "p1", &f.project, &vpm).unwrap();
+        // 古い結果では確かめられない（Unity の窓が警告なしに Import 画面を開かないように）。
         assert_eq!(
-            package_needs(
-                &f.connection,
-                "p1",
-                &f.library.join("x.unitypackage"),
-                &entries,
-                &[]
-            )
-            .unwrap(),
+            needs_known(&f.connection, "p1", &cloth, &entries).unwrap(),
+            NeedsKnown::ProjectUnknown
+        );
+        scan_project(&mut f.connection, "p1", &f.project, &vpm).unwrap();
+        let unknown = f.library.join("x.unitypackage");
+        assert_eq!(
+            package_needs(&f.connection, "p1", &unknown, &entries, &[]).unwrap(),
             Some(Vec::new())
+        );
+        // 知らないファイルは「足りないもの無し」と出るが、確かめられたとはしない。
+        assert_eq!(
+            needs_known(&f.connection, "p1", &unknown, &entries).unwrap(),
+            NeedsKnown::PackageUnknown
+        );
+        assert_eq!(
+            needs_known(&f.connection, "p1", &cloth, &[]).unwrap(),
+            NeedsKnown::PackageUnknown
+        );
+        assert_eq!(
+            needs_known(&f.connection, "p1", &cloth, &entries).unwrap(),
+            NeedsKnown::Checked
         );
     }
 

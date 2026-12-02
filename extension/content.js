@@ -24,6 +24,10 @@
       --icon-hover: #f4f5f8;
       --line-accent: #a6361f;
       --shadow: 0 4px 16px rgba(0, 0, 0, 0.06);
+      /* 背景を持たない印（.chip・.status）は BOOTH のページ地（白）に直接載るので、ダークでも変えない。 */
+      --on-page-secondary: #858995;
+      --on-page-good: #2f6f4e;
+      --on-page-warn: #8a6a12;
       font: 12px/1.5 -apple-system, system-ui, "Segoe UI", "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", "Meiryo", sans-serif;
       color: var(--text);
     }
@@ -46,16 +50,16 @@
     }
     :host([data-inline]) { display: inline-flex; vertical-align: middle; margin-left: 8px; }
     .wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 6px 0 2px; }
-    .chip { display: inline-flex; align-items: center; border: 1px solid currentColor; border-radius: 9999px; padding: 0 7px; font-size: 11px; line-height: 1.7; white-space: nowrap; color: var(--text-secondary); }
-    .chip.good { color: var(--good); }
-    .chip.warn { color: var(--warn); }
+    .chip { display: inline-flex; align-items: center; border: 1px solid currentColor; border-radius: 9999px; padding: 0 7px; font-size: 11px; line-height: 1.7; white-space: nowrap; color: var(--on-page-secondary); }
+    .chip.good { color: var(--on-page-good); }
+    .chip.warn { color: var(--on-page-warn); }
     .badge { display: inline-flex; align-items: center; border-radius: 9999px; background: var(--badge-bg); color: var(--text-note); padding: 0 7px; font-size: 11px; line-height: 1.85; white-space: nowrap; }
     .btn { font: inherit; font-size: 12px; color: var(--text); background: var(--surface-secondary); border: 0; box-shadow: inset 0 0 0 1px var(--line); border-radius: 10px; padding: 3px 10px; white-space: nowrap; cursor: pointer; }
     .btn:hover { background: var(--hover); }
     .btn:disabled { opacity: 0.45; cursor: default; }
     .btn:focus-visible, .icon:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
-    .status { font-size: 11.5px; color: var(--warn); margin-left: 6px; }
-    .status.good { color: var(--good); }
+    .status { font-size: 11.5px; color: var(--on-page-warn); margin-left: 6px; }
+    .status.good { color: var(--on-page-good); }
     .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; background: var(--surface); color: var(--text); border-radius: 12px; box-shadow: var(--shadow), inset 0 0 0 1px var(--line); padding: 6px 8px 6px 10px; margin: 12px 0; font-size: 13px; }
     .bar label { color: var(--text-note); font-size: 12px; }
     .bar-note { color: var(--text-secondary); font-size: 11.5px; }
@@ -294,7 +298,7 @@
       label.htmlFor = select.id;
       const status = el("span", "grow");
       status.setAttribute("role", "status");
-      const note = el("span", "bar-note", "未登録・対応不明の商品は表示したままにします");
+      const note = el("span", "bar-note", "対応が分かる商品だけを絞り込みます。未登録や対応が分からない商品はそのまま表示します");
       const again = el("button", "icon");
       again.type = "button";
       again.setAttribute("aria-label", "状態を更新");

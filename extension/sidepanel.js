@@ -344,7 +344,7 @@ function historyRows() {
     let counts;
     if (entry.kind === "purchases") counts = `${entry.pages || 0} ページ、新しい注文 ${entry.added || 0} 件、詳細 ${entry.details || 0} 件`;
     else if (entry.kind === "checkout") counts = `商品 ${entry.products || 0} 件`;
-    else if (entry.saved) counts = `${entry.products || 0} 件を JSON に保存`;
+    else if (entry.saved) counts = `${entry.products || 0} 件の情報をファイルに保存`;
     else counts = [entry.pages ? `${entry.pages} ページ` : "", `追加 ${entry.inserted ?? 0} 件、更新 ${entry.updated ?? 0} 件`].filter(Boolean).join("、");
     return h("div", { class: "item" },
       h("div", { class: "file" }, h("b", { text: label }), h("span", { class: "num", text: `${shared.formatTime(entry.at)}・${counts}` })),
@@ -511,6 +511,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
   if (area === "local") {
     for (const [key, change] of Object.entries(changes)) state.stored[key] = change.newValue;
+    if (changes.downloadIntents) cards.forgetEndedDownloads(state.startedDownloads, changes.downloadIntents.newValue);
     if (changes.followPageAvatar) library.setFollow(changes.followPageAvatar.newValue !== false);
     if (changes.pairingToken) refreshConnection();
     if (changes.importHistory || changes.downloadLog) libraryChanged();

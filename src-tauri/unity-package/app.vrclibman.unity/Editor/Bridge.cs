@@ -317,6 +317,11 @@ namespace VRCLibMan.Editor
         public bool installed;
         public NeedItem[] missing;
         public BundledItem[] bundled;
+        // 足りないものを確かめられたか（プロジェクトを調べた新しい結果があり、ファイルの中身も分かっている）。
+        // 古い VRCLibMan はこの欄を返さないので偽と読まれ、確認画面で止まる側に倒れる。
+        public bool @checked;
+        // 確かめられなかったわけ: "project"（調べていない・古い）、"package"（ファイルの中身をまだ調べていない）。
+        public string uncheckedReason;
     }
 
     [Serializable]

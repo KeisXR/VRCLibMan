@@ -992,8 +992,32 @@ pub(crate) fn prepare_packages_taking(
     let (library, remote) = library_roots(app)?;
     let cache_root = unity_cache_root(app)?;
     let folder = unity_loose_folder(app, booth_id);
+    prepare_packages_in(
+        &library,
+        &remote,
+        &cache_root,
+        &folder,
+        path,
+        entries,
+        booth_id,
+        taken,
+    )
+}
+
+/// `prepare_packages_taking` の中身。ライブラリ・リモート・取り出し先・単体のファイルを入れるフォルダを受け取る。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_packages_in(
+    library: &str,
+    remote: &str,
+    cache_root: &std::path::Path,
+    folder: &str,
+    path: &str,
+    entries: &[String],
+    booth_id: Option<&str>,
+    taken: &mut Vec<String>,
+) -> Result<Vec<crate::unity_import::PreparedPackage>, String> {
     {
-        let source = crate::unity_import::allowed_source(path, &library, &remote)?;
+        let source = crate::unity_import::allowed_source(path, library, remote)?;
         let list = crate::unity_import::list_packages(&source)?;
         if list.kind == "loose" {
             // 一覧で見せた場所と同じ場所に入るよう、同じ規則で決める。
@@ -1002,9 +1026,9 @@ pub(crate) fn prepare_packages_taking(
                 .first()
                 .map(|item| item.name.as_str())
                 .unwrap_or("");
-            let place = crate::unity_wrap::destination(&folder, name)
+            let place = crate::unity_wrap::destination(folder, name)
                 .ok_or_else(|| "Unity に入れられないファイルです".to_string())?;
-            let dest = crate::unity_import::cache_folder(&cache_root, booth_id);
+            let dest = crate::unity_import::cache_folder(cache_root, booth_id);
             return crate::unity_wrap::wrap_file(&source, &place, &dest)
                 .map(|package| vec![package]);
         }
@@ -1019,7 +1043,7 @@ pub(crate) fn prepare_packages_taking(
                 })
                 .collect());
         }
-        let dest = crate::unity_import::cache_folder(&cache_root, booth_id);
+        let dest = crate::unity_import::cache_folder(cache_root, booth_id);
         crate::unity_import::extract_packages_taking(
             &source,
             entries,

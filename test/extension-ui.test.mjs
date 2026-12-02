@@ -71,7 +71,7 @@ test('BOOTH page marks, unknown-preserving filter, explicit file buttons, discon
     assert.match(text,/所持.*保存記録あり.*見本B・共通素体/);
     assert.doesNotMatch(await evaluate("window.roots.filter(r=>!r.querySelector('.bar')).map(r=>r.textContent).join(' ')"),/未登録/,'unregistered products get no mark outside the library');
     assert.match(text,/所持アバターで絞り込む/);
-    assert.match(text,/未登録・対応不明の商品は表示したままにします/);
+    assert.match(text,/未登録や対応が分からない商品はそのまま表示します/);
     assert.ok(await evaluate("window.roots.some(root=>root.querySelector('style')?.textContent.includes('prefers-color-scheme: dark'))"));
     // Like the purchase library, the list sits beside a filter sidebar in one row. The bar goes inside the list,
     // before the first card, so the row keeps its two columns.

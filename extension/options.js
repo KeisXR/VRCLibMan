@@ -70,16 +70,19 @@ async function checkConnection() {
 }
 
 $("#save-token").addEventListener("click", async (event) => {
+  // await のあとは event.currentTarget が null になるので、先に取っておく（カード直下に結果を出すため）。
+  const source = event.currentTarget;
   await chrome.storage.local.set({ pairingToken: shared.displayToken(tokenInput.value) });
   say("");
   const status = await checkConnection();
-  say(status.reachable ? "ペアリングコードを保存し、VRCLibMan に接続しました" : status.message || "接続を確認しました", status.reachable ? "good" : "warn", event.currentTarget);
+  say(status.reachable ? "ペアリングコードを保存し、VRCLibMan に接続しました" : status.message || "接続を確かめられませんでした", status.reachable ? "good" : "warn", source);
 });
 tokenInput.addEventListener("keydown", (event) => {
   if (event.key === "Enter") $("#save-token").click();
 });
 
 intervalInput.addEventListener("change", async (event) => {
+  const source = event.currentTarget;
   const next = policy.normalizeIntervalMs(intervalInput.value);
   const stored = await chrome.storage.local.get({ boothIntervalMs: policy.DEFAULT_INTERVAL_MS });
   const old = policy.normalizeIntervalMs(stored.boothIntervalMs);
@@ -90,29 +93,33 @@ intervalInput.addEventListener("change", async (event) => {
   }
   await chrome.storage.local.set({ boothIntervalMs: next });
   intervalInput.value = String(next);
-  say(`BOOTH へのアクセス間隔を ${next / 1000} 秒にしました`, "good", event.currentTarget);
+  say(`BOOTH へのアクセス間隔を ${next / 1000} 秒にしました`, "good", source);
 });
 
 $("#auto-purchase").addEventListener("change", async (event) => {
-  await chrome.storage.local.set({ autoPurchase: event.target.checked });
-  say(event.target.checked ? "購入完了ページを自動で登録します" : "購入完了ページの自動登録をオフにしました", "good", event.currentTarget);
+  const source = event.currentTarget;
+  await chrome.storage.local.set({ autoPurchase: source.checked });
+  say(source.checked ? "購入完了ページを自動で登録します" : "購入完了ページの自動登録をオフにしました", "good", source);
 });
 
 $("#show-badges").addEventListener("change", async (event) => {
-  await chrome.storage.local.set({ showBadges: event.target.checked });
-  say("開いている BOOTH のページは、再読み込みすると反映されます", "good", event.currentTarget);
+  const source = event.currentTarget;
+  await chrome.storage.local.set({ showBadges: source.checked });
+  say("開いている BOOTH のページは、再読み込みすると反映されます", "good", source);
 });
 
 $("#follow-page-avatar").addEventListener("change", async (event) => {
-  await chrome.storage.local.set({ followPageAvatar: event.target.checked });
-  say(event.target.checked ? "見ている商品の対応アバターを先頭に出して選びます" : "ページを移っても、選んだアバターのままにします", "good", event.currentTarget);
+  const source = event.currentTarget;
+  await chrome.storage.local.set({ followPageAvatar: source.checked });
+  say(source.checked ? "見ている商品の対応アバターを先頭に出して選びます" : "ページを移っても、選んだアバターのままにします", "good", source);
 });
 
 $("#route-downloads").addEventListener("change", async (event) => {
-  const result = await send({ type: "set-route", enabled: event.target.checked });
-  event.target.checked = result?.enabled === true;
-  if (result?.error) say(result.error, "warn", event.currentTarget);
-  else say(result?.note || (result?.enabled ? "ダウンロードしたファイルを自動整理します" : "自動整理をオフにしました"), result?.note ? "" : "good", event.currentTarget);
+  const source = event.currentTarget;
+  const result = await send({ type: "set-route", enabled: source.checked });
+  source.checked = result?.enabled === true;
+  if (result?.error) say(result.error, "warn", source);
+  else say(result?.note || (result?.enabled ? "ダウンロードしたファイルを自動整理します" : "自動整理をオフにしました"), result?.note ? "" : "good", source);
 });
 
 async function lastBoothTab() {
@@ -121,6 +128,7 @@ async function lastBoothTab() {
 }
 
 $("#diagnose").addEventListener("click", async (event) => {
+  const source = event.currentTarget;
   try {
     const tab = await lastBoothTab();
     if (!tab) throw new Error("BOOTH のページを開いてから、もう一度押してください");
@@ -136,12 +144,12 @@ $("#diagnose").addEventListener("click", async (event) => {
     box.value = text;
     try {
       await navigator.clipboard.writeText(text);
-      say("診断情報をコピーしました。商品名やファイル名は含めていません", "good", event.currentTarget);
+      say("診断情報をコピーしました。商品名やファイル名は含めていません", "good", source);
     } catch {
-      say("診断情報を下の欄に出しました。商品名やファイル名は含めていません", "good", event.currentTarget);
+      say("診断情報を下の欄に出しました。商品名やファイル名は含めていません", "good", source);
     }
   } catch (error) {
-    say(error.message || String(error), "warn", event.currentTarget);
+    say(error.message || String(error), "warn", source);
   }
 });
 

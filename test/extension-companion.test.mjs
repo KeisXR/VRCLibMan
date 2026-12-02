@@ -117,7 +117,7 @@ test('only an explicit file button starts one download, from our popup or our pa
   assert.equal(w.items.length,1);assert.equal(w.items[0].url,'https://booth.pm/downloadables/555555');
   assert.match(w.items[0].filename,/VRCLibMan\/123456\/sample.zip$/);
   assert.equal(w.data.downloadIntents[0].file.variation,'見本A用');
-  assert.match((await w.message({type:'start-download',downloadableId:'555555'},page())).error,/取得待ち/);
+  assert.match((await w.message({type:'start-download',downloadableId:'555555'},page())).error,/すでに取得中/);
   const fromPage=worker();
   assert.equal((await fromPage.message({type:'start-download',downloadableId:'555555'},page())).ok,true);
   assert.equal(fromPage.items.length,1);
@@ -308,7 +308,7 @@ test('a finished full library walk is sent as a complete file list; without pair
   assert.equal(unpaired.sent.length,0);
   assert.equal(unpaired.savedFiles[0].saveAs,true);
   assert.match(unpaired.savedFiles[0].filename,/^vrclibman-booth-.*\.json$/);
-  assert.match(unpaired.session.job.line,/JSON を保存しました/);
+  assert.match(unpaired.session.job.line,/商品情報をファイルに保存しました/);
 });
 
 test('a purchase-history job needs the app, passes its own code to the walker and records the summary',async()=>{

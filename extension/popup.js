@@ -237,11 +237,11 @@ function jsonButton() {
   return h("button", {
     class: "btn secondary block",
     type: "button",
-    text: "このページを JSON として保存",
+    text: "このページの商品情報をファイルに保存",
     on: {
       click: async () => {
         const result = await send({ type: "save-page-json", tabId: state.tab.id });
-        say(result?.ok ? `商品 ${result.count} 件を JSON として保存しました。アプリのインポート画面へドロップしてください` : result?.error, result?.ok ? "good" : "warn");
+        say(result?.ok ? `商品 ${result.count} 件の情報をファイルに保存しました。アプリのインポート画面へドロップしてください` : result?.error, result?.ok ? "good" : "warn");
       },
     },
   });
@@ -296,6 +296,7 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
   if (area === "session" && changes.job) state.job = changes.job.newValue || null;
   if (area === "local") {
     for (const [key, change] of Object.entries(changes)) state.stored[key] = change.newValue;
+    if (changes.downloadIntents) cards.forgetEndedDownloads(state.startedDownloads, changes.downloadIntents.newValue);
   }
   render();
 });

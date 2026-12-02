@@ -393,7 +393,7 @@ function sentText(report, count) {
 async function saveJson(payload) {
   await ensureOffscreen();
   const answer = await toOffscreen({ type: "blob-url", json: JSON.stringify(payload, null, 2) });
-  if (!answer?.url) throw new Error("JSON を保存できませんでした");
+  if (!answer?.url) throw new Error("商品情報をファイルに保存できませんでした");
   const stamp = new Date().toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-");
   await chrome.downloads.download({ url: answer.url, filename: `vrclibman-booth-${stamp}.json`, saveAs: true });
   closeOffscreenLater();
@@ -412,7 +412,7 @@ async function deliver(products, source, { complete = false } = {}) {
   };
   if (!stored.pairingToken) {
     await saveJson(payload);
-    return { text: "ペアリングコードが未入力なので、JSON を保存しました", saved: true };
+    return { text: "ペアリングコードが未入力なので、商品情報をファイルに保存しました", saved: true };
   }
   const send = async () => {
     const report = await appRequest("/import", { token: stored.pairingToken, body: payload });
@@ -431,7 +431,7 @@ async function deliver(products, source, { complete = false } = {}) {
     }
   }
   await saveJson(payload);
-  return { text: "アプリに接続できませんでした。JSON を保存したので、アプリのインポート画面へドロップしてください", saved: true };
+  return { text: "アプリに接続できませんでした。商品情報をファイルに保存したので、アプリのインポート画面へドロップしてください", saved: true };
 }
 
 async function onResult(message) {
@@ -780,7 +780,7 @@ async function startDownload(tabId, downloadableId) {
   const stored = await settings();
   if (!stored.pairingToken || !stored.routeDownloads) throw new Error("アプリとの接続と「ダウンロードを自動整理」を設定してください");
   if (stored.downloadIntents.some((row) => row.file.downloadableId === file.downloadableId)) {
-    throw new Error("このファイルはすでに取得待ちです。ブラウザのダウンロード一覧を確認してください");
+    throw new Error("このファイルはすでに取得中です。ブラウザのダウンロード一覧を確かめてください");
   }
   const url = `https://booth.pm/downloadables/${file.downloadableId}`;
   const intent = { id: crypto.randomUUID(), token: normalized(stored.pairingToken), product, file, url, startedAt: new Date().toISOString() };

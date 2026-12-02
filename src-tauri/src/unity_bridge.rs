@@ -479,7 +479,7 @@ struct SearchBody {
     /// 空なら絞らない。`asset`・`world`・`avatar`。
     #[serde(default)]
     kind: String,
-    /// 先頭から飛ばす件数（50 件超の「さらに読み込む」用）。
+    /// 先頭から飛ばす件数（50 件超の「さらに表示」用）。
     #[serde(default)]
     offset: usize,
 }
@@ -557,6 +557,17 @@ fn find_project(
     let projects = crate::commands::unity_project_list_blocking(app)
         .map_err(internal)?
         .projects;
+    find_project_in(projects, folder)
+}
+
+/// プロジェクトの一覧から、そのフォルダのものを選ぶ。一覧に無ければ 404。
+fn find_project_in(
+    projects: Vec<crate::unity_projects::UnityProject>,
+    folder: &str,
+) -> Result<crate::unity_projects::UnityProject, (u16, String)> {
+    if folder.trim().is_empty() {
+        return Err(bad_request("プロジェクトのフォルダを読めません"));
+    }
     let id = crate::unity_projects::project_id(folder, crate::unity::Os::current());
     projects
         .into_iter()
@@ -568,6 +579,84 @@ fn find_project(
                     .to_string(),
             )
         })
+}
+
+/// `/unity/open` の行き先。商品は ID を確かめて登録済み・除外していないものだけ、
+/// プロジェクトは一覧にあるものだけ（行き先はアプリが組み立てる）。
+/// `product_route` は商品 ID から行き先を返し（無ければ `None`）、`projects` はプロジェクトの一覧を返す。
+fn open_route(
+    body: &str,
+    product_route: impl FnOnce(&str) -> Result<Option<String>, (u16, String)>,
+    projects: impl FnOnce() -> Result<Vec<crate::unity_projects::UnityProject>, (u16, String)>,
+) -> Result<String, (u16, String)> {
+    let body: OpenBody =
+        serde_json::from_str(body).map_err(|_| bad_request("開く対象を読めません"))?;
+    let booth_id = body.booth_id.trim();
+    let project_folder = body.project.trim();
+    if !booth_id.is_empty() {
+        if !mcp_api::valid_id(booth_id) {
+            return Err(bad_request("商品IDを読めません"));
+        }
+        return product_route(booth_id)?.ok_or_else(|| {
+            (
+                404,
+                "この商品は VRCLibMan に登録されていないか、除外しているため開けません".into(),
+            )
+        });
+    }
+    if !project_folder.is_empty() {
+        let project = find_project_in(projects()?, project_folder)?;
+        return Ok(format!("#/projects/{}", project.id));
+    }
+    Err(bad_request("開く対象を指定してください"))
+}
+
+/// `/unity/check` で、足りないものを確かめられたか。`entries` の空の名前はファイルそのものを指す。
+/// 単体のファイル（画像・音声・モデルなど）は外のものを指さないので、プロジェクトの結果が新しければ確かめられる。
+fn needs_known_for(
+    connection: &Connection,
+    project_id: &str,
+    path: &str,
+    entries: &[String],
+) -> Result<crate::unity_index_store::NeedsKnown, String> {
+    use crate::unity_index_store::NeedsKnown;
+    let source = Path::new(path);
+    let loose = entries.iter().all(String::is_empty)
+        && source
+            .file_name()
+            .is_some_and(|name| crate::unity_wrap::is_loose_name(&name.to_string_lossy()));
+    if loose {
+        return Ok(
+            if crate::unity_index_store::scan_usable(connection, project_id)? {
+                NeedsKnown::Checked
+            } else {
+                NeedsKnown::ProjectUnknown
+            },
+        );
+    }
+    crate::unity_index_store::needs_known(connection, project_id, source, entries)
+}
+
+/// `/unity/check` の応答。言うことが無いときも同じ形で返し（Unity の `JsonUtility` は null を読めない）、
+/// 確かめられたか（`checked`）と、確かめられなかったわけ（`uncheckedReason`: `"project"`・`"package"`）を添える。
+/// エディタ拡張は `checked` が真で言うことが無いときだけ、確認画面で止めずに Import 画面を開く
+/// （この欄を返さない古いアプリでは偽と読まれ、止まる側に倒れる）。
+fn check_reply(check: Option<Value>, known: crate::unity_index_store::NeedsKnown) -> Value {
+    use crate::unity_index_store::NeedsKnown;
+    let mut reply =
+        check.unwrap_or_else(|| json!({ "installed": false, "missing": [], "bundled": [] }));
+    if let Some(object) = reply.as_object_mut() {
+        object.insert("checked".into(), json!(known == NeedsKnown::Checked));
+        object.insert(
+            "uncheckedReason".into(),
+            json!(match known {
+                NeedsKnown::Checked => "",
+                NeedsKnown::ProjectUnknown => "project",
+                NeedsKnown::PackageUnknown => "package",
+            }),
+        );
+    }
+    reply
 }
 
 /// 版の知らせの言い方。画面（`src/unityProjects.ts` の `versionLines`）と同じ文。
@@ -860,38 +949,24 @@ pub(crate) fn handle(
         return thumbnail(app, body.booth_id.trim()).map(BridgeReply::Png);
     }
     if route == Route::Open {
-        let body: OpenBody =
-            serde_json::from_str(body).map_err(|_| bad_request("開く対象を読めません"))?;
-        let booth_id = body.booth_id.trim();
-        let project_folder = body.project.trim();
-        if !booth_id.is_empty() {
-            if !mcp_api::valid_id(booth_id) {
-                return Err(bad_request("商品IDを読めません"));
-            }
-            let route = {
+        let route = open_route(
+            body,
+            |booth_id| {
                 use tauri::Manager;
                 let state = app.state::<crate::AppState>();
                 let connection = state
                     .db
                     .lock()
                     .map_err(|_| internal("データベースをロックできません".into()))?;
-                crate::extension_library::app_route(&connection, booth_id).map_err(internal)?
-            };
-            return match route {
-                Some(route) => Ok(BridgeReply::Open { route }),
-                None => Err((
-                    404,
-                    "この商品は VRCLibMan に登録されていないか除外中のため開けません".into(),
-                )),
-            };
-        }
-        if !project_folder.is_empty() {
-            let project = find_project(app, project_folder)?;
-            return Ok(BridgeReply::Open {
-                route: format!("#/projects/{}", project.id),
-            });
-        }
-        return Err(bad_request("開く対象を指定してください"));
+                crate::extension_library::app_route(&connection, booth_id).map_err(internal)
+            },
+            || {
+                crate::commands::unity_project_list_blocking(app)
+                    .map(|list| list.projects)
+                    .map_err(internal)
+            },
+        )?;
+        return Ok(BridgeReply::Open { route });
     }
     handle_json(app, route, body).map(BridgeReply::Json)
 }
@@ -962,18 +1037,28 @@ fn handle_json(app: &AppHandle, route: Route, body: &str) -> Result<Value, (u16,
             let body: PackageBody =
                 serde_json::from_str(body).map_err(|_| bad_request("指定を読めません"))?;
             let project = find_project(app, &body.project)?;
+            // ファイルそのもの（zip でない .unitypackage や単体のファイル）は、索引では名前が空のものとして見る。
+            let entries = if body.entries.is_empty() {
+                vec![String::new()]
+            } else {
+                body.entries
+            };
             let check = crate::commands::package_check(
                 app,
                 &project,
                 &body.path,
-                &body.entries,
+                &entries,
                 body.booth_id.as_deref(),
             )
             .map_err(internal)?;
-            // 言うことが無いときも同じ形で返す（Unity の `JsonUtility` は null を読めない）。
-            Ok(check
-                .and_then(|check| serde_json::to_value(check).ok())
-                .unwrap_or_else(|| json!({ "installed": false, "missing": [], "bundled": [] })))
+            let known = crate::unity_index_jobs::read(app, |connection| {
+                needs_known_for(connection, &project.id, &body.path, &entries)
+            })
+            .map_err(internal)?;
+            Ok(check_reply(
+                check.and_then(|check| serde_json::to_value(check).ok()),
+                known,
+            ))
         }
         Route::Search => {
             let body: SearchBody =
@@ -1381,7 +1466,30 @@ mod tests {
         assert_eq!(second["total"], 3);
         assert_eq!(second["offset"], 2);
         assert_eq!(second["items"].as_array().unwrap().len(), 1);
-        assert_ne!(first["items"][0]["boothId"], second["items"][0]["boothId"]);
+        // 続きのページは前のページと重ならず、合わせると全件（種類の違うワールドは入らない）。
+        let ids = |page: &Value| -> Vec<String> {
+            page["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["boothId"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let mut all = ids(&first);
+        for id in ids(&second) {
+            assert!(!all.contains(&id), "{id} が 2 つのページに出ています");
+            all.push(id);
+        }
+        all.sort();
+        assert_eq!(all, ["1001", "1002", "1003"]);
+        // 全件より先を頼むと空（同じ商品を繰り返さない）。
+        let beyond = match mcp_api::search_library_page(&connection, "", Some("asset"), 2, 4, true)
+            .unwrap()
+        {
+            mcp_api::Reply::Json { status: 200, body } => body,
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        assert_eq!(beyond["items"].as_array().unwrap().len(), 0);
         let mapped = search_items(&second, &std::collections::HashMap::new());
         assert_eq!(mapped["offset"], 2);
         assert_eq!(mapped["total"], 3);
@@ -1554,5 +1662,219 @@ mod tests {
         std::fs::write(&manifest, "{ broken").unwrap();
         assert!(add_to_project_manifest(&project, pkg).is_err());
         assert_eq!(std::fs::read_to_string(&manifest).unwrap(), "{ broken");
+    }
+
+    fn listed_project(path: &Path) -> crate::unity_projects::UnityProject {
+        let path = path.display().to_string();
+        crate::unity_projects::UnityProject {
+            id: crate::unity_projects::project_id(&path, crate::unity::Os::current()),
+            name: "P".into(),
+            path,
+            state: "ok",
+            version: "2022.3.22f1".into(),
+            kind: "avatar",
+            packages: Vec::new(),
+            source: "alcom",
+            hidden: false,
+            running: "open",
+            editor_available: true,
+            avatars: Vec::new(),
+            modified: None,
+            thumbnail_path: None,
+            thumbnail_version: None,
+            thumbnail_source: None,
+            installed_count: None,
+            bridge_installed: true,
+        }
+    }
+
+    #[test]
+    fn open_checks_the_product_id_registration_and_project_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let connection = db::open(&dir.path().join("test.sqlite")).unwrap();
+        connection
+            .execute_batch(
+                "DELETE FROM product_avatars; DELETE FROM products; DELETE FROM avatars;
+                 INSERT INTO products(booth_id,title,shop,category,genre,imported_at,updated_at) VALUES
+                   ('1001','衣装A','店','outfit','outfit','2026-01-01','2026-01-01'),
+                   ('1002','衣装B','店','outfit','outfit','2026-01-02','2026-01-02');
+                 INSERT INTO product_exclusions(booth_id, excluded_at) VALUES ('1002','t');",
+            )
+            .unwrap();
+        let listed = dir.path().join("Listed");
+        let projects = || Ok(vec![listed_project(&listed)]);
+        let product = |id: &str| {
+            crate::extension_library::app_route(&connection, id).map_err(|error| (500, error))
+        };
+        let open = |body: &str| open_route(body, product, projects);
+
+        assert_eq!(
+            open(r#"{"boothId":"1001"}"#),
+            Ok("#/assets/item/1001".into())
+        );
+        // 数字でない ID は、データベースを見る前に断る。
+        let never = |_: &str| -> Result<Option<String>, (u16, String)> {
+            panic!("不正な ID でデータベースを見ています")
+        };
+        for bad in [
+            r#"{"boothId":"abc"}"#,
+            r##"{"boothId":"#/settings"}"##,
+            r#"{"boothId":"1001/../x"}"#,
+        ] {
+            assert_eq!(
+                open_route(bad, never, projects).unwrap_err().0,
+                400,
+                "{bad}"
+            );
+        }
+        // 未登録と除外した商品は 404。
+        assert_eq!(open(r#"{"boothId":"9999"}"#).unwrap_err().0, 404);
+        let excluded = open(r#"{"boothId":"1002"}"#).unwrap_err();
+        assert_eq!(excluded.0, 404);
+        assert_eq!(
+            excluded.1,
+            "この商品は VRCLibMan に登録されていないか、除外しているため開けません"
+        );
+        // プロジェクトは一覧にあるものだけ。行き先はアプリが組み立てる。
+        let id = crate::unity_projects::project_id(
+            &listed.display().to_string(),
+            crate::unity::Os::current(),
+        );
+        let body = json!({ "project": listed.display().to_string() }).to_string();
+        assert_eq!(open(&body), Ok(format!("#/projects/{id}")));
+        let other =
+            json!({ "project": dir.path().join("Other").display().to_string() }).to_string();
+        assert_eq!(open(&other).unwrap_err().0, 404);
+        // 指定が無い・読めないものは 400。
+        assert_eq!(open("{}").unwrap_err().0, 400);
+        assert_eq!(
+            open(r#"{"boothId":"  ","project":" "}"#).unwrap_err().0,
+            400
+        );
+        assert_eq!(open("not json").unwrap_err().0, 400);
+    }
+
+    #[test]
+    fn check_says_whether_needs_were_checked() {
+        use crate::unity_index_store::NeedsKnown;
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("Project");
+        std::fs::create_dir_all(project.join("Assets")).unwrap();
+        let mut connection = crate::unity_index_store::open_memory();
+        let png = dir.path().join("library").join("1234").join("tex.png");
+        let none = || -> Option<Value> { None };
+        // 単体のファイル: プロジェクトを調べていないうちは確かめられない。
+        let known = needs_known_for(
+            &connection,
+            "p1",
+            &png.display().to_string(),
+            &[String::new()],
+        )
+        .unwrap();
+        assert_eq!(known, NeedsKnown::ProjectUnknown);
+        let reply = check_reply(none(), known);
+        assert_eq!(reply["checked"], false);
+        assert_eq!(reply["uncheckedReason"], "project");
+        assert_eq!(reply["installed"], false);
+        assert!(reply["missing"].as_array().unwrap().is_empty());
+        assert!(!reply.to_string().contains("null"));
+        // 調べたあとは、単体のファイルは外を指さないので確かめられる。
+        crate::unity_index_store::scan_project(&mut connection, "p1", &project, &[]).unwrap();
+        let known = needs_known_for(
+            &connection,
+            "p1",
+            &png.display().to_string(),
+            &[String::new()],
+        )
+        .unwrap();
+        assert_eq!(known, NeedsKnown::Checked);
+        let reply = check_reply(none(), known);
+        assert_eq!(reply["checked"], true);
+        assert_eq!(reply["uncheckedReason"], "");
+        // 索引で読んでいない .unitypackage は、言うことが無くても確かめられたとしない。
+        let package = dir
+            .path()
+            .join("library")
+            .join("1234")
+            .join("a.unitypackage");
+        let known = needs_known_for(
+            &connection,
+            "p1",
+            &package.display().to_string(),
+            &[String::new()],
+        )
+        .unwrap();
+        assert_eq!(known, NeedsKnown::PackageUnknown);
+        assert_eq!(check_reply(none(), known)["uncheckedReason"], "package");
+        // 言うことがあるときも欄を足す。
+        let reply = check_reply(
+            Some(json!({ "installed": true, "missing": [], "bundled": [] })),
+            NeedsKnown::Checked,
+        );
+        assert_eq!(reply["installed"], true);
+        assert_eq!(reply["checked"], true);
+        // 取り込んだあと（古い結果）は、もう一度確かめられなくなる。
+        crate::unity_index_store::mark_project_stale(&connection, "p1").unwrap();
+        assert_eq!(
+            needs_known_for(
+                &connection,
+                "p1",
+                &png.display().to_string(),
+                &[String::new()]
+            )
+            .unwrap(),
+            NeedsKnown::ProjectUnknown
+        );
+    }
+
+    #[test]
+    fn a_loose_file_is_wrapped_for_prepare() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().join("library");
+        std::fs::create_dir_all(library.join("1234")).unwrap();
+        let png = library.join("1234").join("tex.png");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\nbody").unwrap();
+        let cache = dir.path().join("cache");
+        let library_root = library.display().to_string();
+        let mut taken = Vec::new();
+        let prepared = crate::commands::prepare_packages_in(
+            &library_root,
+            "",
+            &cache,
+            "衣装",
+            &png.display().to_string(),
+            &[],
+            Some("1234"),
+            &mut taken,
+        )
+        .unwrap();
+        assert_eq!(prepared.len(), 1);
+        let wrapped = Path::new(&prepared[0].path);
+        // 単体のファイルは Unity パッケージに包んで、キャッシュに置く（ライブラリのファイルは書き換えない）。
+        assert!(wrapped.starts_with(&cache), "{}", wrapped.display());
+        assert!(wrapped.is_file());
+        assert!(
+            prepared[0]
+                .path
+                .to_ascii_lowercase()
+                .ends_with(".unitypackage")
+        );
+        assert_eq!(std::fs::read(&png).unwrap(), b"\x89PNG\r\n\x1a\nbody");
+        // ライブラリの外のファイルは渡さない。
+        let outside = dir.path().join("tex.png");
+        std::fs::write(&outside, b"png").unwrap();
+        assert!(
+            crate::commands::prepare_packages_in(
+                &library_root,
+                "",
+                &cache,
+                "衣装",
+                &outside.display().to_string(),
+                &[],
+                Some("1234"),
+                &mut taken,
+            )
+            .is_err()
+        );
     }
 }
