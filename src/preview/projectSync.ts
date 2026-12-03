@@ -253,6 +253,7 @@ function resetNotices() {
     {
       id: 1,
       project: "SharedWorld",
+      path: `${SANDBOX}\\SharedWorld`,
       kind: "conflict",
       title: "競合しました",
       message: "pc-a と同じファイルを変更していました。両方の内容を残しています。",

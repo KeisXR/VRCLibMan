@@ -406,8 +406,8 @@ test("a notice event reads the state again, and a notice links to its row", asyn
   assert.equal(a.rowOf("SharedWorld").getAttribute("aria-current"), "true");
   assert.match(document.querySelector("#project-sync-notices").textContent, /通知はありません/);
   const before = a.count("projectSyncSyncStatus");
-  notices = [{ id: 7, project: "SharedWorld", kind: "conflict", title: "競合しました", message: "pc-a と同じファイルを変更していました。", at: "2026-12-01T09:31:00Z" }];
-  await a.notice({ project: "SharedWorld", kind: "conflict", title: "競合しました", message: "", at: "2026-12-01T09:31:00Z" });
+  notices = [{ id: 7, project: "SharedWorld", path: shared.path, kind: "conflict", title: "競合しました", message: "pc-a と同じファイルを変更していました。", at: "2026-12-01T09:31:00Z" }];
+  await a.notice({ project: "SharedWorld", path: shared.path, kind: "conflict", title: "競合しました", message: "", at: "2026-12-01T09:31:00Z" });
   await a.wait(() => document.querySelector("#project-sync-notices").textContent.includes("SharedWorld：競合しました"), "for the notice");
   assert.ok(a.count("projectSyncSyncStatus") > before);
   assert.ok(a.button(a.rowOf("SharedWorld"), "競合を解決する…"));
@@ -416,6 +416,27 @@ test("a notice event reads the state again, and a notice links to its row", asyn
   await a.click(document.querySelector("#project-sync-notices-clear"));
   await a.wait(() => document.querySelector("#project-sync-notices").textContent.includes("通知はありません"), "for the clear");
   assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncDismiss"), ["projectSyncDismiss", null]);
+});
+
+test("notices of two projects with the same folder name link to their own rows", async (t) => {
+  const here = row("MyWorld", ROOT, { enabled: true, can_disable: true });
+  const copy = row("MyWorld", SANDBOX, { enabled: true, can_disable: true });
+  const notices = [
+    { id: 1, project: "MyWorld", path: here.path, kind: "error", title: "同期できませんでした", message: "", at: "2026-12-01T09:30:00Z" },
+    { id: 2, project: "MyWorld", path: copy.path, kind: "conflict", title: "競合しました", message: "", at: "2026-12-01T09:31:00Z" },
+  ];
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([here, copy]),
+    projectSyncSyncStatus: () => snapshot([status(here.path, "MyWorld", "idle"), status(copy.path, "MyWorld", "idle")], notices),
+  });
+  await a.wait(() => document.querySelectorAll("#project-sync-notices a").length === 2, "for both links");
+  // Newest first; each notice opens its own row, not the other one with the same name.
+  const links = [...document.querySelectorAll("#project-sync-notices a")];
+  assert.deepEqual(links.map((link) => link.getAttribute("href")), [
+    `#/project-sync/item/${encodeURIComponent(copy.path)}`,
+    `#/project-sync/item/${encodeURIComponent(here.path)}`,
+  ]);
+  assert.deepEqual(links.map((link) => link.textContent), ["この行を表示（競合の解決）", "この行を表示"]);
 });
 
 test("the launch runs once, says that it waits, and reports why Unity did not start", async (t) => {
@@ -474,12 +495,19 @@ test("pure helpers: busy rows re-list once they settle, times, paths and the pau
     assert.match(m.pausedText("paused-open-unsynced"), /復帰の操作を選ぶ/);
     assert.equal(m.pausedText("idle"), null);
     assert.equal(m.launchText({ launched: true, reason: "", editor: "C:\\Example\\Unity.exe" }), "同期が終わったので Unity を起動しました（C:\\Example\\Unity.exe）。");
-    // A notice finds its row by the project name, and not when two rows share it.
+    // A notice finds its row by its path, even when two rows share the project name.
     const rows = [row("MyWorld", ROOT), row("MyWorld", SANDBOX), row("SharedWorld", SANDBOX)];
+    assert.equal(m.noticeRowPath({ project: "MyWorld", path: rows[0].path }, rows, []), rows[0].path);
+    assert.equal(m.noticeRowPath({ project: "MyWorld", path: rows[1].path }, rows, []), rows[1].path);
+    assert.equal(m.noticeRowPath({ project: "MyWorld", path: rows[1].path }, [], [status(rows[1].path, "MyWorld", "idle")]), rows[1].path, "before the list has loaded");
+    // A path that is not listed (any more) does not fall back to the name.
+    assert.equal(m.noticeRowPath({ project: "SharedWorld", path: `${ROOT}\\SharedWorld` }, rows, []), null);
+    // Without a path, by the project name as before, and not when two rows share it.
+    assert.equal(m.noticeRowPath({ project: "SharedWorld", path: "" }, rows, []), rows[2].path);
     assert.equal(m.noticeRowPath({ project: "SharedWorld" }, rows, []), rows[2].path);
-    assert.equal(m.noticeRowPath({ project: "MyWorld" }, rows, []), null);
-    assert.equal(m.noticeRowPath({ project: "MyWorld" }, rows, [status(rows[1].path, "MyWorld", "idle")]), rows[1].path);
-    assert.equal(m.noticeRowPath({ project: rows[0].path }, rows, []), rows[0].path);
+    assert.equal(m.noticeRowPath({ project: "MyWorld", path: "" }, rows, []), null);
+    assert.equal(m.noticeRowPath({ project: "MyWorld", path: "" }, rows, [status(rows[1].path, "MyWorld", "idle")]), rows[1].path);
+    assert.equal(m.noticeRowPath({ project: rows[0].path, path: "" }, rows, []), rows[0].path);
   } finally {
     await server.close();
   }

@@ -308,7 +308,7 @@ test("a conflict notice's row opens on its conflict screen", async (t) => {
   const a = await mount(t, {
     projectSyncProjects: () => registry([shared]),
     projectSyncSyncStatus: () => snapshot([status(shared.path, "SharedWorld", "paused-conflict")], [
-      { id: 3, project: "SharedWorld", kind: "conflict", title: "競合しました", message: "pc-a と同じファイルを変更していました。", at: "2026-12-01T09:31:00Z" },
+      { id: 3, project: "SharedWorld", path: shared.path, kind: "conflict", title: "競合しました", message: "pc-a と同じファイルを変更していました。", at: "2026-12-01T09:31:00Z" },
     ]),
     projectSyncConflictView: () => conflictView(),
   }, shared.path);
