@@ -186,7 +186,7 @@ impl ProjectSyncState {
             unpoisoned(&self.start_error).take();
             // トレイのヒントのループも同じく（元のヒントに戻して抜ける）。
             unpoisoned(&self.tray).take();
-            *unpoisoned(&self.notify) = notify::Ledger::default();
+            unpoisoned(&self.notify).reset();
             slot.take()
         };
         if let Some(service) = taken {
@@ -531,7 +531,7 @@ mod tests {
 
     /// 利用者のエンジン設定にも VCC のフォルダにも触れない `AppService`。資格情報ストアとネットワークを
     /// 使う呼び出し（登録・サーバーの一覧）はしない。`start()` は空の一覧で動くだけ。
-    fn isolated_service(dir: &std::path::Path) -> AppService {
+    pub(super) fn isolated_service(dir: &std::path::Path) -> AppService {
         AppService::new(
             registry_options(Some(&dir.join("config.toml")), Some(&dir.join("vcc"))),
             dir.join("app.exe"),
@@ -766,9 +766,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = ProjectSyncState::default();
         apply(&state, true, || isolated_service(dir.path()));
-        let token = unpoisoned(&state.notify).remember("#/project-sync".into());
+        let secret = "0123456789abcdef0123456789abcdef".to_string();
+        let id = unpoisoned(&state.notify).remember("#/project-sync".into(), Some(secret.clone()));
         apply(&state, false, || panic!("not built when switching off"));
-        assert!(!unpoisoned(&state.notify).open(token));
+        assert!(!unpoisoned(&state.notify).open_secret(&secret));
+        assert!(!unpoisoned(&state.notify).open_id(id));
         assert!(unpoisoned(&state.tray).is_none());
     }
 

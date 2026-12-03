@@ -165,7 +165,7 @@ async function mount(t, stubs, focus = null) {
   const button = (scope, label) => [...scope.querySelectorAll("button")].find((node) => node.textContent.trim() === label);
   const count = (name) => calls.filter((call) => call[0] === name).length;
   const text = (selector) => document.querySelector(selector)?.textContent ?? "";
-  const rerender = async (next) => { await act(async () => root.render(createElement(ProjectSyncWorkspace, { focus: next }))); };
+  const rerender = async (next, focusRequest = 0) => { await act(async () => root.render(createElement(ProjectSyncWorkspace, { focus: next, focusRequest }))); };
   const force = async (node) => {
     await act(async () => { node.dispatchEvent(new window.Event("click", { bubbles: true })); await delay(); });
   };
@@ -334,6 +334,33 @@ test("leaving a notice's row and opening it again opens its conflict screen agai
   await a.rerender(null);
   await a.rerender(shared.path);
   await a.wait(() => document.querySelector("#project-sync-conflict-body li"), "for the screen to open again");
+  assert.equal(a.count("projectSyncConflictView"), 2);
+});
+
+test("the same row's notification clicked again shows the row and opens its conflict screen again", async (t) => {
+  const shared = row("SharedWorld", SANDBOX);
+  const scrolled = [];
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([shared]),
+    projectSyncSyncStatus: () => snapshot([status(shared.path, "SharedWorld", "paused-conflict")]),
+    projectSyncConflictView: () => conflictView(),
+  }, shared.path);
+  a.window.HTMLElement.prototype.scrollIntoView = function scrollIntoView() { scrolled.push(this.id); };
+  t.after(() => { delete a.window.HTMLElement.prototype.scrollIntoView; });
+  await a.wait(() => document.querySelector("#project-sync-conflict-body li"), "for the conflict screen");
+  await a.click(document.querySelector("#project-sync-conflict-close"));
+  const before = scrolled.length;
+  // The route is the same (App only counts the repeat), so the focus does not change.
+  await a.rerender(shared.path, 1);
+  await a.wait(() => document.querySelector("#project-sync-conflict-body li"), "for the screen to open again");
+  assert.equal(a.count("projectSyncConflictView"), 2);
+  assert.ok(scrolled.length > before, "the row is shown again");
+  assert.match(scrolled.at(-1), /^project-sync-row-\d+$/);
+  // A re-render with the same count changes nothing.
+  await a.click(document.querySelector("#project-sync-conflict-close"));
+  await a.rerender(shared.path, 1);
+  await a.act(delay);
+  assert.equal(document.querySelector("#project-sync-conflict"), null);
   assert.equal(a.count("projectSyncConflictView"), 2);
 });
 

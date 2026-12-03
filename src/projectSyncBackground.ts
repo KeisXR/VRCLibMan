@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { api, isTauri } from "./api";
 import type { ProjectSyncRow, ProjectSyncSnapshot } from "./projectSyncProjects";
 
@@ -35,8 +35,12 @@ export function projectSyncRoute(value: unknown): string | null {
 /**
  * OS の通知を押したときの行き先を、画面を作った直後と、Rust が知らせたときに 1 回だけ受け取って移る。
  * 機能がオンのときだけ聞く（オフの人には何も足さない）。窓を作り直したときも、作った直後に受け取る。
+ * いま表示中の行き先と同じなら（同じ hash を入れ直しても `hashchange` が起きないので）`onRepeat` を呼ぶ
+ * （`useExtensionRoute` と同じ。タブがその行をもう一度見せ、競合なら競合の画面を開き直す）。
  */
-export function useProjectSyncRoute(enabled: boolean): void {
+export function useProjectSyncRoute(enabled: boolean, onRepeat?: () => void): void {
+  const repeat = useRef(onRepeat);
+  repeat.current = onRepeat;
   useEffect(() => {
     if (!enabled || !isTauri()) return;
     let alive = true;
@@ -44,7 +48,9 @@ export function useProjectSyncRoute(enabled: boolean): void {
       api.projectSyncTakeRoute().then(
         (value) => {
           const route = projectSyncRoute(value);
-          if (alive && route && route !== window.location.hash) window.location.hash = route;
+          if (!alive || !route) return;
+          if (route === window.location.hash) repeat.current?.();
+          else window.location.hash = route;
         },
         () => undefined,
       );

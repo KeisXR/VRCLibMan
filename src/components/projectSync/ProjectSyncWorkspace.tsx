@@ -50,7 +50,7 @@ const SWITCHING_ON = "同期を再開しています（取得して、オフの�
  * 同期エンジンの画面（vcc-git-sync の apps/desktop/ui/app.js）と同じ流れを、このアプリの部品で組んだもの。
  * 一覧はエンジンの `registry`、状態と知らせは動いている同期のハブから読む。何ができるかの判断はエンジンが行う。
  */
-export function ProjectSyncWorkspace({ focus }: { focus: string | null }) {
+export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: string | null; focusRequest?: number }) {
   const [registry, setRegistry] = useState<ProjectSyncRegistry | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [snap, setSnap] = useState<ProjectSyncSnapshot | null>(null);
@@ -184,16 +184,17 @@ export function ProjectSyncWorkspace({ focus }: { focus: string | null }) {
     const node = document.getElementById(`project-sync-row-${focusedIndex}`);
     node?.scrollIntoView?.({ block: "center" });
     node?.focus?.({ preventScroll: true });
-  }, [focusedIndex]);
+    // 同じ行き先がもう一度届いたとき（`focusRequest` が進んだとき）も見せ直す。
+  }, [focusedIndex, focusRequest]);
 
   /** ほかの操作（取り込みとその確認のダイアログを含む）が動いているか。 */
   const anyBusyNow = () => othersBusy() || onboard.isBusy();
 
   // 知らせ（「この行を表示」）から開かれた行が競合で止まっているときは、その画面を開く。
-  // 一度開いたかの印は、開かれ方ごとの値（いまは行のパス）で持ち、行から離れたら消す（同じ行をもう一度
-  // 開いたら、また開く）。同じ行の知らせを続けて押したときにも開き直すなら、押された回数をこの値に足す。
+  // 一度開いたかの印は、開かれ方ごとの値（行のパスと、同じ行き先が届いた回数）で持ち、行から離れたら消す
+  // （同じ行をもう一度開いたときも、同じ行の通知を続けて押したときも、また開く）。
   const focusState = focus ? statusOf.get(focus)?.state : undefined;
-  const focusKey = focus;
+  const focusKey = focus ? `${focusRequest}\n${focus}` : null;
   useEffect(() => {
     if (!focus || focusKey === null) {
       focusHandled.current = null;

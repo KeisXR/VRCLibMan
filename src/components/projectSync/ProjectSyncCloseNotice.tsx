@@ -15,8 +15,19 @@ import { errorText } from "../../ui";
 export function ProjectSyncCloseNotice({ enabled }: { enabled: boolean }) {
   const [open, setOpen] = useState(false);
   useEffect(() => {
-    if (!enabled) return;
-    return api.onProjectSyncEvent("project-sync-close-notice", () => setOpen(true));
+    if (!enabled) {
+      // 機能をオフにしたら、出ている案内も閉じる。
+      setOpen(false);
+      return;
+    }
+    let alive = true;
+    const stop = api.onProjectSyncEvent("project-sync-close-notice", () => {
+      if (alive) setOpen(true);
+    });
+    return () => {
+      alive = false;
+      stop();
+    };
   }, [enabled]);
   const close = useCallback(() => setOpen(false), []);
   if (!open || typeof document === "undefined") return null;

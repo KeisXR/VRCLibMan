@@ -374,7 +374,10 @@ export default function App() {
     if (projectSyncEnabled === false && route.page === "project-sync") window.location.hash = "#/";
   }, [projectSyncEnabled, route.page]);
   // OS の通知を押したときの行き先（オンのときだけ聞く）。
-  useProjectSyncRoute(projectSyncEnabled === true);
+  // 同じ行の通知をもう一度押したとき（行き先が今と同じ）に、タブがその行を見せ直すための回数。
+  const [projectSyncRepeat, setProjectSyncRepeat] = useState(0);
+  const repeatProjectSyncRoute = useCallback(() => setProjectSyncRepeat((value) => value + 1), []);
+  useProjectSyncRoute(projectSyncEnabled === true, repeatProjectSyncRoute);
 
   useEffect(() => {
     let cancelled = false;
@@ -516,7 +519,7 @@ export default function App() {
         {route.page === "assets" && <AssetsPage />}
         {route.page === "worlds" && <WorldsPage />}
         {route.page === "projects" && (route.id ? <ProjectDetailPage id={route.id} /> : <ProjectsPage />)}
-        {route.page === "project-sync" && projectSyncEnabled === true && <ProjectSyncPage focus={route.focus ?? null} />}
+        {route.page === "project-sync" && projectSyncEnabled === true && <ProjectSyncPage focus={route.focus ?? null} focusRequest={projectSyncRepeat} />}
         {route.page === "search" && <SearchPage />}
         {route.page === "purchases" && <PurchasesPage view={route.purchaseView ?? "history"} group={route.purchaseGroup} year={route.purchaseYear} />}
         {(route.page === "classification-log" || route.page === "asset-update-log") && <nav className="tabs" aria-label="記録の種類">
@@ -531,7 +534,7 @@ export default function App() {
         {route.page === "settings" && (route.id === "agent-permissions" ? <AgentPermissionsPage /> : <SettingsPage />)}
       </main>
     ),
-    [route, routeRepeat, density, pendingAssetUpdates, pendingUpdateLabel, acknowledgeAssetUpdate, projectSyncEnabled],
+    [route, routeRepeat, density, pendingAssetUpdates, pendingUpdateLabel, acknowledgeAssetUpdate, projectSyncEnabled, projectSyncRepeat],
   );
 
   const cancelProgressJob = useCallback(

@@ -95,13 +95,14 @@ test("a clicked notification's route is taken once on mount and on Rust's event,
   const { api } = await server.ssrLoadModule("/src/api.ts");
   const { act, createElement } = await import("react");
   const { createRoot } = await import("react-dom/client");
-  const routes = ["#/project-sync/item/X%3A%5CSync%5CMyWorld", "#/settings", null];
+  const routes = ["#/project-sync/item/X%3A%5CSync%5CMyWorld", "#/settings", "#/project-sync/item/X%3A%5CSync%5CMyWorld", null];
   let takes = 0;
+  let repeats = 0;
   const hooks = new Map();
   api.projectSyncTakeRoute = async () => { takes += 1; return routes.shift() ?? null; };
   api.onProjectSyncEvent = (name, run) => { hooks.set(name, run); return () => hooks.delete(name); };
   function Probe({ enabled }) {
-    module.useProjectSyncRoute(enabled);
+    module.useProjectSyncRoute(enabled, () => { repeats += 1; });
     return null;
   }
   const root = createRoot(document.getElementById("root"));
@@ -115,6 +116,67 @@ test("a clicked notification's route is taken once on mount and on Rust's event,
   await act(async () => { hooks.get("project-sync-open-route")(); await delay(); });
   assert.equal(takes, 2);
   assert.equal(window.location.hash, "#/project-sync/item/X%3A%5CSync%5CMyWorld", "a foreign route is refused");
+  assert.equal(repeats, 0, "a refused route is no repeat");
+  // The same row's notification clicked again: the hash cannot change, so the tab is told to show it again.
+  await act(async () => { hooks.get("project-sync-open-route")(); await delay(); });
+  assert.equal(takes, 3);
+  assert.equal(repeats, 1);
+  // Nothing waiting: nothing happens.
+  await act(async () => { hooks.get("project-sync-open-route")(); await delay(); });
+  assert.equal(repeats, 1);
+});
+
+test("Rust's events are not registered or passed on after the page stops listening, and a failed listen is swallowed", async (t) => {
+  const window = setupDom();
+  const { server } = await loadModule(t, "/src/projectSyncBackground.ts");
+  const { onProjectSyncEvent } = await server.ssrLoadModule("/src/api.ts");
+  let handler = null;
+  let listens = 0;
+  let listen = async () => 7;
+  window.__TAURI_INTERNALS__ = {
+    transformCallback: (callback) => { handler = callback; return 1; },
+    invoke: async (command) => {
+      if (command !== "plugin:event|listen") return null;
+      listens += 1;
+      return listen();
+    },
+  };
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+  try {
+    // Stopped before the event module has loaded: never registered at all.
+    const early = onProjectSyncEvent("project-sync-close-notice", () => assert.fail("never called"));
+    early();
+    await delay();
+    assert.equal(listens, 0, "not registered after stopping");
+
+    let runs = 0;
+    const stop = onProjectSyncEvent("project-sync-close-notice", () => { runs += 1; });
+    await delay();
+    assert.equal(listens, 1);
+    handler({ event: "project-sync-close-notice", id: 1, payload: null });
+    assert.equal(runs, 1);
+    stop();
+    // An event already on its way when the page stops listening (the feature went off) is not passed on.
+    handler({ event: "project-sync-close-notice", id: 1, payload: null });
+    assert.equal(runs, 1);
+
+    const unhandled = [];
+    const seen = (reason) => unhandled.push(reason);
+    process.on("unhandledRejection", seen);
+    try {
+      listen = async () => { throw new Error("listen failed"); };
+      const stopFailed = onProjectSyncEvent("project-sync-open-route", () => assert.fail("never called"));
+      await delay();
+      await delay();
+      stopFailed();
+    } finally {
+      process.off("unhandledRejection", seen);
+    }
+    assert.deepEqual(unhandled, []);
+  } finally {
+    delete window.__TAURI_INTERNALS__;
+    delete window.__TAURI_EVENT_PLUGIN_INTERNALS__;
+  }
 });
 
 test("the tab shows the standing note with a link to the startup settings", async (t) => {
@@ -127,7 +189,8 @@ test("the tab shows the standing note with a link to the startup settings", asyn
   api.projectSyncProjects = async () => registry([row("MyWorld", { enabled: true, can_disable: true })]);
   api.projectSyncSyncStatus = async () => snapshot([status("MyWorld")], background);
   api.projectSyncSettings = async () => ({ debounce_seconds: 20, pull_interval_seconds: 600, retry_seconds: 60, server_url: "", username: "", clone_root: "", unity_path: "", plain_http_allowed: [] });
-  api.onProjectSyncNotice = () => () => {};
+  let noticeHook = null;
+  api.onProjectSyncNotice = (hook) => { noticeHook = hook; return () => { noticeHook = null; }; };
   const root = createRoot(document.getElementById("root"));
   t.after(async () => { await act(async () => root.render(null)); });
   await act(async () => { root.render(createElement(module.ProjectSyncWorkspace, { focus: null })); await delay(); });
@@ -148,8 +211,9 @@ test("the tab shows the standing note with a link to the startup settings", asyn
   assert.match(source("../src/components/projectSync/ProjectSyncWorkspace.tsx"), /<SettingsLink section="settings-startup">起動と常駐の設定を開く<\/SettingsLink>/);
 
   background = true;
-  await act(async () => { document.getElementById("project-sync-reload").dispatchEvent(new window.Event("click", { bubbles: true })); await delay(); });
-  // The next poll reads the snapshot again.
+  // A notice makes the tab read the snapshot again at once (no waiting for the 3-second poll).
+  assert.ok(noticeHook, "the tab listens for notices");
+  await act(async () => { noticeHook({ project: "MyWorld", kind: "lock", title: "ロックで送れません", message: "", at: "2026-12-01T10:00:00+09:00" }); await delay(); });
   await wait(() => !document.getElementById("project-sync-close-note"));
 });
 
@@ -186,11 +250,22 @@ test("the first-close notice appears on Rust's event; closing anyway asks Rust t
   assert.equal(document.getElementById("project-sync-close-notice"), null);
   assert.equal(closes, 1);
   assert.equal(window.location.hash, "#/settings");
+
+  // Switching the feature off closes an open notice, and a late event does not open it again.
+  await act(async () => { hooks.get("project-sync-close-notice")(); await delay(); });
+  assert.ok(document.getElementById("project-sync-close-notice"));
+  const late = hooks.get("project-sync-close-notice");
+  await act(async () => { root.render(createElement(module.ProjectSyncCloseNotice, { enabled: false })); await delay(); });
+  assert.equal(document.getElementById("project-sync-close-notice"), null, "closed when the feature goes off");
+  assert.equal(hooks.size, 0, "and no longer listens");
+  await act(async () => { late(); await delay(); });
+  assert.equal(document.getElementById("project-sync-close-notice"), null, "a late event opens nothing");
 });
 
 test("the app wires the notice and the route only while the feature is on", () => {
   const app = source("../src/App.tsx");
-  assert.match(app, /useProjectSyncRoute\(projectSyncEnabled === true\);/);
+  assert.match(app, /useProjectSyncRoute\(projectSyncEnabled === true, repeatProjectSyncRoute\);/);
+  assert.match(app, /<ProjectSyncPage focus=\{route\.focus \?\? null\} focusRequest=\{projectSyncRepeat\} \/>/);
   assert.match(app, /<ProjectSyncCloseNotice enabled=\{projectSyncEnabled === true\} \/>/);
   const lib = source("../src-tauri/src/lib.rs");
   assert.match(lib, /project_sync::notify::open_urls\(&handle, urls\.iter\(\)\.map\(\|url\| url\.as_str\(\)\)\);/);

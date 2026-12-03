@@ -50,23 +50,13 @@ pub(crate) fn should_hold_close(feature_on: bool, syncing_projects: usize, told:
 /// `presence::handle_main_close` の「終了する」側から呼ぶ。止めるときは true を返し、呼んだ側が
 /// `prevent_close` する。オフの間・案内済み・同期がオンのプロジェクトが無いときは false
 /// （いつもどおり終了する）。DB は読まない（案内済みかはメモリに持つ）。
+/// 切り替えの順番待ち（`toggle`）は取らない（`start()` / `stop()` の間も持たれるので、UI スレッドの
+/// ここで待つと固まる）。取るのは `service` のロックの一瞬と、エンジンのメモリ上の状態だけ。
 pub(crate) fn hold_first_close<R: Runtime>(app: &AppHandle<R>) -> bool {
     let Some(state) = app.try_state::<ProjectSyncState>() else {
         return false;
     };
-    if state.close_told.load(Ordering::SeqCst) {
-        return false;
-    }
-    let Some(service) = state.current() else {
-        return false;
-    };
-    let syncing = service.statuses().len();
-    drop(service);
-    if !should_hold_close(true, syncing, false) {
-        return false;
-    }
-    // 先にメモリに立てる。画面が応えなくても、次に閉じたときは終了する。
-    if state.close_told.swap(true, Ordering::SeqCst) {
+    if !claim_first_close(&state, || syncing_projects(&state)) {
         return false;
     }
     let handle = app.clone();
@@ -81,6 +71,26 @@ pub(crate) fn hold_first_close<R: Runtime>(app: &AppHandle<R>) -> bool {
     let _ = app.emit_to("main", CLOSE_EVENT, ());
     crate::presence::show_main_later(app);
     true
+}
+
+/// 同期が動いているプロジェクトの数（エンジンのメモリ上の状態。ディスクも Git も読まない）。
+fn syncing_projects(state: &ProjectSyncState) -> usize {
+    state
+        .current()
+        .map(|service| service.statuses().len())
+        .unwrap_or(0)
+}
+
+/// 止めるかを決め、止めるときは案内済みの印を先にメモリに立てる（画面が応えなくても、次に閉じた
+/// ときは終了する）。オフ・案内済み・`syncing` が 0 のときは何も変えずに false。
+fn claim_first_close(state: &ProjectSyncState, syncing: impl FnOnce() -> usize) -> bool {
+    if state.close_told.load(Ordering::SeqCst) || state.current().is_none() {
+        return false;
+    }
+    if !should_hold_close(true, syncing(), false) {
+        return false;
+    }
+    !state.close_told.swap(true, Ordering::SeqCst)
 }
 
 /// 案内の「このまま閉じる」。メイン画面を閉じ直す（案内済みなので、いつもの終了の処理が動く）。
@@ -207,6 +217,30 @@ mod tests {
             !hold_first_close(app.handle()),
             "told: the close goes through"
         );
+    }
+
+    #[test]
+    fn the_first_close_is_held_once_while_projects_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = ProjectSyncState::default();
+        // Off: never held, and nothing is remembered.
+        assert!(!claim_first_close(&state, || 1));
+        assert!(!state.close_told.load(Ordering::SeqCst));
+        state.turn_on(|| crate::project_sync::tests::isolated_service(dir.path()));
+        // On, but no project is syncing: the close goes through and is not remembered.
+        assert!(!claim_first_close(&state, || 0));
+        assert!(!state.close_told.load(Ordering::SeqCst));
+        assert_eq!(
+            syncing_projects(&state),
+            0,
+            "the isolated engine syncs nothing"
+        );
+        // On with a syncing project: the first close is held and remembered at once.
+        assert!(claim_first_close(&state, || 1));
+        assert!(state.close_told.load(Ordering::SeqCst));
+        // The second close goes through without asking how many are syncing.
+        assert!(!claim_first_close(&state, || panic!("not asked once told")));
+        state.turn_off();
     }
 
     #[test]

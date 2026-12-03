@@ -251,11 +251,21 @@ export function onProjectSyncEvent(name: string, run: () => void): () => void {
   let stopped = false;
   let unlisten: (() => void) | null = null;
   void import("@tauri-apps/api/event")
-    .then(({ listen }) => listen(name, () => run()))
+    .then(({ listen }) => {
+      // 読み込みを待つ間に聞くのをやめていたら、登録しない。
+      if (stopped) return null;
+      return listen(name, () => {
+        // 聞くのをやめたあと（機能をオフにしたあとなど）に届いたものは渡さない。
+        if (!stopped) run();
+      });
+    })
     .then((stop) => {
+      if (!stop) return;
       if (stopped) stop();
       else unlisten = stop;
-    });
+    })
+    // 聞けなかったときは届かないだけ（行き先は画面を作り直したときにも受け取る）。
+    .catch(() => {});
   return () => {
     stopped = true;
     unlisten?.();

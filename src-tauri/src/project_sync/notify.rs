@@ -5,13 +5,21 @@
 //! - エンジンの知らせのフック（`project_sync.rs` の `new_service`）は [`queue`] を呼ぶだけで、
 //!   少し待ってから（[`GATHER`]）まとめて 1 回だけ出す。どの知らせを出したかは、エンジンが知らせに振る
 //!   番号（`StoredNotice::id`）で覚え、同じ番号は二度出さない（[`Ledger`]）。
-//! - オフの間は `AppService` が無いので、フックも呼ばれず、[`flush`] も何も出さない。
+//! - オフの間は `AppService` が無いので、フックも呼ばれず、[`flush`] も何も出さない。まとめて出すのを
+//!   待つスレッドは、始めたときの帳面の世代（[`Ledger::reset`] で進む。オフにするたびに変わる）を持ち、
+//!   世代が変わっていたら帳面に触れずに抜ける（オフ・オンをまたいで、新しい `AppService` の知らせを
+//!   早めに出したり、まとまりを壊したりしない）。
 //! - 出し方は `arrival_notice.rs` と同じ（Windows はアプリの識別子のトースト、ほかは通知プラグイン）。
 //!   プロセス全体の AUMID は変えない。
-//! - 押したときの行き先は、このモジュールが覚えた番号（[`Ledger::remember`]）から引く。Windows は
-//!   トーストが `vrclibman://project-sync/notice/<番号>` を開き（`lib.rs` の `on_open_url` から
-//!   [`open_urls`]）、ほかの OS は通知プラグインが押されたことを知らせる（[`on_action`]）。
-//!   知らない番号は無視する（外のページが同じ URL を開いても、行き先は選べない）。
+//! - 押したときの行き先は、このモジュールが覚えたもの（[`Ledger::remember`]）から引く。Windows は
+//!   トーストが `vrclibman://project-sync/notice/<鍵>` を開く（`lib.rs` の `on_open_url` から
+//!   [`open_urls`]）。鍵は通知ごとに OS の乱数で作る 128 ビット（16 進 32 文字）で、覚えている
+//!   直近 [`KEEP_TARGETS`] 件のどれかと一致したときだけ、その 1 回だけ行き先を置く（使った鍵は捨てる）。
+//!   ほかの OS は通知プラグインが押された通知の番号を知らせる（[`on_action`]。番号は OS の通知の id で、
+//!   URL には出ない）。知らない鍵・番号は何もしない。
+//!   保証するのは「外のページやほかのアプリが、表示中の通知の鍵を知らずに行き先を選ぶ・変えることは
+//!   できない」ことまで。`vrclibman:` の URL なら何でもメイン窓を前に出す `lib.rs` の既存の動きは
+//!   そのままで、鍵は通知の中身（OS の通知の履歴）からは読める。
 //!   行き先は画面が [`project_sync_take_route`] で 1 回だけ受け取る（常駐中に窓が無いときも、
 //!   作り直した画面が起動時に受け取る）。
 
@@ -30,14 +38,17 @@ pub(crate) const GATHER: Duration = Duration::from_millis(2500);
 const KEEP_TARGETS: usize = 32;
 /// 複数の知らせをまとめたとき、本文に名前を並べる数。
 const LIST_LINES: usize = 3;
-/// 通知の番号の始まり（ほかの OS で、到着の通知の番号と重なりにくくするため）。
+/// 通知の番号の始まり（ほかの OS で、到着の通知の番号と重なりにくくするため）。この番号は
+/// 通知プラグインの id にだけ使い、Windows の URL には出さない（URL には乱数の鍵を使う）。
 const TOKEN_BASE: u32 = 0x5053_0000;
+/// Windows の URL の鍵のバイト数（16 進で 2 倍の文字数）。
+const SECRET_BYTES: usize = 16;
 
 /// 画面に行き先を取りに来させるイベント。
 pub(crate) const ROUTE_EVENT: &str = "project-sync-open-route";
 /// タブだけを開く行き先。
 pub(crate) const TAB_ROUTE: &str = "#/project-sync";
-/// Windows のトーストが押されたときに開く URL の頭。後ろに番号が付く。
+/// Windows のトーストが押されたときに開く URL の頭。後ろに通知ごとの鍵（16 進 32 文字）が付く。
 pub(crate) const NOTICE_URL_PREFIX: &str = "vrclibman://project-sync/notice/";
 
 const CLICK_LINE: &str = "クリックすると「プロジェクト同期」を開きます";
@@ -52,20 +63,58 @@ pub(crate) fn notifies(kind: NoticeKind) -> bool {
     }
 }
 
-/// 出した知らせと、押したときの行き先の帳面。`ProjectSyncState` が持ち、オフにすると空に戻す。
+/// 押したときの行き先 1 つ。`id` は通知プラグインの番号、`secret` は Windows の URL の鍵。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Target {
+    id: u32,
+    secret: Option<String>,
+    route: String,
+}
+
+/// 出した知らせと、押したときの行き先の帳面。`ProjectSyncState` が持ち、オフにすると
+/// [`Ledger::reset`] で空に戻す（世代だけは進める）。
 #[derive(Debug, Default)]
 pub(crate) struct Ledger {
+    /// オフにするたびに進む。まとめて出すのを待つスレッドが、自分の世代かを確かめる。
+    epoch: u64,
     /// ここまでの番号の知らせは見た（出したか、出さない種類だった）。
     seen: u64,
     /// まとめて出すのを待っている。
     scheduled: bool,
     next_token: u32,
-    targets: VecDeque<(u32, String)>,
+    targets: VecDeque<Target>,
     /// 画面がまだ受け取っていない行き先。
     pending: Option<String>,
 }
 
 impl Ledger {
+    /// オフにしたとき。覚えたものをすべて捨て、世代を進める（前の世代の待ちは何もしなくなる）。
+    pub(crate) fn reset(&mut self) {
+        *self = Ledger {
+            epoch: self.epoch.wrapping_add(1),
+            ..Ledger::default()
+        };
+    }
+
+    /// まとめて出すのを待ち始める。もう待っているときは None（そのまとまりに入る）。
+    fn schedule(&mut self) -> Option<u64> {
+        if self.scheduled {
+            return None;
+        }
+        self.scheduled = true;
+        Some(self.epoch)
+    }
+
+    /// 待ちを終える。始めたときの世代のままのときだけ「待っていない」に戻して true。
+    /// 世代が変わっていたら（その間にオフにされた）、帳面には何も書かずに false。
+    fn finish(&mut self, epoch: u64) -> bool {
+        if self.epoch != epoch {
+            return false;
+        }
+        self.scheduled = false;
+        true
+    }
+
     /// まだ見ていない知らせのうち、OS の通知を出すもの。見たものはすべて「見た」にする
     /// （出さない種類も、あとで出し直さない）。
     pub(crate) fn take_new<'a>(&mut self, notices: &'a [StoredNotice]) -> Vec<&'a StoredNotice> {
@@ -79,33 +128,35 @@ impl Ledger {
             .collect()
     }
 
-    /// 押したときの行き先を覚え、その番号を返す。
-    pub(crate) fn remember(&mut self, route: String) -> u32 {
+    /// 押したときの行き先を、通知プラグインの番号と（Windows の URL 用の）鍵とともに覚え、番号を返す。
+    pub(crate) fn remember(&mut self, route: String, secret: Option<String>) -> u32 {
         self.next_token = self.next_token.wrapping_add(1);
-        let token = TOKEN_BASE.wrapping_add(self.next_token);
-        self.targets.push_back((token, route));
+        let id = TOKEN_BASE.wrapping_add(self.next_token);
+        self.targets.push_back(Target { id, secret, route });
         while self.targets.len() > KEEP_TARGETS {
             self.targets.pop_front();
         }
-        token
+        id
     }
 
-    pub(crate) fn route_for(&self, token: u32) -> Option<&str> {
-        self.targets
-            .iter()
-            .find(|(known, _)| *known == token)
-            .map(|(_, route)| route.as_str())
+    /// 一致した行き先を帳面から外して（1 回だけ使える）、画面が受け取るまで置いておく。
+    fn open_where(&mut self, matches: impl Fn(&Target) -> bool) -> bool {
+        let Some(index) = self.targets.iter().position(matches) else {
+            return false;
+        };
+        let target = self.targets.remove(index).expect("found above");
+        self.pending = Some(target.route);
+        true
     }
 
-    /// 押された通知の行き先を、画面が受け取るまで置いておく。知らない番号なら何もしない。
-    pub(crate) fn open(&mut self, token: u32) -> bool {
-        match self.route_for(token).map(str::to_string) {
-            Some(route) => {
-                self.pending = Some(route);
-                true
-            }
-            None => false,
-        }
+    /// 通知プラグインの番号で開く（Windows 以外）。知らない番号なら何もしない。
+    pub(crate) fn open_id(&mut self, id: u32) -> bool {
+        self.open_where(|target| target.id == id)
+    }
+
+    /// Windows の URL の鍵で開く。知らない鍵なら何もしない。
+    pub(crate) fn open_secret(&mut self, secret: &str) -> bool {
+        self.open_where(|target| target.secret.as_deref() == Some(secret))
     }
 
     pub(crate) fn take_pending(&mut self) -> Option<String> {
@@ -199,6 +250,23 @@ pub(crate) fn message(selected: &[&StoredNotice]) -> Option<(String, String)> {
     }
 }
 
+/// Windows の URL の鍵。OS の乱数の 128 ビットを 16 進の小文字で。乱数を得られないときは None
+/// （そのときは押しても行き先を置かない通知にする）。
+fn new_secret() -> Option<String> {
+    let mut bytes = [0u8; SECRET_BYTES];
+    getrandom::fill(&mut bytes).ok()?;
+    Some(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// 待ち始める。オンのとき（`AppService` があるとき）だけで、もう待っているときは None。
+/// `turn_off` と同じ順（`service` → `notify`）でロックするので、オフにして帳面を空にした後には
+/// 待ち始めない。返すのはそのときの帳面の世代。
+fn begin(state: &ProjectSyncState) -> Option<u64> {
+    let slot = state.slot();
+    slot.as_ref()?;
+    unpoisoned(&state.notify).schedule()
+}
+
 /// エンジンの知らせのフックから呼ぶ。出す種類のときだけ、少し待ってからまとめて出す。
 pub(crate) fn queue(app: &AppHandle, notice: &SyncNotice) {
     if !notifies(notice.kind) {
@@ -207,60 +275,88 @@ pub(crate) fn queue(app: &AppHandle, notice: &SyncNotice) {
     let Some(state) = app.try_state::<ProjectSyncState>() else {
         return;
     };
-    {
-        let mut ledger = unpoisoned(&state.notify);
-        if ledger.scheduled {
-            return;
-        }
-        ledger.scheduled = true;
-    }
-    let app = app.clone();
-    let _ = std::thread::Builder::new()
+    let Some(epoch) = begin(&state) else {
+        return;
+    };
+    let handle = app.clone();
+    let spawned = std::thread::Builder::new()
         .name("project-sync-notify".into())
         .spawn(move || {
             std::thread::sleep(GATHER);
-            flush(&app);
+            flush(&handle, epoch);
         });
+    if spawned.is_err() {
+        // 待つスレッドが無いので、待ちを戻す（戻さないと、オフにするまで二度と通知しない）。
+        unpoisoned(&state.notify).finish(epoch);
+    }
 }
 
-/// まだ出していない知らせをまとめて 1 つの通知にする。オフになっていたら何もしない。
-fn flush(app: &AppHandle) {
-    let Some(state) = app.try_state::<ProjectSyncState>() else {
-        return;
-    };
-    // 先に「待っていない」に戻す。このあとに届いたものは次のまとまりになる。
-    unpoisoned(&state.notify).scheduled = false;
-    let Some(service) = state.current() else {
-        return;
-    };
+/// 出す通知 1 つ分（見出し・本文・通知プラグインの番号・Windows の URL の鍵）。
+struct Prepared {
+    title: String,
+    body: String,
+    /// 通知プラグインの番号（Windows ではトーストに番号を付けないので使わない）。
+    #[cfg_attr(windows, allow(dead_code))]
+    id: u32,
+    secret: Option<String>,
+}
+
+/// 待ちを終え、まだ出していない知らせをまとめる。始めたときの世代でなければ（その間にオフに
+/// された）帳面に触れずに None。オフなら None。
+fn collect(state: &ProjectSyncState, epoch: u64) -> Option<Prepared> {
+    if !unpoisoned(&state.notify).finish(epoch) {
+        return None;
+    }
+    let service = state.current()?;
     let notices = service.notices();
     let statuses = service.statuses();
     drop(service);
-    let (title, body, token) = {
-        let mut ledger = unpoisoned(&state.notify);
-        let selected = ledger.take_new(&notices);
-        let Some((title, body)) = message(&selected) else {
-            return;
-        };
-        let token = ledger.remember(click_route(&selected, &statuses));
-        (title, body, token)
+    let mut ledger = unpoisoned(&state.notify);
+    // 知らせを読んでいる間にオフにされていたら、空にした帳面へ書かない。
+    if ledger.epoch != epoch {
+        return None;
+    }
+    let selected = ledger.take_new(&notices);
+    let (title, body) = message(&selected)?;
+    let secret = new_secret();
+    let id = ledger.remember(click_route(&selected, &statuses), secret.clone());
+    Some(Prepared {
+        title,
+        body,
+        id,
+        secret,
+    })
+}
+
+/// まだ出していない知らせをまとめて 1 つの通知にする。オフになっていたら何もしない。
+fn flush(app: &AppHandle, epoch: u64) {
+    let Some(state) = app.try_state::<ProjectSyncState>() else {
+        return;
     };
-    if let Err(error) = show(app, &title, &body, token) {
+    let Some(prepared) = collect(&state, epoch) else {
+        return;
+    };
+    if let Err(error) = show(app, &prepared) {
         eprintln!("プロジェクト同期の通知を出せません: {error}");
     }
 }
 
 #[cfg(windows)]
-fn show(app: &AppHandle, title: &str, body: &str, token: u32) -> Result<(), String> {
-    let url = format!("{NOTICE_URL_PREFIX}{token}");
-    crate::arrival_notice::show_toast(
-        app,
-        &crate::arrival_notice::toast_xml_launching(title, body, &url),
-    )
+fn show(app: &AppHandle, prepared: &Prepared) -> Result<(), String> {
+    let xml = match &prepared.secret {
+        Some(secret) => crate::arrival_notice::toast_xml_launching(
+            &prepared.title,
+            &prepared.body,
+            &format!("{NOTICE_URL_PREFIX}{secret}"),
+        ),
+        None => crate::arrival_notice::toast_xml(&prepared.title, &prepared.body),
+    };
+    crate::arrival_notice::show_toast(app, &xml)
 }
 
 #[cfg(not(windows))]
-fn show(app: &AppHandle, title: &str, body: &str, token: u32) -> Result<(), String> {
+fn show(app: &AppHandle, prepared: &Prepared) -> Result<(), String> {
+    let (title, body, token) = (&prepared.title, &prepared.body, prepared.id);
     use tauri_plugin_notification::NotificationExt;
     listen_actions(app);
     app.notification()
@@ -290,37 +386,56 @@ fn listen_actions(app: &AppHandle) {
 }
 
 #[cfg(not(windows))]
-fn on_action(app: &AppHandle, token: u32) {
-    open_token(app, token);
+fn on_action(app: &AppHandle, id: u32) {
+    open_key(app, Key::Id(id));
 }
 
-/// `vrclibman://project-sync/notice/<番号>` の番号。ほかの形は None。
-pub(crate) fn token_of(url: &str) -> Option<u32> {
+/// 押された通知を指すもの。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Key {
+    /// 通知プラグインの番号（Windows 以外）。
+    #[cfg_attr(windows, allow(dead_code))]
+    Id(u32),
+    /// Windows の URL の鍵。
+    Secret(String),
+}
+
+/// `vrclibman://project-sync/notice/<鍵>` の鍵（16 進 32 文字）。ほかの形は None。
+pub(crate) fn secret_of(url: &str) -> Option<String> {
     let lower = url.to_ascii_lowercase();
     let rest = lower.strip_prefix(NOTICE_URL_PREFIX)?;
-    let rest = rest.trim_end_matches('/');
-    if rest.is_empty() || !rest.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    rest.parse().ok()
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    let ok = rest.len() == SECRET_BYTES * 2 && rest.bytes().all(|byte| byte.is_ascii_hexdigit());
+    ok.then(|| rest.to_string())
 }
 
-/// `lib.rs` の `on_open_url` から。プロジェクト同期の通知の URL で、覚えている番号のときだけ、
-/// 行き先を置いて画面に知らせる（窓を前に出すのは `lib.rs` の既存の処理）。オフの間は何もしない。
+/// `lib.rs` の `on_open_url` から。プロジェクト同期の通知の URL で、覚えている鍵のときだけ、
+/// 行き先を置いて画面に知らせる（`vrclibman:` の URL でメイン窓を前に出すのは `lib.rs` の既存の
+/// 処理で、ここでは変えない）。知らない鍵とオフの間は何もしない。
 pub(crate) fn open_urls<'a>(app: &AppHandle, urls: impl IntoIterator<Item = &'a str>) {
-    for token in urls.into_iter().filter_map(token_of) {
-        open_token(app, token);
+    for secret in urls.into_iter().filter_map(secret_of) {
+        open_key(app, Key::Secret(secret));
     }
 }
 
-fn open_token(app: &AppHandle, token: u32) {
+/// 覚えている行き先なら置いて true。オフの間と、知らないものは帳面に触れずに false。
+fn open_target(state: &ProjectSyncState, key: &Key) -> bool {
+    let slot = state.slot();
+    if slot.is_none() {
+        return false;
+    }
+    let mut ledger = unpoisoned(&state.notify);
+    match key {
+        Key::Id(id) => ledger.open_id(*id),
+        Key::Secret(secret) => ledger.open_secret(secret),
+    }
+}
+
+fn open_key(app: &AppHandle, key: Key) {
     let Some(state) = app.try_state::<ProjectSyncState>() else {
         return;
     };
-    if state.current().is_none() {
-        return;
-    }
-    if !unpoisoned(&state.notify).open(token) {
+    if !open_target(&state, &key) {
         return;
     }
     let _ = app.emit_to("main", ROUTE_EVENT, ());
@@ -469,51 +584,172 @@ mod tests {
     }
 
     #[test]
-    fn only_remembered_tokens_route_and_each_route_is_taken_once() {
+    fn only_remembered_keys_route_and_each_is_used_once() {
         let mut ledger = Ledger::default();
-        let token = ledger.remember("#/project-sync/item/MyWorld".into());
-        assert!(!ledger.open(token + 1), "unknown token");
+        let secret = new_secret().unwrap();
+        let id = ledger.remember("#/project-sync/item/MyWorld".into(), Some(secret.clone()));
+        assert!(!ledger.open_id(id + 1), "unknown id");
+        assert!(!ledger.open_secret(&"0".repeat(32)), "unknown key");
+        assert!(
+            !ledger.open_secret(&id.to_string()),
+            "the id is not the key"
+        );
         assert_eq!(ledger.take_pending(), None);
-        assert!(ledger.open(token));
+        assert!(ledger.open_secret(&secret));
         assert_eq!(
             ledger.take_pending().as_deref(),
             Some("#/project-sync/item/MyWorld")
         );
         assert_eq!(ledger.take_pending(), None);
+        assert!(!ledger.open_secret(&secret), "a key works only once");
+        assert!(
+            !ledger.open_id(id),
+            "and its notification id is gone with it"
+        );
+
+        let id = ledger.remember("#/project-sync".into(), None);
+        assert!(ledger.open_id(id));
+        assert_eq!(ledger.take_pending().as_deref(), Some("#/project-sync"));
+        assert!(!ledger.open_id(id), "an id works only once");
+
+        let kept = ledger.remember("#/project-sync/item/Old".into(), new_secret());
         for index in 0..KEEP_TARGETS {
-            ledger.remember(format!("#/project-sync/item/{index}"));
+            ledger.remember(format!("#/project-sync/item/{index}"), new_secret());
         }
-        assert!(!ledger.open(token), "old targets are dropped");
+        assert!(!ledger.open_id(kept), "old targets are dropped");
+        assert!(ledger.targets.len() <= KEEP_TARGETS, "bounded");
     }
 
     #[test]
-    fn the_toast_url_carries_only_a_number() {
+    fn each_notification_gets_its_own_unguessable_key() {
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..64 {
+            let secret = new_secret().unwrap();
+            assert_eq!(secret.len(), 32, "128 bits as hex");
+            assert!(
+                secret
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            );
+            assert!(seen.insert(secret), "never repeated");
+        }
+    }
+
+    #[test]
+    fn the_toast_url_carries_only_a_key() {
+        let key = "0123456789abcdef0123456789abcdef";
         assert_eq!(
-            token_of("vrclibman://project-sync/notice/1347616769"),
-            Some(1347616769)
+            secret_of(&format!("vrclibman://project-sync/notice/{key}")).as_deref(),
+            Some(key)
         );
-        assert_eq!(token_of("VRCLIBMAN://project-sync/notice/7/"), Some(7));
-        assert_eq!(token_of("vrclibman://open"), None);
-        assert_eq!(token_of("vrclibman://project-sync/notice/"), None);
-        assert_eq!(token_of("vrclibman://project-sync/notice/1?x=2"), None);
-        assert_eq!(token_of("vrclibman://project-sync/notice/../open"), None);
         assert_eq!(
-            token_of("https://forgejo.example.test/project-sync/notice/1"),
+            secret_of(&format!(
+                "VRCLIBMAN://project-sync/notice/{}/",
+                key.to_ascii_uppercase()
+            ))
+            .as_deref(),
+            Some(key)
+        );
+        // The old sequential numbers are not keys.
+        assert_eq!(
+            secret_of("vrclibman://project-sync/notice/1347616769"),
+            None
+        );
+        assert_eq!(secret_of("vrclibman://open"), None);
+        assert_eq!(secret_of("vrclibman://project-sync/notice/"), None);
+        assert_eq!(
+            secret_of(&format!("vrclibman://project-sync/notice/{key}0")),
+            None
+        );
+        assert_eq!(
+            secret_of(&format!("vrclibman://project-sync/notice/{key}?x=2")),
+            None
+        );
+        assert_eq!(
+            secret_of(&format!("vrclibman://project-sync/notice/{key}//")),
+            None
+        );
+        assert_eq!(secret_of("vrclibman://project-sync/notice/../open"), None);
+        assert_eq!(
+            secret_of(&format!(
+                "https://forgejo.example.test/project-sync/notice/{key}"
+            )),
             None
         );
     }
 
     #[test]
     fn nothing_is_notified_or_routed_while_off() {
+        let dir = tempfile::tempdir().unwrap();
         let state = ProjectSyncState::default();
-        assert!(state.current().is_none());
-        // `flush` and `open_token` return before touching the ledger while off.
-        let source = include_str!("notify.rs").replace("\r\n", "\n");
-        let flush_body = &source[source.find("fn flush(").unwrap()..];
-        let flush_body = &flush_body[..flush_body.find("\n}\n").unwrap()];
-        assert!(flush_body.contains("let Some(service) = state.current() else"));
-        let open_body = &source[source.find("fn open_token(").unwrap()..];
-        let open_body = &open_body[..open_body.find("\n}\n").unwrap()];
-        assert!(open_body.contains("state.current().is_none()"));
+        // Off from the start: no waiting, and a remembered key does not route.
+        assert_eq!(begin(&state), None);
+        let secret = new_secret().unwrap();
+        let id = unpoisoned(&state.notify).remember("#/project-sync".into(), Some(secret.clone()));
+        let before = format!("{:?}", unpoisoned(&state.notify));
+        assert!(!open_target(&state, &Key::Secret(secret.clone())));
+        assert!(!open_target(&state, &Key::Id(id)));
+        assert!(collect(&state, 0).is_none());
+        assert_eq!(
+            format!("{:?}", unpoisoned(&state.notify)),
+            before,
+            "untouched"
+        );
+
+        // On, a wait begins; switched off before it flushes.
+        state.turn_on(|| crate::project_sync::tests::isolated_service(dir.path()));
+        let epoch = begin(&state).unwrap();
+        state.turn_off();
+        let before = format!("{:?}", unpoisoned(&state.notify));
+        assert_eq!(begin(&state), None, "no new wait while off");
+        assert!(collect(&state, epoch).is_none());
+        assert!(!open_target(&state, &Key::Secret(secret)));
+        assert_eq!(
+            format!("{:?}", unpoisoned(&state.notify)),
+            before,
+            "untouched"
+        );
+        assert_eq!(unpoisoned(&state.notify).take_pending(), None);
+    }
+
+    #[test]
+    fn a_wait_from_before_a_switch_off_leaves_the_next_one_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = ProjectSyncState::default();
+        state.turn_on(|| crate::project_sync::tests::isolated_service(dir.path()));
+        let old = begin(&state).unwrap();
+        assert_eq!(begin(&state), None, "gathered into the waiting one");
+        state.turn_off();
+        state.turn_on(|| crate::project_sync::tests::isolated_service(dir.path()));
+        let new = begin(&state).unwrap();
+        assert_ne!(old, new);
+        // The old waiting thread wakes up: it neither flushes nor ends the new wait.
+        assert!(collect(&state, old).is_none());
+        assert!(unpoisoned(&state.notify).scheduled, "the new wait goes on");
+        assert_eq!(begin(&state), None, "so a notice now joins it");
+        // The new one ends its own wait (nothing new to show from the isolated service).
+        assert!(collect(&state, new).is_none());
+        assert!(!unpoisoned(&state.notify).scheduled);
+        assert!(
+            begin(&state).is_some(),
+            "and the next notice starts a new one"
+        );
+        state.turn_off();
+    }
+
+    #[test]
+    fn a_wait_that_could_not_start_is_given_back() {
+        let mut ledger = Ledger::default();
+        let epoch = ledger.schedule().unwrap();
+        assert_eq!(ledger.schedule(), None);
+        // `queue` gives the wait back when its thread cannot be spawned.
+        assert!(ledger.finish(epoch));
+        assert!(ledger.schedule().is_some(), "notifications keep working");
+        ledger.reset();
+        assert!(
+            !ledger.finish(epoch),
+            "a reset ledger is not touched by an old wait"
+        );
+        assert!(!ledger.scheduled);
     }
 }
