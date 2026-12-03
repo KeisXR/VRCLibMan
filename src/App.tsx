@@ -11,6 +11,7 @@ import { installHashGate } from "./leaveGuard";
 import { AgentPermissionsPage } from "./pages/AgentPermissionsPage";
 import { WorldsPage } from "./pages/WorldsPage";
 import { ProjectsPage } from "./pages/ProjectsPage";
+import { ProjectSyncPage } from "./pages/ProjectSyncPage";
 import { ProjectDetailPage } from "./pages/ProjectDetailPage";
 import { AssetsPage } from "./pages/AssetsPage";
 import { SearchPage } from "./pages/SearchPage";
@@ -63,7 +64,7 @@ import { readScrollTop, restoreScrollTop, writeScrollTop } from "./viewState";
 
 export type { NoticeAction, NotifyOptions } from "./notice";
 
-type Page = "avatars" | "avatar" | "assets" | "worlds" | "projects" | "search" | "purchases" | "classification-log" | "asset-update-log" | "import" | "settings";
+type Page = "avatars" | "avatar" | "assets" | "worlds" | "projects" | "project-sync" | "search" | "purchases" | "classification-log" | "asset-update-log" | "import" | "settings";
 
 interface Route {
   page: Page;
@@ -158,6 +159,7 @@ function parseRoute(hash: string): Route {
     if (parts[1] === "item" && parts[2]) return { page: "import", focus: decodePart(parts[2]) };
     return { page: "import" };
   }
+  if (parts[0] === "project-sync") return { page: "project-sync" };
   if (parts[0] === "search" || parts[0] === "settings" || parts[0] === "projects") {
     return { page: parts[0] };
   }
@@ -351,6 +353,21 @@ export default function App() {
     };
   }, [revision]);
 
+  // 「プロジェクト同期」（既定オフ）。オンのときだけサイドバーに出す。null はまだ読んでいない。
+  const [projectSyncEnabled, setProjectSyncEnabled] = useState<boolean | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    api.projectSyncStatus().then(
+      (value) => { if (!cancelled) setProjectSyncEnabled(value.enabled); },
+      () => { if (!cancelled) setProjectSyncEnabled(false); },
+    );
+    return () => { cancelled = true; };
+  }, [revision]);
+  // オフのまま開かれたら（オフにした直後・古いリンク）、最初の画面へ戻す。
+  useEffect(() => {
+    if (projectSyncEnabled === false && route.page === "project-sync") window.location.hash = "#/";
+  }, [projectSyncEnabled, route.page]);
+
   useEffect(() => {
     let cancelled = false;
     api.stats().then(
@@ -469,6 +486,7 @@ export default function App() {
     { href: "#/assets", label: "アセット", icon: "assets", active: route.page === "assets", group: 1 },
     { href: "#/worlds", label: "ワールド", icon: "worlds", active: route.page === "worlds", group: 1 },
     { href: "#/projects", label: "プロジェクト", icon: "projects", active: route.page === "projects", group: 1 },
+    ...(projectSyncEnabled ? [{ href: "#/project-sync", label: "プロジェクト同期", icon: "project-sync" as const, active: route.page === "project-sync", group: 1 as const }] : []),
     { href: "#/search", label: "検索", icon: "search", active: route.page === "search", group: 2 },
     { href: "#/purchases", label: "購入履歴", icon: "purchases", active: route.page === "purchases", group: 2 },
     { href: pendingAssetUpdates > 0 ? "#/asset-update-log" : "#/classification-log", label: "ログ", icon: "log", active: route.page === "classification-log" || route.page === "asset-update-log", group: 2 },
@@ -490,6 +508,7 @@ export default function App() {
         {route.page === "assets" && <AssetsPage />}
         {route.page === "worlds" && <WorldsPage />}
         {route.page === "projects" && (route.id ? <ProjectDetailPage id={route.id} /> : <ProjectsPage />)}
+        {route.page === "project-sync" && projectSyncEnabled === true && <ProjectSyncPage />}
         {route.page === "search" && <SearchPage />}
         {route.page === "purchases" && <PurchasesPage view={route.purchaseView ?? "history"} group={route.purchaseGroup} year={route.purchaseYear} />}
         {(route.page === "classification-log" || route.page === "asset-update-log") && <nav className="tabs" aria-label="記録の種類">
@@ -504,7 +523,7 @@ export default function App() {
         {route.page === "settings" && (route.id === "agent-permissions" ? <AgentPermissionsPage /> : <SettingsPage />)}
       </main>
     ),
-    [route, routeRepeat, density, pendingAssetUpdates, pendingUpdateLabel, acknowledgeAssetUpdate],
+    [route, routeRepeat, density, pendingAssetUpdates, pendingUpdateLabel, acknowledgeAssetUpdate, projectSyncEnabled],
   );
 
   const cancelProgressJob = useCallback(

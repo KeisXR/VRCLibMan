@@ -44,6 +44,7 @@ mod presence;
 mod presence_linux;
 mod preview_image;
 mod progress;
+mod project_sync;
 mod project_thumb;
 mod purchase_walk;
 mod purchased_editions;
@@ -97,6 +98,7 @@ pub struct AppState {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    project_sync::process_start();
     let mut builder = tauri::Builder::default();
     #[cfg(desktop)]
     {
@@ -168,6 +170,7 @@ pub fn run() {
                 extension_route: Mutex::new(None),
             });
             arrival_notice::init(app.handle());
+            project_sync::setup(app);
             if let Some(state) = app.try_state::<AppState>()
                 && let Ok(connection) = state.db.lock() {
                     let _ = db::extension_token(&connection);
@@ -429,6 +432,13 @@ pub fn run() {
             commands::unity_project_suggestions,
             commands::list_staged_downloads,
             commands::route_staged_download,
+            project_sync::project_sync_status,
+            project_sync::project_sync_set_enabled,
+            project_sync::project_sync_environment,
+            project_sync::project_sync_token_state,
+            project_sync::project_sync_pair,
+            project_sync::project_sync_connect,
+            project_sync::project_sync_token_forget,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

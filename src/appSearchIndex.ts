@@ -161,6 +161,7 @@ const SETTING_ENTRIES: AppSearchEntry[] = [
   setting("settings-unity", "settings-ai-agent-clients", "AI エージェントへの登録", ["MCP の設定", "SKILL", "Codex", "Claude Desktop", "Gemini", "Copilot"], { requires: "mcpEnabled", fallback: "settings-ai-agent" }),
   setting("settings-unity", "settings-ai-agent-config", "AI エージェント接続用のコード", ["MCP", "接続用のコード", "作り直す", "トークン"], { requires: "mcpEnabled", fallback: "settings-ai-agent" }),
   setting("settings-unity", "settings-ai-agent-about", "AI エージェントに渡すもの", ["MCP", "プライバシー", "渡す範囲"], { requires: "mcpEnabled", fallback: "settings-ai-agent" }),
+  setting("settings-unity", "settings-unity-project-sync", "プロジェクト同期", ["同期", "Git", "Git LFS", "Forgejo", "試験的"]),
   { key: "agent-perm:page", title: "AI エージェントの権限を管理", path: [SETTINGS, "Unity", "AI エージェントの権限"], keywords: ["MCP", "権限管理", "許可", "制限"], href: "#/settings/agent-permissions" },
   { key: "agent-perm:library", title: "ライブラリの閲覧（AI エージェント）", path: [SETTINGS, "AI エージェントの権限"], keywords: ["MCP", "検索", "アバター", "search_library"], href: "#/settings/agent-permissions", target: "agent-perm-library", fallback: "agent-perm-read" },
   { key: "agent-perm:files", title: "手元ファイル・パスの閲覧（AI エージェント）", path: [SETTINGS, "AI エージェントの権限"], keywords: ["MCP", "パス", "product_files"], href: "#/settings/agent-permissions", target: "agent-perm-files", fallback: "agent-perm-read" },

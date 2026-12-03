@@ -82,6 +82,12 @@ import type {
   ProductInstallPlace,
   ProjectSuggestions,
 } from "./types";
+import type {
+  ProjectSyncEnvironment,
+  ProjectSyncPairOutcome,
+  ProjectSyncStatus,
+  ProjectSyncTokenState,
+} from "./projectSync";
 
 export type ClassificationFeedbackScope = "other" | "unclassified" | "both";
 
@@ -373,6 +379,17 @@ export const api = {
   setUnityBridgeAutoThumb: (enabled: boolean) =>
     call<UnityBridgeStatus>("set_unity_bridge_auto_thumb", { enabled }),
   regenerateUnityBridgeToken: () => call<void>("regenerate_unity_bridge_token"),
+  // 「プロジェクト同期」（src-tauri/src/project_sync.rs）。オフの間は status 以外がエラーを返す。
+  projectSyncStatus: () => call<ProjectSyncStatus>("project_sync_status"),
+  setProjectSyncEnabled: (enabled: boolean) => call<ProjectSyncStatus>("project_sync_set_enabled", { enabled }),
+  projectSyncEnvironment: () => call<ProjectSyncEnvironment>("project_sync_environment"),
+  projectSyncTokenState: () => call<ProjectSyncTokenState>("project_sync_token_state"),
+  /** 合言葉は保存しない。呼んだ側も入力欄を空にする。 */
+  projectSyncPair: (serverUrl: string, username: string | null, passphrase: string, allowPlainHttp: boolean) =>
+    call<ProjectSyncPairOutcome>("project_sync_pair", { serverUrl, username, passphrase, allowPlainHttp }),
+  projectSyncConnect: (connection: string, allowPlainHttp: boolean) =>
+    call<ProjectSyncTokenState>("project_sync_connect", { connection, allowPlainHttp }),
+  projectSyncTokenForget: () => call<ProjectSyncTokenState>("project_sync_token_forget"),
   agentClients: () => call<AgentClient[]>("agent_clients"),
   changeAgentConfig: (id: string, add: boolean) => call<AgentChange>("change_agent_config", { id, add }),
   changeAgentSkill: (id: string, add: boolean) => call<AgentChange>("change_agent_skill", { id, add }),
