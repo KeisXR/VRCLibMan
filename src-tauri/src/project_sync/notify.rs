@@ -326,6 +326,8 @@ struct Prepared {
     /// 通知プラグインの番号（Windows ではトーストに番号を付けないので使わない）。
     #[cfg_attr(windows, allow(dead_code))]
     id: u32,
+    /// トーストの URL に載せる鍵（Windows 以外では URL を使わないので読まない）。
+    #[cfg_attr(not(windows), allow(dead_code))]
     secret: Option<String>,
 }
 
