@@ -191,7 +191,9 @@ test("the passphrase form sends the typed values, clears the passphrase, and sho
       "Git の認証情報ヘルパーが設定されていません。",
       "the helper problem is shown as-is",
     );
-    assert.match(document.body.textContent, /プロジェクトの一覧と同期は、次の段階で追加します/);
+    // The list arrived in stage 3; what is still missing is said on the page.
+    assert.match(document.body.textContent, /競合の解決（ファイルごとに選ぶ画面）.*次の段階でこの画面に追加します/);
+    assert.match(document.querySelector("#project-sync-unity-note").textContent, /既存の「Unityで開く」.*開く前に同期しません/);
 
     const form = document.querySelector("#project-sync-pair");
     const [urlInput, passInput, userInput] = form.querySelectorAll("input");

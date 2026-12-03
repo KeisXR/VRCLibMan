@@ -1,0 +1,502 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api } from "../../api";
+import { confirmAction } from "../../confirm";
+import {
+  LAUNCH_WAIT_TEXT,
+  SWITCH_OFF_NOTE,
+  launchText,
+  needsRelist,
+  reportText,
+  switchOffText,
+  type ProjectSyncCloneOutcome,
+  type ProjectSyncRegistry,
+  type ProjectSyncRow,
+  type ProjectSyncServerView,
+  type ProjectSyncSnapshot,
+  type ProjectSyncSwitchOff,
+} from "../../projectSyncProjects";
+import { errorText } from "../../ui";
+import { ProjectSyncEngineSettings } from "./ProjectSyncEngineSettings";
+import { ProjectSyncNotices } from "./ProjectSyncNotices";
+import { ProjectSyncOnboardPanel, useOnboard } from "./ProjectSyncOnboard";
+import { ProjectSyncRowItem, type ProjectSyncRowActions } from "./ProjectSyncRowItem";
+import { ProjectSyncServer } from "./ProjectSyncServer";
+import { ProjectSyncSwitchOffPanel } from "./ProjectSyncSwitchOffPanel";
+
+/** 同期の状態を読み直す間隔（同期エンジンの画面が状態を受け取る間隔と同じ）。画面を開いている間だけ。 */
+export const PROJECT_SYNC_POLL_MS = 3000;
+
+interface Message {
+  ok: boolean;
+  text: string;
+}
+
+const CLONING = "clone しています。LFS と VPM の復元まで続けて行います。終わるまでお待ちください。";
+const SWITCHING_ON = "同期を再開しています（取得して、オフの間に履歴が分かれていないか確かめます）…";
+
+/**
+ * 「プロジェクト同期」のプロジェクトの一覧・通知・サーバーからの受け取り・同期の設定（docs/project-sync.md）。
+ * 同期エンジンの画面（vcc-git-sync の apps/desktop/ui/app.js）と同じ流れを、このアプリの部品で組んだもの。
+ * 一覧はエンジンの `registry`、状態と知らせは動いている同期のハブから読む。何ができるかの判断はエンジンが行う。
+ */
+export function ProjectSyncWorkspace({ focus }: { focus: string | null }) {
+  const [registry, setRegistry] = useState<ProjectSyncRegistry | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+  const [snap, setSnap] = useState<ProjectSyncSnapshot | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [message, setMessage] = useState<Message | null>(null);
+  const [rowBusy, setRowBusy] = useState<{ path: string; text: string } | null>(null);
+  const [switchOff, setSwitchOff] = useState<ProjectSyncSwitchOff | null>(null);
+  const [switchOffBusy, setSwitchOffBusy] = useState("");
+  const [server, setServer] = useState<ProjectSyncServerView | null>(null);
+  const [serverError, setServerError] = useState<string | null>(null);
+  const [serverLoading, setServerLoading] = useState(false);
+  const [cloneBusy, setCloneBusy] = useState("");
+  const [cloneResult, setCloneResult] = useState<ProjectSyncCloneOutcome | null>(null);
+  const [settingsBusy, setSettingsBusy] = useState(false);
+
+  // 描画を待たずに二重の操作を止めるため、動いているかは ref にも持つ。行の操作・clone・取り込み・
+  // 同期の設定の保存は、どれか 1 つだけを動かす（`othersBusy` と `onboard.isBusy`）。
+  const busyRef = useRef(false);
+  const cloneRef = useRef(false);
+  const settingsRef = useRef(false);
+  const registryRef = useRef(registry);
+  registryRef.current = registry;
+  const lastStates = useRef(new Map<string, string>());
+  const settled = useRef(new Map<string, string>());
+  const relisting = useRef(false);
+  // 一覧を読むたび・操作の結果で一覧を置くたびに進める。遅れて届いた古い一覧で新しい一覧を戻さない。
+  const listGeneration = useRef(0);
+  // 状態の読み直しは 1 本ずつ。読んでいる間に頼まれたら、終わってからもう 1 回だけ読む。
+  const syncReading = useRef({ running: false, again: false });
+  const mounted = useRef(true);
+
+  const say = useCallback((text: string, ok = true) => setMessage(text ? { ok, text } : null), []);
+  const othersBusy = useCallback(() => busyRef.current || cloneRef.current || settingsRef.current, []);
+
+  /** 操作の結果として届いた一覧を置く（それより前に読み始めた一覧は捨てる）。 */
+  const showRegistry = useCallback((next: ProjectSyncRegistry) => {
+    listGeneration.current += 1;
+    setRegistry(next);
+    setListError(null);
+  }, []);
+
+  const loadList = useCallback(async () => {
+    const ticket = ++listGeneration.current;
+    try {
+      const next = await api.projectSyncProjects();
+      if (ticket !== listGeneration.current) return;
+      setRegistry(next);
+      setListError(null);
+    } catch (err) {
+      if (ticket === listGeneration.current) setListError(errorText(err));
+    }
+  }, []);
+
+  /** 一覧を読み直し、`keep` を結果の文として残す（読み直しで結果の文を消さない）。 */
+  const reload = useCallback(async (keep?: string, ok = true) => {
+    await loadList();
+    if (keep !== undefined) say(keep, ok);
+  }, [loadList, say]);
+
+  const refreshSync = useCallback(async () => {
+    const reading = syncReading.current;
+    if (reading.running) {
+      reading.again = true;
+      return;
+    }
+    reading.running = true;
+    try {
+      do {
+        reading.again = false;
+        try {
+          const next = await api.projectSyncSyncStatus();
+          if (!mounted.current) return;
+          setSnap(next);
+          setSyncError(null);
+          const need = needsRelist(lastStates.current, next.projects, registryRef.current?.projects ?? null, settled.current);
+          lastStates.current = new Map(next.projects.map((status) => [status.path, status.state]));
+          if (need && !relisting.current) {
+            relisting.current = true;
+            try {
+              await loadList();
+            } finally {
+              relisting.current = false;
+            }
+          }
+        } catch (err) {
+          if (mounted.current) setSyncError(errorText(err));
+        }
+      } while (reading.again && mounted.current);
+    } finally {
+      reading.running = false;
+    }
+  }, [loadList]);
+
+  const onboard = useOnboard({ say, reload, refreshSync: () => void refreshSync(), blocked: othersBusy });
+
+  // 画面を開いている間だけ、数秒ごとに状態を読む。知らせが届いたらすぐ読む。
+  useEffect(() => {
+    mounted.current = true;
+    void loadList();
+    void refreshSync();
+    const timer = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void refreshSync();
+    }, PROJECT_SYNC_POLL_MS);
+    const stop = api.onProjectSyncNotice(() => { void refreshSync(); });
+    return () => {
+      mounted.current = false;
+      window.clearInterval(timer);
+      stop();
+    };
+  }, [loadList, refreshSync]);
+
+  const rows = useMemo(() => registry?.projects ?? [], [registry]);
+  const statuses = useMemo(() => snap?.projects ?? [], [snap]);
+  const statusOf = useMemo(() => new Map(statuses.map((status) => [status.path, status])), [statuses]);
+  const focusedIndex = focus ? rows.findIndex((row) => row.path === focus) : -1;
+
+  // 知らせなどから開かれた行を見せる。
+  useEffect(() => {
+    if (focusedIndex < 0) return;
+    const node = document.getElementById(`project-sync-row-${focusedIndex}`);
+    node?.scrollIntoView?.({ block: "center" });
+    node?.focus?.({ preventScroll: true });
+  }, [focusedIndex]);
+
+  /** ほかの操作（取り込みとその確認のダイアログを含む）が動いているか。 */
+  const anyBusyNow = () => othersBusy() || onboard.isBusy();
+
+  const begin = (path: string, text: string) => {
+    if (anyBusyNow()) return false;
+    busyRef.current = true;
+    setRowBusy({ path, text });
+    return true;
+  };
+  const end = () => {
+    busyRef.current = false;
+    setRowBusy(null);
+  };
+
+  async function switchOn(row: ProjectSyncRow) {
+    if (!begin(row.path, SWITCHING_ON)) return;
+    say("");
+    try {
+      const payload = await api.projectSyncSwitchOn(row.path);
+      showRegistry(payload.registry);
+      say(payload.result.message);
+    } catch (err) {
+      say(errorText(err), false);
+    } finally {
+      end();
+      void refreshSync();
+    }
+  }
+
+  async function runSwitchOff(path: string, mode: "ask" | "push" | "keep") {
+    const text = mode === "push" ? "送信しています。終わるまで待ってください…" : "オフにしています（実行中の同期は終わるまで待ちます）…";
+    if (!begin(path, text)) return;
+    setSwitchOffBusy(text);
+    say("");
+    try {
+      const payload = await api.projectSyncSwitchOff(path, mode);
+      showRegistry(payload.registry);
+      const result = payload.result;
+      if (result.state === "choose" || result.state === "failed") {
+        setSwitchOff({ ...result, path: result.path || path });
+        say(switchOffText(result), result.state !== "failed");
+      } else {
+        setSwitchOff(null);
+        say(result.message);
+      }
+    } catch (err) {
+      say(errorText(err), false);
+    } finally {
+      setSwitchOffBusy("");
+      end();
+      void refreshSync();
+    }
+  }
+
+  async function switchOffAsk(row: ProjectSyncRow) {
+    if (anyBusyNow()) return;
+    if (!await confirmAction(`「${row.name}」の同期をオフにします。${SWITCH_OFF_NOTE}`)) return;
+    await runSwitchOff(row.path, "ask");
+  }
+
+  async function remove(row: ProjectSyncRow) {
+    if (anyBusyNow()) return;
+    if (!await confirmAction(`「${row.name}」を一覧の設定から外します。外しても、フォルダと .git、サーバーのデータは残ります。`)) return;
+    if (!begin(row.path, "一覧の設定から外しています…")) return;
+    try {
+      const report = await api.projectSyncRemove(row.path);
+      showRegistry(report.registry);
+      say(report.message);
+    } catch (err) {
+      say(errorText(err), false);
+    } finally {
+      end();
+      void refreshSync();
+    }
+  }
+
+  async function add() {
+    if (anyBusyNow()) return;
+    let folder: string | null;
+    try {
+      folder = await api.projectSyncChooseFolder("同期に使うフォルダを選ぶ");
+    } catch (err) {
+      say(errorText(err), false);
+      return;
+    }
+    if (!folder) return;
+    if (!begin(folder, "追加しています…")) return;
+    try {
+      const report = await api.projectSyncAdd(folder);
+      showRegistry(report.registry);
+      say(report.message);
+    } catch (err) {
+      say(errorText(err), false);
+    } finally {
+      end();
+    }
+  }
+
+  async function relocate(row: ProjectSyncRow) {
+    if (anyBusyNow()) return;
+    let folder: string | null;
+    try {
+      folder = await api.projectSyncChooseFolder(`「${row.name}」の新しい場所を選ぶ`);
+    } catch (err) {
+      say(errorText(err), false);
+      return;
+    }
+    if (!folder) return;
+    if (!await confirmAction(`「${row.name}」の新しい場所として、次のフォルダを記録します。同じプロジェクトか（サーバーの場所とプロジェクトの ID）を確かめてから記録し、ファイルは移動も削除もしません。\n${folder}`)) return;
+    if (!begin(row.path, "新しい場所を確かめています…")) return;
+    try {
+      const payload = await api.projectSyncRelocate(row.path, folder);
+      showRegistry(payload.registry);
+      say(payload.result.message);
+    } catch (err) {
+      say(errorText(err), false);
+    } finally {
+      end();
+      void refreshSync();
+    }
+  }
+
+  async function abandon(row: ProjectSyncRow) {
+    if (anyBusyNow()) return;
+    if (!await confirmAction(`「${row.name}」の途中の取り込みをやめます。作ったもの（.git など）は消さずに残します。`)) return;
+    // 確認の間に始まったほかの操作とは重ねない。やめている間（Git とサーバーのロックの解放）は全部待つ。
+    if (!begin(row.path, "取り込みをやめています…")) return;
+    say("");
+    try {
+      const report = await api.projectSyncOnboardAbandon(row.path);
+      if (onboard.openPath() === row.path) onboard.close();
+      await reload(reportText(report));
+    } catch (err) {
+      say(errorText(err), false);
+    } finally {
+      end();
+      void refreshSync();
+    }
+  }
+
+  function openFolder(path: string) {
+    api.projectSyncOpenFolder(path).catch((err: unknown) => say(errorText(err), false));
+  }
+
+  async function launch(row: ProjectSyncRow) {
+    if (!begin(row.path, LAUNCH_WAIT_TEXT)) return;
+    say("");
+    try {
+      const outcome = await api.projectSyncLaunchUnity(row.path);
+      say(launchText(outcome), outcome.launched);
+    } catch (err) {
+      say(`Unity は起動していません。${errorText(err)}`, false);
+    } finally {
+      end();
+      void refreshSync();
+    }
+  }
+
+  const loadServer = useCallback(async (quiet = false) => {
+    setServerLoading(true);
+    try {
+      setServer(await api.projectSyncServerProjects());
+      setServerError(null);
+    } catch (err) {
+      if (quiet) {
+        // 上の結果は残し、一覧を読み直せなかったことだけを足す。
+        setMessage((current) => ({
+          ok: current?.ok ?? true,
+          text: [current?.text, `サーバーの一覧を読み直せませんでした: ${errorText(err)}`].filter(Boolean).join("\n"),
+        }));
+      } else {
+        setServerError(errorText(err));
+      }
+    } finally {
+      setServerLoading(false);
+    }
+  }, []);
+
+  async function clone(repoName: string, dest: string, fromPanel = false) {
+    if (anyBusyNow()) return;
+    cloneRef.current = true;
+    setCloneBusy(CLONING);
+    say(CLONING);
+    if (fromPanel) onboard.setBusy(true, CLONING);
+    try {
+      const outcome = await api.projectSyncClone(repoName, dest || null);
+      setCloneResult(outcome);
+      if (fromPanel) {
+        onboard.setBusy(false);
+        onboard.close();
+      }
+      await reload(
+        [outcome.message, outcome.registry_note, ...(outcome.warnings ?? []).map((warning) => `注意：${warning}`)].filter(Boolean).join("\n"),
+        outcome.status === "done",
+      );
+      await loadServer(true);
+      void refreshSync();
+    } catch (err) {
+      say(errorText(err), false);
+    } finally {
+      if (fromPanel && onboard.isBusy()) onboard.setBusy(false);
+      cloneRef.current = false;
+      setCloneBusy("");
+    }
+  }
+
+  function dismiss(id: number | null) {
+    api.projectSyncDismiss(id).then(() => refreshSync(), (err: unknown) => say(errorText(err), false));
+  }
+
+  const actions: ProjectSyncRowActions = {
+    onSwitch: (row, on) => void (on ? switchOn(row) : switchOffAsk(row)),
+    onOnboard: (row, inPlace) => void onboard.open(row.path, null, false, inPlace),
+    onAbandon: (row) => void abandon(row),
+    onRelocate: (row) => void relocate(row),
+    onRemove: (row) => void remove(row),
+    onOpenFolder: (row) => openFolder(row.path),
+    onLaunch: (row) => void launch(row),
+  };
+
+  /** 同期の設定の保存を始めてよいか（始めるならほかの操作を止める）。 */
+  const beginSettings = () => {
+    if (anyBusyNow()) return false;
+    settingsRef.current = true;
+    setSettingsBusy(true);
+    return true;
+  };
+  const endSettings = () => {
+    settingsRef.current = false;
+    setSettingsBusy(false);
+  };
+
+  const anyBusy = Boolean(rowBusy) || onboard.busy || Boolean(cloneBusy) || settingsBusy;
+  // 取り込みの画面の中の操作（取り込み自身と clone）を除いた、ほかの操作。
+  const othersBusyNow = Boolean(rowBusy) || settingsBusy;
+  const switchOffRow = switchOff ? rows.find((row) => row.path === switchOff.path) : undefined;
+  const summary = snap ? `${snap.label}。${snap.detail}` : "読み込み中…";
+  const listNotes = [registry?.message, ...(registry?.warnings ?? []).map((warning) => `注意：${warning}`)].filter(Boolean) as string[];
+
+  return (
+    <>
+      <section className="settings-section" aria-labelledby="project-sync-projects-title" aria-busy={anyBusy || undefined}>
+        <header>
+          <h2 id="project-sync-projects-title">プロジェクト</h2>
+          <p>
+            ALCOM / VCC の一覧と、手動で足したフォルダです。スイッチをオンにしたプロジェクトは、VRCLibMan が動いている間、変更を見つけて自動で送り、定期的に取得します（終了すると止まります）。Unity が開いている間は何もしません。
+          </p>
+        </header>
+        <p className="note-strong" id="project-sync-unity-note">
+          既存の「Unityで開く」（プロジェクトの画面など）は、開く前に同期しません。同期してから開くときは、この一覧の「同期してから Unity を開く」を使ってください。
+        </p>
+        {snap?.startError && (
+          <p className="note-strong error-text" role="alert" id="project-sync-start-error">{`同期を始められませんでした。${snap.startError}`}</p>
+        )}
+        <p className="meta" id="project-sync-status" role="status" aria-live="polite">{summary}</p>
+        {syncError && <p className="note-strong error-text">{syncError}</p>}
+        <div className="project-sync-message" id="project-sync-message" role="status" aria-live="polite">
+          {message?.text.split("\n").map((line, index) => (
+            <p key={`${index}-${line}`} className={message.ok ? "note-strong" : "note-strong error-text"}>{line}</p>
+          ))}
+        </div>
+        {listError && <p className="note-strong error-text" role="alert">{listError}</p>}
+        {listNotes.map((line) => <p key={line} className="meta">{line}</p>)}
+        {switchOff && (
+          <ProjectSyncSwitchOffPanel
+            result={switchOff}
+            name={switchOffRow?.name ?? switchOff.path}
+            busyText={switchOffBusy}
+            disabled={anyBusy}
+            onPush={() => void runSwitchOff(switchOff.path, "push")}
+            onKeep={() => void runSwitchOff(switchOff.path, "keep")}
+            onCancel={() => {
+              if (switchOffBusy || anyBusyNow()) return;
+              setSwitchOff(null);
+              say("オンのままです。");
+            }}
+          />
+        )}
+        <ProjectSyncOnboardPanel
+          onboard={onboard}
+          cloneBusy={Boolean(cloneBusy)}
+          disabled={othersBusyNow}
+          onClone={() => {
+            const taken = onboard.view?.plan.name_taken;
+            if (!taken || !onboard.view) return;
+            void clone(taken.name, onboard.dest.trim() || onboard.view.suggested_dest, true);
+          }}
+        />
+        <ul className="project-sync-list" id="project-sync-projects" aria-label="同期するプロジェクト">
+          {registry && rows.length === 0 && (
+            <li className="meta">プロジェクトはありません。フォルダを追加するか、ALCOM の一覧を確かめてください。</li>
+          )}
+          {rows.map((row, index) => (
+            <ProjectSyncRowItem
+              key={row.normalized_path || row.path}
+              row={row}
+              status={statusOf.get(row.path)}
+              index={index}
+              busy={anyBusy}
+              busyText={rowBusy?.path === row.path ? rowBusy.text : null}
+              focused={index === focusedIndex}
+              actions={actions}
+            />
+          ))}
+        </ul>
+        <div className="row-actions project-sync-section-actions">
+          <button className="button secondary" type="button" id="project-sync-add" disabled={anyBusy} onClick={() => void add()}>
+            フォルダを追加…
+          </button>
+          <button className="button secondary" type="button" id="project-sync-reload" disabled={anyBusy} onClick={() => void reload()}>
+            一覧を読み直す
+          </button>
+        </div>
+        <p className="meta">追加してもスイッチはオフです。外してもフォルダと .git は残ります。</p>
+      </section>
+
+      <ProjectSyncNotices notices={snap?.notices ?? []} rows={rows} statuses={statuses} onDismiss={dismiss} />
+
+      <ProjectSyncServer
+        view={server}
+        loadError={serverError}
+        loading={serverLoading}
+        cloneBusy={cloneBusy}
+        cloneResult={cloneResult}
+        disabled={anyBusy}
+        onLoad={() => void loadServer(false)}
+        onClone={(repoName, dest) => void clone(repoName, dest)}
+        onOpenFolder={openFolder}
+        onError={(text) => say(text, false)}
+      />
+
+      <ProjectSyncEngineSettings disabled={anyBusy && !settingsBusy} begin={beginSettings} end={endSettings} />
+    </>
+  );
+}

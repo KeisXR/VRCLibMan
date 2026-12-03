@@ -2,27 +2,37 @@
 //!
 //! 同期エンジンは別プロジェクトの `vcc-git-sync`（同じ MPL-2.0）で、画面向けの入口
 //! `vcc_git_sync::service::AppService` をここだけで持つ。オフの間は `AppService` を作らず、
-//! スレッドも監視もネットワークも動かさない。オンにすると作り、オフにすると止めて捨てる。
+//! スレッドも監視もネットワークも動かさない。オンにすると作って同期を始め（`AppService::start()`）、
+//! オフにすると止めて（`stop()`）捨てる。
 //!
-//! この段階ではサーバーとの登録（合言葉・接続の文字列）と、その状態の確認だけを扱う。
-//! `AppService::start()` と `spawn_off_retry_loop` は呼ばない。呼ぶと、利用者のエンジン設定で
-//! 既にオンのプロジェクトの自動同期が裏で始まるが、この段階には状態や衝突を見せる画面がない。
+//! サーバーとの登録（合言葉・接続の文字列）はこのファイル、プロジェクトの一覧・同期・受け取りは
+//! `project_sync/projects.rs`。同期はアプリのプロセスが動いている間だけ行う（常駐は後の段階）。
+//! エンジンの `spawn_off_retry_loop` は止める手段が無く、オン・オフのたびにスレッドが残るので使わない。
+//! 代わりに、同じ公開の `AppService::retry_off_releases` を、オフで止まる自前の小さなループで呼ぶ。
 //!
 //! エンジンの設定ファイルは、エンジンが決める場所（`registry_options(None, None)`）のまま使う。
 //! 既存のデータ移行（`sync_export.rs` / `sync_meta.rs` / `remote_sync.rs`）とは別物で、混ぜない。
 //! 合言葉・トークン・接続の文字列は、ログにもエラーの文にも出さない。
 
-use std::sync::{Arc, Mutex, MutexGuard};
+pub(crate) mod projects;
+
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 use serde::Serialize;
-use tauri::{Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
+use vcc_git_sync::autosync::SyncNotice;
 use vcc_git_sync::registry::registry_options;
 use vcc_git_sync::service::{AppService, PairOutcome, TokenState};
 
 use crate::AppState;
 use crate::db;
+
+/// 同期の知らせ（競合・ロック・オフライン・エラー）が届いたときにメイン画面へ送るイベント。
+/// 中身はエンジンの `SyncNotice` のまま。画面は一覧を読み直す。OS の通知はまだ出さない。
+pub(crate) const NOTICE_EVENT: &str = "project-sync-notice";
 
 /// `library.sqlite` の設定の行。端末ごとの設定で、データ移行には載せない
 /// （`sync_meta::config_entries` に足さない）。
@@ -39,16 +49,26 @@ const TOOL_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 #[derive(Default)]
 pub struct ProjectSyncState {
     service: Mutex<Option<Arc<AppService>>>,
-    /// 設定の保存（または読み出し）と、作る・捨てるを 1 組にする。並んだ切り替えが入り混じって、
-    /// 設定はオフなのに `AppService` が残る（または逆）ことを防ぐ。
+    /// いまの `AppService` の、オフにしたプロジェクトのロック解放をやり直すループ。送り手を捨てると止まる。
+    /// ロックの順は `toggle` → `service` → `retry` → `start_error`。
+    retry: Mutex<Option<mpsc::Sender<()>>>,
+    /// 同期を始められなかったときのエンジンの文。画面にそのまま出す。
+    start_error: Mutex<Option<String>>,
+    /// 設定の保存（または読み出し）と、作る・始める・止める・捨てるを 1 組にする。並んだ切り替えが
+    /// 入り混じって、設定はオフなのに `AppService` や同期のハブが残る（または逆）ことを防ぐ。
+    /// 起動時の遅らせた `start()` と、エンジンの設定の保存（ハブを始め直す）も同じ順番待ちを通る。
+    /// `start()` / `stop()` の間も持つので、UI スレッドからは、ほかに持つ人がいない起動時
+    /// （[`setup`]）にしか取らない。DB のロックは `decide` の中だけで取り、これを持ったまま待たない。
     toggle: Mutex<()>,
+}
+
+fn unpoisoned<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
+    lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 impl ProjectSyncState {
     fn slot(&self) -> MutexGuard<'_, Option<Arc<AppService>>> {
-        self.service
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        unpoisoned(&self.service)
     }
 
     /// いまの `AppService`。ロックはすぐ離す（エンジンの処理中に持ち続けない）。
@@ -60,12 +80,51 @@ impl ProjectSyncState {
         self.current().ok_or_else(|| DISABLED.to_string())
     }
 
-    /// まだ無いときだけ `make` で作る。`AppService::new` は I/O もスレッドも伴わない。
-    fn turn_on(&self, make: impl FnOnce() -> AppService) {
+    /// `service` がいまの `AppService` か（その間にオフにされたり、作り直されたりしていないか）。
+    fn is_current(&self, service: &Arc<AppService>) -> bool {
+        self.slot()
+            .as_ref()
+            .is_some_and(|now| Arc::ptr_eq(now, service))
+    }
+
+    /// 切り替えの順番待ち。
+    fn order(&self) -> MutexGuard<'_, ()> {
+        unpoisoned(&self.toggle)
+    }
+
+    /// 同期を始められなかった理由（始められたか、オフなら None）。
+    fn start_error(&self) -> Option<String> {
+        unpoisoned(&self.start_error).clone()
+    }
+
+    /// まだ無いときだけ `make` で作り、作ったものを返す（呼んだ側が同期を始める）。
+    /// `AppService::new` は I/O もスレッドも伴わない。
+    fn turn_on(&self, make: impl FnOnce() -> AppService) -> Option<Arc<AppService>> {
         let mut slot = self.slot();
-        if slot.is_none() {
-            *slot = Some(Arc::new(make()));
+        if slot.is_some() {
+            return None;
         }
+        let service = Arc::new(make());
+        *slot = Some(service.clone());
+        Some(service)
+    }
+
+    /// 同期を始めたあと、まだその `AppService` がオンのままなら、結果とやり直しのループを記録する。
+    /// その間にオフにされていたら（別の `AppService` か None）、始めたハブを止める。
+    fn started(&self, service: &Arc<AppService>, result: Result<(), String>) -> bool {
+        let slot = self.slot();
+        let current = slot.as_ref().is_some_and(|now| Arc::ptr_eq(now, service));
+        if current {
+            *unpoisoned(&self.start_error) = result.err();
+            let mut retry = unpoisoned(&self.retry);
+            if retry.is_none() {
+                *retry = Some(spawn_retry_loop(Arc::downgrade(service)).0);
+            }
+            return true;
+        }
+        drop(slot);
+        service.stop();
+        false
     }
 
     /// `decide` で設定を保存（または読み出し）してから、その値に合わせて作るか捨てる。
@@ -75,30 +134,95 @@ impl ProjectSyncState {
         decide: impl FnOnce() -> Result<bool, String>,
         make: impl FnOnce() -> AppService,
     ) -> Result<bool, String> {
-        let _order = self
-            .toggle
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _order = self.order();
         let on = decide()?;
         apply(self, on, make);
         Ok(on)
     }
 
+    /// 起動時の前半。`decide` で設定を読み、オンなら `AppService` だけを作って置く（I/O もスレッドも
+    /// 伴わない）。同期を始める（`start()`）のは呼んだ側が [`Self::start_prepared`] で後から行う。
+    /// これで、起動直後に画面を開いても、設定がオンなら「オフです」と断られない。
+    fn prepare(
+        &self,
+        decide: impl FnOnce() -> bool,
+        make: impl FnOnce() -> AppService,
+    ) -> Option<Arc<AppService>> {
+        let _order = self.order();
+        if decide() { self.turn_on(make) } else { None }
+    }
+
+    /// 起動時の後半（UI スレッドの外で呼ぶ）。それまでにオフにされていた（または作り直された）ら
+    /// 何も始めない。始めている途中のオフは順番を待ち、始め終わったハブを止める。
+    fn start_prepared(&self, service: &Arc<AppService>) -> bool {
+        let _order = self.order();
+        if !self.is_current(service) {
+            return false;
+        }
+        start_engine(self, service);
+        true
+    }
+
     /// 止めて捨てる。処理中のコマンドが持つ `Arc` は、その処理が終わると消える。
+    /// `stop()` は動いている同期の 1 周が終わるのを待つことがあるので、ロックの外で呼ぶ。
     fn turn_off(&self) {
-        let taken = self.slot().take();
+        let taken = {
+            let mut slot = self.slot();
+            // 送り手を捨てると、やり直しのループは待っている途中でも抜ける。
+            unpoisoned(&self.retry).take();
+            unpoisoned(&self.start_error).take();
+            slot.take()
+        };
         if let Some(service) = taken {
-            // ハブは起動していないので何もしないが、念のため止める。
             service.stop();
         }
     }
 }
 
-fn new_service() -> AppService {
+/// オフにしたプロジェクトのロックの解放がサーバーに届かなかったとき、エンジンの再試行の間隔ごとに
+/// やり直す（エンジンの `spawn_off_retry_loop` と同じ呼び出し）。`AppService` は弱い参照で持ち、
+/// 送り手が捨てられるか `AppService` が無くなったら抜ける。解放待ちの無いプロジェクトには何もしない。
+fn spawn_retry_loop(
+    service: Weak<AppService>,
+) -> (mpsc::Sender<()>, Option<std::thread::JoinHandle<()>>) {
+    let (stop, stopped) = mpsc::channel::<()>();
+    let join = std::thread::Builder::new()
+        .name("project-sync-off-retry".into())
+        .spawn(move || {
+            loop {
+                let Some(wait) = service.upgrade().map(|service| service.settings().retry()) else {
+                    return;
+                };
+                match stopped.recv_timeout(wait) {
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
+                }
+                let Some(service) = service.upgrade() else {
+                    return;
+                };
+                let _ = service.retry_off_releases();
+            }
+        })
+        .ok();
+    (stop, join)
+}
+
+/// 同期を始める（ディスクと Git を読むので UI スレッドの外で呼ぶ）。始められなかった理由は、
+/// 握りつぶさずに画面へ出す。
+fn start_engine(state: &ProjectSyncState, service: &Arc<AppService>) {
+    let result = service.start().map_err(|err| err.to_string());
+    state.started(service, result);
+}
+
+fn new_service(app: &AppHandle) -> AppService {
+    let hook_app = app.clone();
     AppService::new(
         registry_options(None, None),
         std::env::current_exe().unwrap_or_default(),
     )
+    .with_notice_hook(Arc::new(move |notice: SyncNotice| {
+        let _ = hook_app.emit_to("main", NOTICE_EVENT, &notice);
+    }))
 }
 
 /// プロセスの始め（スレッドを作る前）に呼ぶ。エンジンが起動する子プロセスだけに効く
@@ -121,23 +245,26 @@ pub(crate) fn save_enabled(connection: &Connection, on: bool) -> Result<(), Stri
     db::set_setting(connection, ENABLED_KEY, if on { "1" } else { "0" })
 }
 
-/// 設定の値に合わせて作るか捨てる。
+/// 保存された設定に合わせて作って同期を始めるか、止めて捨てる。オフのときは `make` を呼ばない。
 fn apply(state: &ProjectSyncState, on: bool, make: impl FnOnce() -> AppService) {
     if on {
-        state.turn_on(make);
+        if let Some(service) = state.turn_on(make) {
+            start_engine(state, &service);
+        }
     } else {
         state.turn_off();
     }
 }
 
-/// 起動時。設定がオンのときだけ `AppService` を作る（作るだけで、同期は始めない）。
-/// 設定の画面からの切り替えと同じ順番待ちを通る。
+/// 起動時。設定がオンのときだけ `AppService` をその場で作り（I/O なし）、同期を始めるのだけを
+/// 裏に回す（ディスクと Git を読むので起動を待たせない）。どちらも設定の画面からの切り替えと
+/// 同じ順番待ちを通る。この時点ではほかに順番待ちを持つ人がいないので、UI スレッドで取ってよい。
 pub(crate) fn setup(app: &tauri::App) {
     app.manage(ProjectSyncState::default());
-    let _ = app.state::<ProjectSyncState>().transition(
+    let handle = app.handle().clone();
+    let prepared = app.state::<ProjectSyncState>().prepare(
         || {
-            Ok(app
-                .try_state::<AppState>()
+            app.try_state::<AppState>()
                 .and_then(|state| {
                     state
                         .db
@@ -145,10 +272,15 @@ pub(crate) fn setup(app: &tauri::App) {
                         .ok()
                         .map(|connection| enabled(&connection).unwrap_or(false))
                 })
-                .unwrap_or(false))
+                .unwrap_or(false)
         },
-        new_service,
+        || new_service(&handle),
     );
+    if let Some(service) = prepared {
+        tauri::async_runtime::spawn_blocking(move || {
+            handle.state::<ProjectSyncState>().start_prepared(&service);
+        });
+    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -189,25 +321,30 @@ pub fn project_sync_status(state: State<'_, AppState>) -> Result<ProjectSyncStat
     })
 }
 
-/// 設定画面の切り替え。再起動なしで `AppService` を作るか捨てる。メイン画面からだけ受け付ける。
-#[tauri::command(async)]
-pub fn project_sync_set_enabled(
+/// 設定画面の切り替え。再起動なしで `AppService` を作って同期を始めるか、止めて捨てる。
+/// メイン画面からだけ受け付ける。始められなかった理由は「プロジェクト同期」の画面に出す。
+#[tauri::command]
+pub async fn project_sync_set_enabled(
     view: tauri::Webview,
-    state: State<'_, AppState>,
-    sync: State<'_, ProjectSyncState>,
+    app: AppHandle,
     enabled: bool,
 ) -> Result<ProjectSyncStatus, String> {
     if view.label() != "main" {
         return Err(NOT_MAIN.into());
     }
-    let enabled = sync.transition(
-        || {
-            let connection = database(&state)?;
-            save_enabled(&connection, enabled)?;
-            Ok(enabled)
-        },
-        new_service,
-    )?;
+    // ディスク・Git を読み、オフでは動いている同期の 1 周を待つことがあるので、UI スレッドの外で行う。
+    let enabled = blocking(move || {
+        app.state::<ProjectSyncState>().transition(
+            || {
+                let state = app.state::<AppState>();
+                let connection = database(&state)?;
+                save_enabled(&connection, enabled)?;
+                Ok(enabled)
+            },
+            || new_service(&app),
+        )
+    })
+    .await?;
     Ok(ProjectSyncStatus { enabled })
 }
 
@@ -317,7 +454,8 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// 利用者のエンジン設定にも VCC のフォルダにも触れない `AppService`。作るだけで呼ばない。
+    /// 利用者のエンジン設定にも VCC のフォルダにも触れない `AppService`。資格情報ストアとネットワークを
+    /// 使う呼び出し（登録・サーバーの一覧）はしない。`start()` は空の一覧で動くだけ。
     fn isolated_service(dir: &std::path::Path) -> AppService {
         AppService::new(
             registry_options(Some(&dir.join("config.toml")), Some(&dir.join("vcc"))),
@@ -425,6 +563,15 @@ mod tests {
         assert!(state.current().is_none());
     }
 
+    /// Waits for a background thread to let go of its strong reference.
+    fn wait_dropped(weak: &Weak<AppService>) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while weak.upgrade().is_some() {
+            assert!(Instant::now() < deadline, "the service was not dropped");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     #[test]
     fn switches_saved_at_the_same_time_leave_the_service_matching_the_setting() {
         let dir = tempfile::tempdir().unwrap();
@@ -493,19 +640,172 @@ mod tests {
     }
 
     #[test]
-    fn this_stage_does_not_start_background_sync() {
+    fn disabled_never_starts_the_hub_or_the_retry_loop() {
+        let state = ProjectSyncState::default();
+        apply(&state, false, || panic!("built while off"));
+        assert!(state.current().is_none());
+        assert!(unpoisoned(&state.retry).is_none());
+        assert!(state.start_error().is_none());
+    }
+
+    #[test]
+    fn enabling_starts_the_hub_and_disabling_stops_and_drops_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = ProjectSyncState::default();
+        apply(&state, true, || isolated_service(dir.path()));
+        let service = state.require().unwrap();
+        assert!(service.is_running(), "the sync hub runs while on");
+        assert!(state.start_error().is_none(), "{:?}", state.start_error());
+        assert!(unpoisoned(&state.retry).is_some(), "the retry loop runs");
+        let weak = Arc::downgrade(&service);
+        drop(service);
+        // A second switch-on neither builds nor starts another one.
+        apply(&state, true, || panic!("built twice"));
+
+        apply(&state, false, || panic!("not built when switching off"));
+        assert!(state.current().is_none());
+        assert!(unpoisoned(&state.retry).is_none());
+        assert_eq!(state.require().err().unwrap(), DISABLED);
+        // The hub is stopped and the service (with its retry loop) is gone.
+        wait_dropped(&weak);
+    }
+
+    #[test]
+    fn a_start_that_finishes_after_switch_off_stops_its_hub() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = ProjectSyncState::default();
+        let service = state.turn_on(|| isolated_service(dir.path())).unwrap();
+        state.turn_off();
+        start_engine(&state, &service);
+        assert!(!service.is_running(), "a late start does not keep running");
+        assert!(
+            unpoisoned(&state.retry).is_none(),
+            "no loop for an old service"
+        );
+        assert!(state.start_error().is_none());
+    }
+
+    #[test]
+    fn startup_builds_the_service_at_once_and_only_defers_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = ProjectSyncState::default();
+        assert!(
+            state
+                .prepare(|| false, || panic!("built while off"))
+                .is_none()
+        );
+        assert!(state.current().is_none());
+
+        let service = state
+            .prepare(|| true, || isolated_service(dir.path()))
+            .unwrap();
+        // The tab can be used right away: commands do not answer "off" while the setting is on.
+        assert!(state.require().is_ok());
+        assert!(!service.is_running(), "the start is deferred");
+        assert!(state.start_prepared(&service));
+        assert!(service.is_running());
+        assert!(unpoisoned(&state.retry).is_some());
+        state.turn_off();
+        assert!(!service.is_running());
+    }
+
+    #[test]
+    fn a_switch_off_before_the_deferred_start_leaves_nothing_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = ProjectSyncState::default();
+        let service = state
+            .prepare(|| true, || isolated_service(dir.path()))
+            .unwrap();
+        assert_eq!(
+            state.transition(|| Ok(false), || panic!("not built when switching off")),
+            Ok(false)
+        );
+        assert!(
+            !state.start_prepared(&service),
+            "the late start does nothing"
+        );
+        assert!(!service.is_running());
+        assert!(state.current().is_none());
+        assert!(unpoisoned(&state.retry).is_none());
+        assert!(state.start_error().is_none());
+    }
+
+    #[test]
+    fn a_switch_off_during_the_deferred_start_waits_for_it_and_stops_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(ProjectSyncState::default());
+        let service = state
+            .prepare(|| true, || isolated_service(dir.path()))
+            .unwrap();
+        // Holding the order stands in for a start that is still running; both wait behind it.
+        let held = state.order();
+        let start = {
+            let (state, service) = (state.clone(), service.clone());
+            std::thread::spawn(move || state.start_prepared(&service))
+        };
+        let off = {
+            let state = state.clone();
+            std::thread::spawn(move || {
+                state.transition(|| Ok(false), || panic!("not built when switching off"))
+            })
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            !start.is_finished() && !off.is_finished(),
+            "both wait their turn"
+        );
+        drop(held);
+        let _ = start.join().unwrap();
+        assert_eq!(off.join().unwrap(), Ok(false));
+        // Whichever ran first, nothing runs after the switch-off.
+        assert!(!service.is_running());
+        assert!(state.current().is_none());
+        assert!(unpoisoned(&state.retry).is_none());
+    }
+
+    #[test]
+    fn a_start_error_is_kept_for_the_tab_and_cleared_when_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = ProjectSyncState::default();
+        let service = state.turn_on(|| isolated_service(dir.path())).unwrap();
+        assert!(state.started(&service, Err("設定ファイルを読めません".into())));
+        assert_eq!(
+            state.start_error().as_deref(),
+            Some("設定ファイルを読めません")
+        );
+        state.turn_off();
+        assert!(state.start_error().is_none());
+    }
+
+    #[test]
+    fn the_retry_loop_ends_when_its_sender_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = Arc::new(isolated_service(dir.path()));
+        let (stop, join) = spawn_retry_loop(Arc::downgrade(&service));
+        drop(stop);
+        let (done, finished) = mpsc::channel();
+        std::thread::spawn(move || {
+            if let Some(join) = join {
+                let _ = join.join();
+            }
+            let _ = done.send(());
+        });
+        finished
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the loop stops at once, not after the retry interval");
+        // It only ever held a weak reference.
+        assert_eq!(Arc::strong_count(&service), 1);
+    }
+
+    #[test]
+    fn the_engines_unstoppable_retry_loop_is_not_used() {
         let source = include_str!("project_sync.rs").replace("\r\n", "\n");
         let code = source[..source.find("#[cfg(test)]").unwrap()]
             .lines()
             .filter(|line| !line.trim_start().starts_with("//"))
             .collect::<Vec<_>>()
             .join("\n");
-        for needle in [concat!(".st", "art("), concat!("spawn_off_", "retry_loop")] {
-            assert!(
-                !code.contains(needle),
-                "{needle} is not called in this stage"
-            );
-        }
+        assert!(!code.contains(concat!("spawn_off_", "retry_loop(")));
         // Calls into the engine run off the async executor.
         for name in [
             "pub async fn project_sync_token_state(",

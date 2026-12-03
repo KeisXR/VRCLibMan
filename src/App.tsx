@@ -159,7 +159,11 @@ function parseRoute(hash: string): Route {
     if (parts[1] === "item" && parts[2]) return { page: "import", focus: decodePart(parts[2]) };
     return { page: "import" };
   }
-  if (parts[0] === "project-sync") return { page: "project-sync" };
+  if (parts[0] === "project-sync") {
+    // `#/project-sync/item/<パス>` はその行を示す（知らせから開くとき）。
+    if (parts[1] === "item" && parts[2]) return { page: "project-sync", focus: decodePart(parts[2]) };
+    return { page: "project-sync" };
+  }
   if (parts[0] === "search" || parts[0] === "settings" || parts[0] === "projects") {
     return { page: parts[0] };
   }
@@ -508,7 +512,7 @@ export default function App() {
         {route.page === "assets" && <AssetsPage />}
         {route.page === "worlds" && <WorldsPage />}
         {route.page === "projects" && (route.id ? <ProjectDetailPage id={route.id} /> : <ProjectsPage />)}
-        {route.page === "project-sync" && projectSyncEnabled === true && <ProjectSyncPage />}
+        {route.page === "project-sync" && projectSyncEnabled === true && <ProjectSyncPage focus={route.focus ?? null} />}
         {route.page === "search" && <SearchPage />}
         {route.page === "purchases" && <PurchasesPage view={route.purchaseView ?? "history"} group={route.purchaseGroup} year={route.purchaseYear} />}
         {(route.page === "classification-log" || route.page === "asset-update-log") && <nav className="tabs" aria-label="記録の種類">

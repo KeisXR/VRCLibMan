@@ -88,6 +88,21 @@ import type {
   ProjectSyncStatus,
   ProjectSyncTokenState,
 } from "./projectSync";
+import type {
+  ProjectSyncCloneOutcome,
+  ProjectSyncEngineSettings,
+  ProjectSyncLaunchOutcome,
+  ProjectSyncMutation,
+  ProjectSyncNotice,
+  ProjectSyncOnboardReport,
+  ProjectSyncPlanView,
+  ProjectSyncRegistry,
+  ProjectSyncServerView,
+  ProjectSyncSnapshot,
+  ProjectSyncSwitched,
+  ProjectSyncSwitchOff,
+  ProjectSyncSwitchOn,
+} from "./projectSyncProjects";
 
 export type ClassificationFeedbackScope = "other" | "unclassified" | "both";
 
@@ -212,6 +227,31 @@ export function onUnityIndexChanged(onChange: () => void): () => void {
       if (stopped) stop();
       else unlisten = stop;
     });
+  return () => {
+    stopped = true;
+    unlisten?.();
+  };
+}
+
+/**
+ * 「プロジェクト同期」の知らせ（競合・ロック・オフライン・エラー。Rust の `project_sync::NOTICE_EVENT`）。
+ * 返す関数で聞くのをやめる。見本では何も届かない。
+ */
+export function onProjectSyncNotice(onNotice: (notice: Omit<ProjectSyncNotice, "id">) => void): () => void {
+  if (!isTauri()) return () => {};
+  let stopped = false;
+  let unlisten: (() => void) | null = null;
+  void import("@tauri-apps/api/event")
+    .then(({ listen }) => listen<Omit<ProjectSyncNotice, "id">>("project-sync-notice", (event) => {
+      // 聞くのをやめたあとに届いた知らせは渡さない。
+      if (!stopped) onNotice(event.payload);
+    }))
+    .then((stop) => {
+      if (stopped) stop();
+      else unlisten = stop;
+    })
+    // 聞けなかったときは知らせが届かないだけ（画面は数秒ごとに状態を読む）。
+    .catch(() => {});
   return () => {
     stopped = true;
     unlisten?.();
@@ -390,6 +430,41 @@ export const api = {
   projectSyncConnect: (connection: string, allowPlainHttp: boolean) =>
     call<ProjectSyncTokenState>("project_sync_connect", { connection, allowPlainHttp }),
   projectSyncTokenForget: () => call<ProjectSyncTokenState>("project_sync_token_forget"),
+  // プロジェクトの一覧・同期・受け取り（src-tauri/src/project_sync/projects.rs）。パスは一覧にあるものか、選んだフォルダ。
+  projectSyncProjects: () => call<ProjectSyncRegistry>("project_sync_projects"),
+  projectSyncSyncStatus: () => call<ProjectSyncSnapshot>("project_sync_sync_status"),
+  projectSyncDismiss: (id: number | null) => call<void>("project_sync_dismiss", { id }),
+  projectSyncAdd: (path: string) => call<ProjectSyncMutation>("project_sync_add", { path }),
+  projectSyncRemove: (path: string) => call<ProjectSyncMutation>("project_sync_remove", { path }),
+  projectSyncSwitchOn: (path: string) => call<ProjectSyncSwitched<ProjectSyncSwitchOn>>("project_sync_switch_on", { path }),
+  projectSyncSwitchOff: (path: string, mode: "ask" | "push" | "keep") =>
+    call<ProjectSyncSwitched<ProjectSyncSwitchOff>>("project_sync_switch_off", { path, mode }),
+  projectSyncRelocate: (path: string, newPath: string) =>
+    call<ProjectSyncSwitched<ProjectSyncMutation>>("project_sync_relocate", { path, newPath }),
+  projectSyncOnboardPlan: (path: string, repoName: string | null, inPlace: boolean) =>
+    call<ProjectSyncPlanView>("project_sync_onboard_plan", { path, repoName, inPlace }),
+  projectSyncOnboardRun: (path: string, repoName: string) =>
+    call<ProjectSyncOnboardReport>("project_sync_onboard_run", { path, repoName }),
+  projectSyncOnboardInPlace: (path: string, repoName: string) =>
+    call<ProjectSyncOnboardReport>("project_sync_onboard_in_place", { path, repoName }),
+  projectSyncOnboardCopy: (source: string, dest: string, repoName: string) =>
+    call<ProjectSyncOnboardReport>("project_sync_onboard_copy", { source, dest, repoName }),
+  projectSyncOnboardAbandon: (path: string) => call<ProjectSyncOnboardReport>("project_sync_onboard_abandon", { path }),
+  projectSyncServerProjects: () => call<ProjectSyncServerView>("project_sync_server_projects"),
+  projectSyncClone: (repoName: string, dest: string | null) =>
+    call<ProjectSyncCloneOutcome>("project_sync_clone", { repoName, dest }),
+  projectSyncSetServer: (serverUrl: string, username: string, allowPlainHttp: boolean) =>
+    call<ProjectSyncTokenState>("project_sync_set_server", { serverUrl, username, allowPlainHttp }),
+  projectSyncSettings: () => call<ProjectSyncEngineSettings>("project_sync_settings"),
+  projectSyncSaveSettings: (settings: ProjectSyncEngineSettings) =>
+    call<ProjectSyncEngineSettings>("project_sync_save_settings", { settings }),
+  projectSyncLaunchUnity: (path: string) => call<ProjectSyncLaunchOutcome>("project_sync_launch_unity", { path }),
+  projectSyncOpenFolder: (path: string) => call<void>("project_sync_open_folder", { path }),
+  /** フォルダ・Unity を選ぶ OS のダイアログ（テストで差し替えられるよう、ここからも呼べる）。 */
+  projectSyncChooseFolder: (title: string) => chooseFolder(title),
+  projectSyncChooseUnity: () => chooseUnityEditor(),
+  /** 同期の知らせを聞く。返す関数でやめる（テストで差し替えられるよう、ここからも呼べる）。 */
+  onProjectSyncNotice: (onNotice: (notice: Omit<ProjectSyncNotice, "id">) => void) => onProjectSyncNotice(onNotice),
   agentClients: () => call<AgentClient[]>("agent_clients"),
   changeAgentConfig: (id: string, add: boolean) => call<AgentChange>("change_agent_config", { id, add }),
   changeAgentSkill: (id: string, add: boolean) => call<AgentChange>("change_agent_skill", { id, add }),

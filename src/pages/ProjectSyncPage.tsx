@@ -3,6 +3,7 @@ import { api } from "../api";
 import { confirmAction } from "../confirm";
 import { SettingRow } from "../components/SettingRow";
 import { SettingsLink } from "../components/SettingsLink";
+import { ProjectSyncWorkspace } from "../components/projectSync/ProjectSyncWorkspace";
 import {
   checkLines,
   connectedText,
@@ -26,10 +27,12 @@ function withNote(text: string, note: string | null | undefined): string {
 
 /**
  * 「プロジェクト同期」（docs/project-sync.md）。設定でオンにしたときだけサイドバーに出る。
- * この段階では、環境の確認と、サーバーへの登録（合言葉・接続の文字列）と、その状態の確認だけを行う。
+ * プロジェクトの一覧・同期・受け取り・同期の設定（`components/projectSync/`）と、環境の確認、
+ * サーバーへの登録（合言葉・接続の文字列）と、その状態の確認。
  * 合言葉と接続の文字列は送ったらすぐ入力欄から消し、保存もログもしない。結果の文はエンジンの文のまま出す。
+ * `focus` は知らせなどから開いた行のパス（`#/project-sync/item/<パス>`）。
  */
-export function ProjectSyncPage() {
+export function ProjectSyncPage({ focus = null }: { focus?: string | null } = {}) {
   const [environment, setEnvironment] = useState<ProjectSyncEnvironment | null>(null);
   const [environmentError, setEnvironmentError] = useState<string | null>(null);
   const [token, setToken] = useState<ProjectSyncTokenState | null>(null);
@@ -41,6 +44,7 @@ export function ProjectSyncPage() {
   const [passphrase, setPassphrase] = useState("");
   const [connection, setConnection] = useState("");
   const [allowPlainHttp, setAllowPlainHttp] = useState(false);
+  const [serverOnlyUser, setServerOnlyUser] = useState("");
   // 登録・登録を消すを始めるたびに進める。最初の読み込みの答えが後から届いても、新しい状態を戻さない。
   const generation = useRef(0);
   // 最初の読み込みは、利用者がまだ触っていない欄だけを埋める。
@@ -106,6 +110,22 @@ export function ProjectSyncPage() {
     }
   }
 
+  /** トークンなしで URL とユーザー名だけ保存する（ブラウザでサインインする PC）。 */
+  async function saveServerOnly(event: FormEvent) {
+    event.preventDefault();
+    generation.current += 1;
+    setBusy(true);
+    setResult(null);
+    try {
+      showToken(await api.projectSyncSetServer(serverUrl.trim(), serverOnlyUser.trim(), allowPlainHttp));
+      setResult({ ok: true, text: "サーバーの URL とユーザー名を保存しました（トークンは保存していません）。", lines: [] });
+    } catch (err) {
+      setResult({ ok: false, text: errorText(err), lines: [] });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function forget() {
     // 確認の答えから画面が「処理中」になるまでの間に、もう 1 回押されても 2 回は走らせない。
     if (forgetting.current) return;
@@ -138,11 +158,12 @@ export function ProjectSyncPage() {
           <h1>プロジェクト同期</h1>
           <p>
             Unity プロジェクトを、自分で用意したサーバー（Forgejo）を通して PC の間で同期するための試験的な機能です。
-            いまは、この PC をサーバーに登録するところまでです。
+            初めて使うときは、下の「サーバーに登録」でこの PC を登録してから、プロジェクトを取り込むか、サーバーから受け取ってください。
           </p>
         </div>
       </div>
       <div className="settings-sections">
+        <ProjectSyncWorkspace focus={focus} />
         <section className="settings-section" aria-labelledby="project-sync-environment">
           <header>
             <h2 id="project-sync-environment">環境の確認</h2>
@@ -254,6 +275,29 @@ export function ProjectSyncPage() {
               </div>
             </form>
           </details>
+          <details className="settings-details" id="project-sync-server-only">
+            <summary>URL とユーザー名だけ保存（ブラウザでサインインする場合）</summary>
+            <form className="import-subpanel" onSubmit={(event) => void saveServerOnly(event)}>
+              <p className="meta">上の「サーバーのアドレス」と、このユーザー名を保存します。トークンは保存しません。</p>
+              <label className="field">
+                <span>ユーザー名</span>
+                <input
+                  type="text"
+                  spellCheck={false}
+                  autoComplete="off"
+                  placeholder="alice"
+                  value={serverOnlyUser}
+                  disabled={busy}
+                  onChange={(event) => setServerOnlyUser(event.target.value)}
+                />
+              </label>
+              <div>
+                <button className="button secondary" type="submit" disabled={busy || serverUrl.trim() === "" || serverOnlyUser.trim() === ""}>
+                  URL とユーザー名を保存
+                </button>
+              </div>
+            </form>
+          </details>
           <label className="check-row" id="project-sync-allow-http">
             <input
               type="checkbox"
@@ -298,15 +342,18 @@ export function ProjectSyncPage() {
           )}
         </section>
 
-        <section className="settings-section" aria-labelledby="project-sync-projects">
+        <section className="settings-section" aria-labelledby="project-sync-later">
           <header>
-            <h2 id="project-sync-projects">プロジェクト</h2>
-            <p>プロジェクトの一覧と同期は、次の段階で追加します。この画面からは、まだプロジェクトを操作しません。</p>
+            <h2 id="project-sync-later">まだ無いもの・止めるとき</h2>
+            <p>
+              競合の解決（ファイルごとに選ぶ画面）、同期の途中で Unity が開かれたときの復帰、履歴からの復元は、次の段階でこの画面に追加します。
+              それまでは、その状態のプロジェクトは同期を止めたままにし、一覧にそう表示します。常駐・トレイ・OS の通知もまだありません。
+            </p>
           </header>
           <SettingRow
             id="project-sync-switch"
             label="この機能を止める"
-            help="既存の「Unityで開く」は、開く前に同期しません。この機能は設定の「Unity」→「プロジェクト同期」でオフにできます。"
+            help="オフにすると同期を止めます（ファイル、.git、サーバーのデータは消しません）。既存の「Unityで開く」は、開く前に同期しません。この機能は設定の「Unity」→「プロジェクト同期」でオフにできます。"
           >
             <SettingsLink section="settings-unity">設定を開く</SettingsLink>
           </SettingRow>
