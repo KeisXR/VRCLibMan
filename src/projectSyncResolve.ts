@@ -225,11 +225,11 @@ export function recoverProgress(choice: "retry" | "record"): string {
     : "いまの状態を記録しています。";
 }
 
-/** 復帰の前の確認。 */
-export function recoverConfirmText(name: string, choice: "retry" | "record", changes: number): string {
-  if (choice === "retry") {
-    return `「${name}」の同期をやり直します。途中だった LFS の取得とパッケージの復元をやり直し、そのあと自動同期に戻ります。\nこのPCの未記録の変更は記録しません。`;
-  }
+/**
+ * 「この状態を記録する」の前の確認。「同期をやり直す」は何度行っても同じ結果になるので確認しない
+ * （記録は、いまのフォルダの内容をサーバーとほかの PC へ送るので、押し間違いを確認で止める）。
+ */
+export function recoverConfirmText(name: string, changes: number): string {
   return `「${name}」のいまのフォルダの内容を、このPCの変更として記録（commit）します${changes > 0 ? `（${changes} 件）` : ""}。\nそのあと自動同期に戻り、サーバーへ送ります。`;
 }
 

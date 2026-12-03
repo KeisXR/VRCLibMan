@@ -460,13 +460,14 @@ test("the recovery shows both choices and the changes; Unity open is refused and
   await a.wait(() => a.text("#project-sync-message").includes("Unity を閉じてから"), "for the refusal");
   assert.ok(document.querySelector("#project-sync-recover"));
   assert.equal(document.querySelector("#project-sync-recover-retry").disabled, false);
-  assert.match(asked[0], /「MyWorld」の同期をやり直します/);
+  assert.deepEqual(asked, [], "a retry asks nothing");
 
   // One choice runs once; the others wait.
   reply = () => work.promise;
   await a.click(document.querySelector("#project-sync-recover-record"));
   await a.wait(() => a.count("projectSyncRecoverOpen") === 2, "for the record");
-  assert.match(asked[1], /「MyWorld」のいまのフォルダの内容を、このPCの変更として記録（commit）します（3 件）/);
+  assert.equal(asked.length, 1);
+  assert.match(asked[0], /「MyWorld」のいまのフォルダの内容を、このPCの変更として記録（commit）します（3 件）/);
   assert.equal(document.querySelector("#project-sync-recover").getAttribute("aria-busy"), "true");
   assert.ok(["#project-sync-recover-retry", "#project-sync-recover-record", "#project-sync-recover-close"].every((id) => document.querySelector(id).disabled));
   assert.match(a.text("#project-sync-recover-progress"), /記録しています/);
@@ -496,6 +497,113 @@ test("a retry that is still interrupted keeps the recovery screen; one that fini
   await a.click(document.querySelector("#project-sync-recover-retry"));
   await a.wait(() => !document.querySelector("#project-sync-recover"), "for the screen to close");
   assert.match(a.text("#project-sync-message"), /最新になりました/);
+});
+
+/** Opens MyWorld's recovery screen (with another, idle row) and waits until its choices can be pressed. */
+async function openRecover(t, stubs) {
+  const world = row("MyWorld", ROOT);
+  const other = row("SharedWorld", SANDBOX);
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([world, other]),
+    projectSyncSyncStatus: () => snapshot([status(world.path, "MyWorld", "paused-open-unsynced"), status(other.path, "SharedWorld", "idle")]),
+    projectSyncRecoverView: () => ({ open_unsynced: true, unity_open: false, preview: "", changes: ["?? Assets/new.txt", " M Assets/note.txt"], more_changes: 1 }),
+    ...stubs,
+  });
+  await a.wait(() => a.rowOf("MyWorld") && a.button(a.rowOf("MyWorld"), "復帰の操作を選ぶ…"), "for the row");
+  await a.click(a.button(a.rowOf("MyWorld"), "復帰の操作を選ぶ…"));
+  await a.wait(() => a.text("#project-sync-recover-body").includes("?? Assets/new.txt") && !document.querySelector("#project-sync-recover-retry").disabled, "for the view");
+  return { a, world, other };
+}
+
+/** Clicks each node in turn within one turn, before React draws again (a quick double click, or two buttons at once). */
+async function pressTogether(a, ...nodes) {
+  for (const node of nodes) assert.ok(node && !node.disabled, "press target is enabled");
+  await a.act(async () => {
+    for (const node of nodes) node.dispatchEvent(new a.window.Event("click", { bubbles: true }));
+    await delay();
+  });
+}
+
+test("a retry starts at once without a dialog, and a quick second press does not start it again", async (t) => {
+  const work = deferred();
+  const asked = [];
+  const { a, world } = await openRecover(t, { projectSyncRecoverOpen: () => work.promise });
+  // A dialog would decline: a retry that still asked would neither run nor leave `asked` empty.
+  a.window.confirm = (message) => { asked.push(message); return false; };
+  const retry = document.querySelector("#project-sync-recover-retry");
+  await pressTogether(a, retry, retry);
+  assert.deepEqual(asked, [], "no dialog for a retry");
+  assert.deepEqual(a.calls.filter((call) => call[0] === "projectSyncRecoverOpen"), [["projectSyncRecoverOpen", world.path, "retry"]]);
+  // While it runs it holds the tab's shared busy state, like the other choice.
+  assert.equal(document.querySelector("#project-sync-recover").getAttribute("aria-busy"), "true");
+  assert.ok(["#project-sync-recover-retry", "#project-sync-recover-record", "#project-sync-recover-close"].every((id) => document.querySelector(id).disabled));
+  assert.ok([...document.querySelectorAll(".project-sync-row button")].every((node) => node.disabled), "other rows wait");
+  assert.ok(document.querySelector("#project-sync-add").disabled);
+  assert.match(a.text("#project-sync-recover-progress"), /同期をやり直しています/);
+  await a.force(document.querySelector("#project-sync-recover-retry"));
+  await a.force(document.querySelector("#project-sync-recover-record"));
+  assert.equal(a.count("projectSyncRecoverOpen"), 1);
+  work.resolve({ phase: "synced", messages: [] });
+  await a.wait(() => !document.querySelector("#project-sync-recover"), "for the screen to close");
+  assert.match(a.text("#project-sync-message"), /同期をやり直し、最新になりました。/);
+  assert.equal(a.count("projectSyncRecoverOpen"), 1);
+  assert.deepEqual(asked, []);
+});
+
+test("a retry does not start while another operation or the record's dialog is running", async (t) => {
+  const launch = deferred();
+  const dialog = deferred();
+  const asked = [];
+  const { a, world, other } = await openRecover(t, {
+    projectSyncLaunchUnity: () => launch.promise,
+    projectSyncRecoverOpen: () => ({ phase: "synced", messages: [] }),
+  });
+  a.window.confirm = (message) => { asked.push(message); return dialog.promise; };
+
+  // Another row's operation starts first: the retry pressed in the same moment does nothing.
+  await pressTogether(a, a.button(a.rowOf("SharedWorld"), "同期してから Unity を開く"), document.querySelector("#project-sync-recover-retry"));
+  assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncLaunchUnity"), ["projectSyncLaunchUnity", other.path]);
+  assert.equal(a.count("projectSyncRecoverOpen"), 0);
+  assert.ok(document.querySelector("#project-sync-recover-retry").disabled, "drawn as waiting");
+  launch.resolve({ launched: false, reason: "サーバーに届かないため、最新にできませんでした。（offline）", editor: "C:\\Example\\Unity.exe" });
+  await a.wait(() => !document.querySelector("#project-sync-recover-retry").disabled, "for the launch to end");
+  assert.equal(a.count("projectSyncRecoverOpen"), 0);
+
+  // The record's dialog is open: the retry pressed in the same moment does nothing either.
+  await pressTogether(a, document.querySelector("#project-sync-recover-record"), document.querySelector("#project-sync-recover-retry"));
+  assert.equal(asked.length, 1);
+  assert.ok(document.querySelector("#project-sync-recover-retry").disabled, "drawn as waiting while the dialog is open");
+  dialog.resolve(false);
+  await a.wait(() => !document.querySelector("#project-sync-recover-retry").disabled, "for the dialog to close");
+  assert.equal(a.count("projectSyncRecoverOpen"), 0);
+
+  // Once nothing else runs, the same button works.
+  await a.click(document.querySelector("#project-sync-recover-retry"));
+  await a.wait(() => !document.querySelector("#project-sync-recover"), "for the retry");
+  assert.deepEqual(a.calls.filter((call) => call[0] === "projectSyncRecoverOpen"), [["projectSyncRecoverOpen", world.path, "retry"]]);
+  assert.equal(asked.length, 1, "the retry asked nothing");
+});
+
+test("recording asks first with the project and the change count; no sends nothing, yes sends it once", async (t) => {
+  let answer = false;
+  const asked = [];
+  const { a, world } = await openRecover(t, { projectSyncRecoverOpen: () => ({ phase: "pending-push", committed: true, messages: [] }) });
+  a.window.confirm = (message) => { asked.push(message); return answer; };
+  const expected = "「MyWorld」のいまのフォルダの内容を、このPCの変更として記録（commit）します（3 件）。\nそのあと自動同期に戻り、サーバーへ送ります。";
+
+  await a.click(document.querySelector("#project-sync-recover-record"));
+  await a.act(delay);
+  assert.deepEqual(asked, [expected]);
+  assert.equal(a.count("projectSyncRecoverOpen"), 0, "a declined record sends nothing");
+  assert.ok(document.querySelector("#project-sync-recover"), "the screen stays");
+  assert.equal(document.querySelector("#project-sync-recover-record").disabled, false);
+
+  answer = true;
+  await a.click(document.querySelector("#project-sync-recover-record"));
+  await a.wait(() => !document.querySelector("#project-sync-recover"), "for the record");
+  assert.deepEqual(asked, [expected, expected]);
+  assert.deepEqual(a.calls.filter((call) => call[0] === "projectSyncRecoverOpen"), [["projectSyncRecoverOpen", world.path, "record"]]);
+  assert.match(a.text("#project-sync-message"), /いまの状態を記録しました。/);
 });
 
 test("a recovery that is no longer needed offers no choice", async (t) => {

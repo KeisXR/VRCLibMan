@@ -16,7 +16,8 @@ import type { ProjectSyncResolveDeps } from "./ProjectSyncConflict";
 
 /**
  * 同期の途中で Unity が開かれたときの復帰（同期エンジンの画面の復帰の画面と同じ流れ）。
- * 「同期をやり直す」か「この状態を記録する」を選ぶ。Unity が開いている間は、どちらもエンジンが断る
+ * 「同期をやり直す」か「この状態を記録する」を選ぶ。やり直しは確認なしで、記録は確認のあとで行う。
+ * Unity が開いている間は、どちらもエンジンが断る
  * （ボタンは押せるままにして、断った理由をそのまま出す）。終わらなかったときは画面を閉じない。
  */
 export function ProjectSyncRecover({
@@ -54,8 +55,14 @@ export function ProjectSyncRecover({
 
   async function run(choice: "retry" | "record") {
     if (runningRef.current || !view || deps.isBusy()) return;
-    const count = view.changes.length + (view.more_changes || 0);
-    if (!await deps.confirm(recoverConfirmText(name, choice, count))) return;
+    // 「同期をやり直す」は何度行っても同じ結果になるので、確認を出さずに始める。ここから `begin` までに
+    // await を挟まないので、押したその場で操作中の印（`runningRef` と共有の busy）が立ち、続けて押されても
+    // 2 回目は止まる。ほかの操作（確認のダイアログを含む）が動いている間は、上の検査と `begin` が断る。
+    // 「この状態を記録する」は、いまの内容をこのPCの変更として記録して送るので、確認のあとだけ行う。
+    if (choice === "record") {
+      const count = view.changes.length + (view.more_changes || 0);
+      if (!await deps.confirm(recoverConfirmText(name, count))) return;
+    }
     const text = recoverProgress(choice);
     if (runningRef.current || !deps.begin(path, text)) return;
     runningRef.current = true;
