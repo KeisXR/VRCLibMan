@@ -19,6 +19,7 @@ export function ProjectSyncServer({
   loading,
   cloneBusy,
   cloneResult,
+  disabled = false,
   onLoad,
   onClone,
   onOpenFolder,
@@ -30,13 +31,15 @@ export function ProjectSyncServer({
   /** clone の途中なら、その説明。 */
   cloneBusy: string;
   cloneResult: ProjectSyncCloneOutcome | null;
+  /** ほかの操作（行の操作・取り込み・設定の保存）が動いている間は、読み込みも clone も押せない。 */
+  disabled?: boolean;
   onLoad: () => void;
   onClone: (repoName: string, dest: string) => void;
   onOpenFolder: (path: string) => void;
   onError: (text: string) => void;
 }) {
   const [dests, setDests] = useState<Record<string, string>>({});
-  const busy = Boolean(cloneBusy);
+  const busy = Boolean(cloneBusy) || disabled;
   const destFor = (name: string) => dests[name] ?? (view ? joinPath(view.clone_root, name) : name);
 
   async function choose(name: string) {
@@ -49,7 +52,7 @@ export function ProjectSyncServer({
   }
 
   return (
-    <section className="settings-section" aria-labelledby="project-sync-server-title" aria-busy={busy || loading || undefined}>
+    <section className="settings-section" aria-labelledby="project-sync-server-title" aria-busy={Boolean(cloneBusy) || loading || undefined}>
       <header>
         <h2 id="project-sync-server-title">サーバーにあるプロジェクト</h2>
         <p>

@@ -50,12 +50,15 @@ const TOOL_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 pub struct ProjectSyncState {
     service: Mutex<Option<Arc<AppService>>>,
     /// いまの `AppService` の、オフにしたプロジェクトのロック解放をやり直すループ。送り手を捨てると止まる。
-    /// ロックの順は `service` → `retry` → `start_error`。
+    /// ロックの順は `toggle` → `service` → `retry` → `start_error`。
     retry: Mutex<Option<mpsc::Sender<()>>>,
     /// 同期を始められなかったときのエンジンの文。画面にそのまま出す。
     start_error: Mutex<Option<String>>,
-    /// 設定の保存（または読み出し）と、作る・捨てるを 1 組にする。並んだ切り替えが入り混じって、
-    /// 設定はオフなのに `AppService` が残る（または逆）ことを防ぐ。
+    /// 設定の保存（または読み出し）と、作る・始める・止める・捨てるを 1 組にする。並んだ切り替えが
+    /// 入り混じって、設定はオフなのに `AppService` や同期のハブが残る（または逆）ことを防ぐ。
+    /// 起動時の遅らせた `start()` と、エンジンの設定の保存（ハブを始め直す）も同じ順番待ちを通る。
+    /// `start()` / `stop()` の間も持つので、UI スレッドからは、ほかに持つ人がいない起動時
+    /// （[`setup`]）にしか取らない。DB のロックは `decide` の中だけで取り、これを持ったまま待たない。
     toggle: Mutex<()>,
 }
 
@@ -75,6 +78,18 @@ impl ProjectSyncState {
 
     fn require(&self) -> Result<Arc<AppService>, String> {
         self.current().ok_or_else(|| DISABLED.to_string())
+    }
+
+    /// `service` がいまの `AppService` か（その間にオフにされたり、作り直されたりしていないか）。
+    fn is_current(&self, service: &Arc<AppService>) -> bool {
+        self.slot()
+            .as_ref()
+            .is_some_and(|now| Arc::ptr_eq(now, service))
+    }
+
+    /// 切り替えの順番待ち。
+    fn order(&self) -> MutexGuard<'_, ()> {
+        unpoisoned(&self.toggle)
     }
 
     /// 同期を始められなかった理由（始められたか、オフなら None）。
@@ -119,13 +134,33 @@ impl ProjectSyncState {
         decide: impl FnOnce() -> Result<bool, String>,
         make: impl FnOnce() -> AppService,
     ) -> Result<bool, String> {
-        let _order = self
-            .toggle
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _order = self.order();
         let on = decide()?;
         apply(self, on, make);
         Ok(on)
+    }
+
+    /// 起動時の前半。`decide` で設定を読み、オンなら `AppService` だけを作って置く（I/O もスレッドも
+    /// 伴わない）。同期を始める（`start()`）のは呼んだ側が [`Self::start_prepared`] で後から行う。
+    /// これで、起動直後に画面を開いても、設定がオンなら「オフです」と断られない。
+    fn prepare(
+        &self,
+        decide: impl FnOnce() -> bool,
+        make: impl FnOnce() -> AppService,
+    ) -> Option<Arc<AppService>> {
+        let _order = self.order();
+        if decide() { self.turn_on(make) } else { None }
+    }
+
+    /// 起動時の後半（UI スレッドの外で呼ぶ）。それまでにオフにされていた（または作り直された）ら
+    /// 何も始めない。始めている途中のオフは順番を待ち、始め終わったハブを止める。
+    fn start_prepared(&self, service: &Arc<AppService>) -> bool {
+        let _order = self.order();
+        if !self.is_current(service) {
+            return false;
+        }
+        start_engine(self, service);
+        true
     }
 
     /// 止めて捨てる。処理中のコマンドが持つ `Arc` は、その処理が終わると消える。
@@ -221,28 +256,31 @@ fn apply(state: &ProjectSyncState, on: bool, make: impl FnOnce() -> AppService) 
     }
 }
 
-/// 起動時。設定がオンのときだけ `AppService` を作り、同期を裏で始める（起動を待たせない）。
-/// 設定の読み出しと作る・始めるは、設定の画面からの切り替えと同じ順番待ちを通る。
+/// 起動時。設定がオンのときだけ `AppService` をその場で作り（I/O なし）、同期を始めるのだけを
+/// 裏に回す（ディスクと Git を読むので起動を待たせない）。どちらも設定の画面からの切り替えと
+/// 同じ順番待ちを通る。この時点ではほかに順番待ちを持つ人がいないので、UI スレッドで取ってよい。
 pub(crate) fn setup(app: &tauri::App) {
     app.manage(ProjectSyncState::default());
     let handle = app.handle().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let _ = handle.state::<ProjectSyncState>().transition(
-            || {
-                Ok(handle
-                    .try_state::<AppState>()
-                    .and_then(|state| {
-                        state
-                            .db
-                            .lock()
-                            .ok()
-                            .map(|connection| enabled(&connection).unwrap_or(false))
-                    })
-                    .unwrap_or(false))
-            },
-            || new_service(&handle),
-        );
-    });
+    let prepared = app.state::<ProjectSyncState>().prepare(
+        || {
+            app.try_state::<AppState>()
+                .and_then(|state| {
+                    state
+                        .db
+                        .lock()
+                        .ok()
+                        .map(|connection| enabled(&connection).unwrap_or(false))
+                })
+                .unwrap_or(false)
+        },
+        || new_service(&handle),
+    );
+    if let Some(service) = prepared {
+        tauri::async_runtime::spawn_blocking(move || {
+            handle.state::<ProjectSyncState>().start_prepared(&service);
+        });
+    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -645,6 +683,84 @@ mod tests {
             "no loop for an old service"
         );
         assert!(state.start_error().is_none());
+    }
+
+    #[test]
+    fn startup_builds_the_service_at_once_and_only_defers_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = ProjectSyncState::default();
+        assert!(
+            state
+                .prepare(|| false, || panic!("built while off"))
+                .is_none()
+        );
+        assert!(state.current().is_none());
+
+        let service = state
+            .prepare(|| true, || isolated_service(dir.path()))
+            .unwrap();
+        // The tab can be used right away: commands do not answer "off" while the setting is on.
+        assert!(state.require().is_ok());
+        assert!(!service.is_running(), "the start is deferred");
+        assert!(state.start_prepared(&service));
+        assert!(service.is_running());
+        assert!(unpoisoned(&state.retry).is_some());
+        state.turn_off();
+        assert!(!service.is_running());
+    }
+
+    #[test]
+    fn a_switch_off_before_the_deferred_start_leaves_nothing_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = ProjectSyncState::default();
+        let service = state
+            .prepare(|| true, || isolated_service(dir.path()))
+            .unwrap();
+        assert_eq!(
+            state.transition(|| Ok(false), || panic!("not built when switching off")),
+            Ok(false)
+        );
+        assert!(
+            !state.start_prepared(&service),
+            "the late start does nothing"
+        );
+        assert!(!service.is_running());
+        assert!(state.current().is_none());
+        assert!(unpoisoned(&state.retry).is_none());
+        assert!(state.start_error().is_none());
+    }
+
+    #[test]
+    fn a_switch_off_during_the_deferred_start_waits_for_it_and_stops_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(ProjectSyncState::default());
+        let service = state
+            .prepare(|| true, || isolated_service(dir.path()))
+            .unwrap();
+        // Holding the order stands in for a start that is still running; both wait behind it.
+        let held = state.order();
+        let start = {
+            let (state, service) = (state.clone(), service.clone());
+            std::thread::spawn(move || state.start_prepared(&service))
+        };
+        let off = {
+            let state = state.clone();
+            std::thread::spawn(move || {
+                state.transition(|| Ok(false), || panic!("not built when switching off"))
+            })
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            !start.is_finished() && !off.is_finished(),
+            "both wait their turn"
+        );
+        drop(held);
+        let _ = start.join().unwrap();
+        assert_eq!(off.join().unwrap(), Ok(false));
+        // Whichever ran first, nothing runs after the switch-off.
+        assert!(!service.is_running());
+        assert!(state.current().is_none());
+        assert!(unpoisoned(&state.retry).is_none());
     }
 
     #[test]

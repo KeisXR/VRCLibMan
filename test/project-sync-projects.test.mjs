@@ -522,3 +522,268 @@ test("the project part stays inside its own tab and stores or logs nothing", () 
   assert.ok(names.length >= 25, String(names.length));
   for (const name of names) assert.match(lib, new RegExp(`::${name},`), name);
 });
+
+const SERVER = "https://forgejo.example.test/";
+const copyPlan = (name) => ({ mode: "copy", server_url: SERVER, suggested_dest: `${SANDBOX}\\${name}`, plan: plan({ folder_name: name, repo_name: name }) });
+const done = (path) => ({ status: "done", message: "取り込みが終わりました。", path, plan: null, leftovers: [], warnings: [] });
+
+test("a slower plan for an earlier row never replaces the one on screen, and the import sends what was confirmed", async (t) => {
+  const first = row("MyWorld", ROOT, { onboard: "copy", in_place: true });
+  const second = row("TestWorld", ROOT, { onboard: "copy" });
+  const slow = deferred();
+  const answer = deferred();
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([first, second]),
+    projectSyncOnboardPlan: (path) => (path === first.path ? slow.promise : copyPlan("TestWorld")),
+    projectSyncOnboardCopy: () => done(`${SANDBOX}\\TestWorld`),
+    projectSyncOnboardInPlace: () => assert.fail("the earlier row is not imported"),
+  });
+  a.window.confirm = () => answer.promise;
+  await a.wait(() => a.rowOf("TestWorld"), "for the rows");
+  await a.click(a.button(a.rowOf("MyWorld"), "この場所で同期を始める…"));
+  assert.match(document.querySelector("#project-sync-onboard-loading").textContent, /確認しています/);
+  await a.click(a.button(a.rowOf("TestWorld"), "コピーを作って取り込む…"));
+  await a.wait(() => document.querySelector("#project-sync-onboard-title")?.textContent.includes("TestWorld"), "for the second plan");
+  await a.click(document.querySelector("#project-sync-onboard-run"));
+  // While the confirmation is open, nothing else can start and the panel cannot be pressed again or closed.
+  assert.ok(document.querySelector("#project-sync-onboard-run").disabled);
+  assert.ok(document.querySelector("#project-sync-onboard-close").disabled);
+  assert.ok(a.button(a.rowOf("MyWorld"), "この場所で同期を始める…").disabled);
+  // The first row's plan arrives late: it is dropped.
+  slow.resolve({ mode: "in-place", server_url: SERVER, suggested_dest: "", plan: plan({ folder_name: "MyWorld", repo_name: "MyWorld" }) });
+  await a.act(delay);
+  assert.match(document.querySelector("#project-sync-onboard-title").textContent, /TestWorld/);
+  answer.resolve(true);
+  await a.wait(() => a.count("projectSyncOnboardCopy") === 1, "for the import");
+  assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncOnboardCopy"),
+    ["projectSyncOnboardCopy", second.path, `${SANDBOX}\\TestWorld`, "TestWorld"]);
+  await a.wait(() => !document.querySelector("#project-sync-onboard"), "for the panel to close");
+  assert.equal(a.count("projectSyncOnboardInPlace"), 0);
+});
+
+test("closing while a plan is being checked again drops the late answer; the old plan cannot be sent meanwhile", async (t) => {
+  const real = row("TestWorld", ROOT, { onboard: "copy" });
+  const again = deferred();
+  let plans = 0;
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([real]),
+    projectSyncOnboardPlan: () => (++plans === 1 ? copyPlan("TestWorld") : again.promise),
+    projectSyncOnboardCopy: () => assert.fail("not sent"),
+  });
+  await a.wait(() => a.rowOf("TestWorld"), "for the row");
+  await a.click(a.button(a.rowOf("TestWorld"), "コピーを作って取り込む…"));
+  await a.wait(() => document.querySelector("#project-sync-onboard"), "for the plan");
+  await a.click(document.querySelector("#project-sync-onboard-check"));
+  assert.ok(document.querySelector("#project-sync-onboard-run").disabled, "the shown plan is being replaced");
+  assert.match(document.querySelector("#project-sync-onboard-progress").textContent, /確認しています/);
+  await a.click(document.querySelector("#project-sync-onboard-close"));
+  assert.equal(document.querySelector("#project-sync-onboard"), null);
+  again.resolve(copyPlan("TestWorld"));
+  await a.act(delay);
+  assert.equal(document.querySelector("#project-sync-onboard"), null, "a plan that arrives after closing does not reopen it");
+  assert.equal(document.querySelector("#project-sync-onboard-loading"), null);
+});
+
+test("stopping an import holds every other action until it is done and runs once", async (t) => {
+  const half = row("HalfWorld", SANDBOX, { onboard: "retry" });
+  const avatar = row("MyAvatar", SANDBOX, { onboard: "onboard" });
+  const work = deferred();
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([half, avatar]),
+    projectSyncOnboardAbandon: () => work.promise,
+  });
+  await a.wait(() => a.rowOf("HalfWorld") && document.querySelector("#project-sync-settings-save"), "for the rows");
+  await a.click(a.button(a.rowOf("HalfWorld"), "取り込みをやめる"));
+  await a.wait(() => a.count("projectSyncOnboardAbandon") === 1, "for the abandon");
+  assert.match(a.rowOf("HalfWorld").querySelector(".project-sync-row-busy").textContent, /取り込みをやめています/);
+  assert.ok([...document.querySelectorAll(".project-sync-row button")].every((node) => node.disabled), "rows wait");
+  assert.ok(document.querySelector("#project-sync-add").disabled);
+  assert.ok(document.querySelector("#project-sync-settings-save").disabled);
+  assert.ok(document.querySelector("#project-sync-server-load").disabled);
+  work.resolve({ status: "abandoned", message: "やめました", path: half.path, plan: null, leftovers: [], warnings: [] });
+  await a.wait(() => document.querySelector("#project-sync-message").textContent.includes("やめました"), "for the result");
+  assert.ok(!a.button(a.rowOf("MyAvatar"), "取り込む…").disabled);
+  assert.equal(a.count("projectSyncOnboardAbandon"), 1);
+});
+
+test("one busy state reaches the switch-off panel, the onboarding panel, the server list and the engine settings", async (t) => {
+  const one = row("MyWorld", ROOT, { enabled: true, can_disable: true });
+  const two = row("SharedWorld", SANDBOX, { enabled: true, can_disable: true });
+  const avatar = row("MyAvatar", SANDBOX, { onboard: "onboard" });
+  const launch = deferred();
+  const saving = deferred();
+  const pushing = deferred();
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([one, two, avatar]),
+    projectSyncSyncStatus: () => snapshot([status(one.path, "MyWorld", "idle"), status(two.path, "SharedWorld", "idle")]),
+    projectSyncSwitchOff: (_path, mode) => (mode === "ask"
+      ? { result: { state: "choose", path: one.path, unpushed: 1, conflict: false, message: "未送信の変更が 1 件あります。" }, registry: registry([one, two, avatar]) }
+      : pushing.promise),
+    projectSyncOnboardPlan: () => ({ mode: "onboard", server_url: SERVER, suggested_dest: "", plan: plan() }),
+    projectSyncOnboardRun: () => assert.fail("not sent while something else runs"),
+    projectSyncLaunchUnity: () => launch.promise,
+    projectSyncSaveSettings: (settings) => saving.promise.then(() => settings),
+  });
+  await a.wait(() => a.rowOf("SharedWorld") && a.button(a.rowOf("SharedWorld"), "同期してから Unity を開く") && document.querySelector("#project-sync-settings-save"), "for the rows");
+  const toggle = a.rowOf("MyWorld").querySelector(".project-sync-switch");
+  toggle.checked = false;
+  await a.click(toggle);
+  await a.wait(() => document.querySelector("#project-sync-switch-off"), "for the unsent question");
+  await a.click(a.button(a.rowOf("MyAvatar"), "取り込む…"));
+  await a.wait(() => document.querySelector("#project-sync-onboard"), "for the plan");
+
+  const panels = () => [
+    "#project-sync-switch-off-push", "#project-sync-switch-off-keep", "#project-sync-switch-off-cancel",
+    "#project-sync-onboard-run", "#project-sync-onboard-check", "#project-sync-server-load",
+  ].map((id) => document.querySelector(id));
+
+  // A row action (the launch) is running.
+  await a.click(a.button(a.rowOf("SharedWorld"), "同期してから Unity を開く"));
+  assert.ok(panels().every((node) => node.disabled), "panels wait for the launch");
+  assert.ok(document.querySelector("#project-sync-settings-save").disabled, "settings wait for the launch");
+  launch.resolve({ launched: true, reason: "", editor: "C:\\Example\\Unity.exe" });
+  await a.wait(() => !document.querySelector("#project-sync-settings-save").disabled, "for the launch to end");
+  assert.ok(panels().every((node) => !node.disabled));
+
+  // The settings are being saved.
+  assert.ok(!document.querySelector("#project-sync-settings-save").disabled);
+  await a.act(async () => {
+    document.querySelector("#project-sync-settings").dispatchEvent(new a.window.Event("submit", { bubbles: true, cancelable: true }));
+    await delay();
+  });
+  await a.wait(() => a.count("projectSyncSaveSettings") === 1, "for the save");
+  assert.ok(panels().every((node) => node.disabled), "panels wait for the save");
+  assert.ok([...document.querySelectorAll(".project-sync-row button")].every((node) => node.disabled), "rows wait for the save");
+  saving.resolve();
+  await a.wait(() => document.querySelector("#project-sync-settings").parentNode.textContent.includes("設定を保存しました"), "for the saved settings");
+  assert.ok(panels().every((node) => !node.disabled));
+
+  // Turning a project off (the engine holds its worker): the settings cannot restart the hub meanwhile.
+  await a.click(document.querySelector("#project-sync-switch-off-push"));
+  await a.wait(() => a.count("projectSyncSwitchOff") === 2, "for the push");
+  assert.ok(document.querySelector("#project-sync-settings-save").disabled);
+  assert.ok(document.querySelector("#project-sync-onboard-run").disabled);
+  assert.ok(document.querySelector("#project-sync-server-load").disabled);
+  pushing.resolve({ result: { state: "off", path: one.path, unpushed: 0, message: "同期をオフにしました。" }, registry: registry([one, two, avatar]) });
+  await a.wait(() => !document.querySelector("#project-sync-switch-off"), "for the panel to close");
+  assert.ok(!document.querySelector("#project-sync-settings-save").disabled);
+  assert.equal(a.count("projectSyncOnboardRun"), 0);
+});
+
+test("a late list does not put an older list back, and state reads are one at a time", async (t) => {
+  const added = row("MyWorld", SANDBOX, { source: "manual" });
+  const firstList = deferred();
+  const firstStatus = deferred();
+  let lists = 0;
+  let reads = 0;
+  const a = await mount(t, {
+    projectSyncProjects: () => (++lists === 1 ? firstList.promise : registry([added])),
+    projectSyncSyncStatus: () => (++reads === 1 ? firstStatus.promise : snapshot([])),
+    projectSyncChooseFolder: () => added.path,
+    projectSyncAdd: () => ({ message: "手動で追加しました。", changed: true, project: null, registry: registry([added]) }),
+  });
+  await a.click(document.querySelector("#project-sync-add"));
+  await a.wait(() => a.rowOf("MyWorld"), "for the added row");
+  firstList.resolve(registry([]));
+  await a.act(delay);
+  assert.ok(a.rowOf("MyWorld"), "the first, older list does not remove the added row");
+
+  // Notices while the first read is still out ask for one more read, not one each.
+  await a.notice({ project: "MyWorld", kind: "offline", title: "", message: "", at: "2026-12-01T09:31:00Z" });
+  await a.notice({ project: "MyWorld", kind: "offline", title: "", message: "", at: "2026-12-01T09:31:01Z" });
+  assert.equal(a.count("projectSyncSyncStatus"), 1, "no second read while one is out");
+  firstStatus.resolve(snapshot([]));
+  await a.wait(() => a.count("projectSyncSyncStatus") === 2, "for the one follow-up read");
+});
+
+test("the engine settings refuse empty or non-integer seconds in Japanese and save once on a double submit", async (t) => {
+  const saving = deferred();
+  const a = await mount(t, {
+    projectSyncSaveSettings: (settings) => saving.promise.then(() => settings),
+  });
+  await a.wait(() => document.querySelector("#project-sync-settings"), "for the settings");
+  const form = document.querySelector("#project-sync-settings");
+  const debounce = document.querySelector("#project-sync-set-debounce");
+  assert.ok(debounce.hasAttribute("required"));
+  const submit = () => a.act(async () => {
+    form.dispatchEvent(new a.window.Event("submit", { bubbles: true, cancelable: true }));
+    await delay();
+  });
+  const said = () => form.parentNode.querySelector('[role="status"]').textContent;
+  await a.typeInto(debounce, "");
+  await submit();
+  assert.match(said(), /「変更を待つ時間」を秒数（整数）で入力してください/);
+  await a.typeInto(debounce, "1.5");
+  await submit();
+  assert.match(said(), /「変更を待つ時間」は 0 以上の整数/);
+  assert.equal(a.count("projectSyncSaveSettings"), 0, "nothing is sent");
+
+  await a.typeInto(debounce, "30");
+  await a.act(async () => {
+    form.dispatchEvent(new a.window.Event("submit", { bubbles: true, cancelable: true }));
+    form.dispatchEvent(new a.window.Event("submit", { bubbles: true, cancelable: true }));
+    await delay();
+  });
+  saving.resolve();
+  await a.wait(() => said().includes("設定を保存しました"), "for the save");
+  assert.equal(a.count("projectSyncSaveSettings"), 1);
+  assert.equal(a.calls.find((call) => call[0] === "projectSyncSaveSettings")[1].debounce_seconds, 30);
+});
+
+test("the switch-off question keeps its text id unique when a conflict adds a line", async (t) => {
+  const on = row("MyWorld", ROOT, { enabled: true, can_disable: true });
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([on]),
+    projectSyncSwitchOff: () => ({ result: { state: "choose", path: on.path, unpushed: 1, conflict: true, message: "未送信の変更が 1 件あります。" }, registry: registry([on]) }),
+  });
+  await a.wait(() => a.rowOf("MyWorld"), "for the row");
+  const toggle = a.rowOf("MyWorld").querySelector(".project-sync-switch");
+  toggle.checked = false;
+  await a.click(toggle);
+  await a.wait(() => document.querySelector("#project-sync-switch-off"), "for the question");
+  assert.equal(document.querySelectorAll("#project-sync-switch-off-text").length, 1);
+  assert.match(document.querySelector("#project-sync-switch-off-text").textContent, /競合で一時停止中/);
+  assert.ok(document.querySelector("#project-sync-switch-off-push").disabled, "a conflict cannot be sent");
+});
+
+test("the notice listener drops notices after it stops and swallows a failed listen", async (t) => {
+  const window = setupDom();
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  t.after(() => server.close());
+  const { onProjectSyncNotice } = await server.ssrLoadModule("/src/api.ts");
+  let handler = null;
+  let listen = async () => 7;
+  window.__TAURI_INTERNALS__ = {
+    transformCallback: (callback) => { handler = callback; return 1; },
+    invoke: async (command) => (command === "plugin:event|listen" ? listen() : null),
+  };
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+  try {
+    const got = [];
+    const stop = onProjectSyncNotice((notice) => got.push(notice));
+    await delay();
+    handler({ event: "project-sync-notice", id: 1, payload: { project: "MyWorld" } });
+    assert.equal(got.length, 1);
+    stop();
+    // A notice already on its way when the page stops listening is not passed on.
+    handler({ event: "project-sync-notice", id: 1, payload: { project: "MyWorld" } });
+    assert.equal(got.length, 1);
+
+    const unhandled = [];
+    const seen = (reason) => unhandled.push(reason);
+    process.on("unhandledRejection", seen);
+    try {
+      listen = async () => { throw new Error("listen failed"); };
+      const stopFailed = onProjectSyncNotice(() => assert.fail("never called"));
+      await delay();
+      await delay();
+      stopFailed();
+    } finally {
+      process.off("unhandledRejection", seen);
+    }
+    assert.deepEqual(unhandled, []);
+  } finally {
+    delete window.__TAURI_INTERNALS__;
+    delete window.__TAURI_EVENT_PLUGIN_INTERNALS__;
+  }
+});
