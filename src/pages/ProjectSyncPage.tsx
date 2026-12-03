@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { api } from "../api";
 import { confirmAction } from "../confirm";
 import { SettingRow } from "../components/SettingRow";
@@ -45,23 +45,30 @@ export function ProjectSyncPage({ focus = null }: { focus?: string | null } = {}
   const [connection, setConnection] = useState("");
   const [allowPlainHttp, setAllowPlainHttp] = useState(false);
   const [serverOnlyUser, setServerOnlyUser] = useState("");
+  // 登録・登録を消すを始めるたびに進める。最初の読み込みの答えが後から届いても、新しい状態を戻さない。
+  const generation = useRef(0);
+  // 最初の読み込みは、利用者がまだ触っていない欄だけを埋める。
+  const serverUrlEdited = useRef(false);
+  const allowPlainHttpEdited = useRef(false);
+  const forgetting = useRef(false);
 
-  const showToken = useCallback((state: ProjectSyncTokenState) => {
+  const showToken = useCallback((state: ProjectSyncTokenState, initial = false) => {
     setToken(state);
     setTokenError(null);
-    if (state.server_url) setServerUrl(state.server_url);
-    setAllowPlainHttp(Boolean(state.plain_http_allowed));
+    if (state.server_url && !(initial && serverUrlEdited.current)) setServerUrl(state.server_url);
+    if (!(initial && allowPlainHttpEdited.current)) setAllowPlainHttp(Boolean(state.plain_http_allowed));
   }, []);
 
   useEffect(() => {
     let live = true;
+    const started = generation.current;
     api.projectSyncEnvironment().then(
       (next) => { if (live) setEnvironment(next); },
       (err: unknown) => { if (live) setEnvironmentError(errorText(err)); },
     );
     api.projectSyncTokenState().then(
-      (next) => { if (live) showToken(next); },
-      (err: unknown) => { if (live) setTokenError(errorText(err)); },
+      (next) => { if (live && generation.current === started) showToken(next, true); },
+      (err: unknown) => { if (live && generation.current === started) setTokenError(errorText(err)); },
     );
     return () => { live = false; };
   }, [showToken]);
@@ -71,6 +78,7 @@ export function ProjectSyncPage({ focus = null }: { focus?: string | null } = {}
     const secret = passphrase;
     // 送ったら、うまくいってもいかなくても入力欄から消す。
     setPassphrase("");
+    generation.current += 1;
     setBusy(true);
     setResult(null);
     try {
@@ -88,6 +96,7 @@ export function ProjectSyncPage({ focus = null }: { focus?: string | null } = {}
     event.preventDefault();
     const secret = connection;
     setConnection("");
+    generation.current += 1;
     setBusy(true);
     setResult(null);
     try {
@@ -104,6 +113,7 @@ export function ProjectSyncPage({ focus = null }: { focus?: string | null } = {}
   /** トークンなしで URL とユーザー名だけ保存する（ブラウザでサインインする PC）。 */
   async function saveServerOnly(event: FormEvent) {
     event.preventDefault();
+    generation.current += 1;
     setBusy(true);
     setResult(null);
     try {
@@ -117,18 +127,26 @@ export function ProjectSyncPage({ focus = null }: { focus?: string | null } = {}
   }
 
   async function forget() {
-    if (!await confirmAction("この PC に登録したトークンを、OS の資格情報ストアから消します。サーバーに作られたトークンは残ります（サーバーの設定 → アプリケーション から消せます）。")) return;
-    setBusy(true);
-    setResult(null);
+    // 確認の答えから画面が「処理中」になるまでの間に、もう 1 回押されても 2 回は走らせない。
+    if (forgetting.current) return;
+    forgetting.current = true;
     try {
+      if (!await confirmAction("この PC に登録したトークンを、OS の資格情報ストアから消します。サーバーに作られたトークンは残ります（サーバーの設定 → アプリケーション から消せます）。")) return;
+      generation.current += 1;
+      setBusy(true);
+      setResult(null);
       showToken(await api.projectSyncTokenForget());
       setResult({ ok: true, text: "登録を消しました。", lines: [] });
     } catch (err) {
       setResult({ ok: false, text: errorText(err), lines: [] });
     } finally {
+      forgetting.current = false;
       setBusy(false);
     }
   }
+
+  // 確認に失敗したときは「確認中」のままにしない。
+  const checking = environmentError ? "確認失敗" : "確認中";
 
   const transport = token ? transportText(token.transport) : null;
   const stateLines = token ? checkLines(token.check) : [];
@@ -157,14 +175,14 @@ export function ProjectSyncPage({ focus = null }: { focus?: string | null } = {}
             label="Git"
             note={environment === null ? (environmentError ? undefined : "確認中…") : environment.git ?? "見つかりません。Git をインストールしてください。"}
           >
-            <span className={environment?.git ? "badge" : "badge attention"}>{environment === null ? "確認中" : environment.git ? "あり" : "なし"}</span>
+            <span className={environment?.git ? "badge" : "badge attention"}>{environment === null ? checking : environment.git ? "あり" : "なし"}</span>
           </SettingRow>
           <SettingRow
             id="project-sync-git-lfs"
             label="Git LFS"
             note={environment === null ? (environmentError ? undefined : "確認中…") : environment.gitLfs ?? "見つかりません。Git LFS をインストールしてください。"}
           >
-            <span className={environment?.gitLfs ? "badge" : "badge attention"}>{environment === null ? "確認中" : environment.gitLfs ? "あり" : "なし"}</span>
+            <span className={environment?.gitLfs ? "badge" : "badge attention"}>{environment === null ? checking : environment.gitLfs ? "あり" : "なし"}</span>
           </SettingRow>
           {token?.helper_problem && (
             <p className="note-strong error-text" id="project-sync-helper-problem">{token.helper_problem}</p>
@@ -198,7 +216,10 @@ export function ProjectSyncPage({ focus = null }: { focus?: string | null } = {}
                 placeholder="http://forgejo.example.test:3000/"
                 value={serverUrl}
                 disabled={busy}
-                onChange={(event) => setServerUrl(event.target.value)}
+                onChange={(event) => {
+                  serverUrlEdited.current = true;
+                  setServerUrl(event.target.value);
+                }}
               />
             </label>
             <label className="field">
@@ -282,7 +303,10 @@ export function ProjectSyncPage({ focus = null }: { focus?: string | null } = {}
               type="checkbox"
               checked={allowPlainHttp}
               disabled={busy}
-              onChange={(event) => setAllowPlainHttp(event.target.checked)}
+              onChange={(event) => {
+                allowPlainHttpEdited.current = true;
+                setAllowPlainHttp(event.target.checked);
+              }}
             />
             <span>このサーバーに限って、暗号化されていない http:// で合言葉やトークンを送ることを許可する（LAN・VPN の中のアドレスや名前なら不要）</span>
           </label>
