@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../api";
-import { confirmAction } from "../../confirm";
 import {
   RECOVER_GONE,
   RECOVER_NOTE,
@@ -54,9 +53,9 @@ export function ProjectSyncRecover({
   }, [path, say, onClose]);
 
   async function run(choice: "retry" | "record") {
-    if (runningRef.current || !view) return;
+    if (runningRef.current || !view || deps.isBusy()) return;
     const count = view.changes.length + (view.more_changes || 0);
-    if (!await confirmAction(recoverConfirmText(name, choice, count))) return;
+    if (!await deps.confirm(recoverConfirmText(name, choice, count))) return;
     const text = recoverProgress(choice);
     if (runningRef.current || !deps.begin(path, text)) return;
     runningRef.current = true;

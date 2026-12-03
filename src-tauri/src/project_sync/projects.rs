@@ -12,13 +12,14 @@
 //! - エンジンを呼ぶ処理は `spawn_blocking` で UI スレッドの外で動かし、状態のロックも DB のロックも
 //!   持ったまま待たない。一覧の読み書き（`config.toml`）はエンジンの `registry_lock` の中で行い、
 //!   それを取るエンジンの関数（取り込み・切り替え・移動・clone）を呼ぶ間は持たない。
+//! - エンジンの設定の保存（ハブを始め直す）は、機能のオン・オフと同じ順番待ちを通す（[`save_settings`]）。
 //! - エンジンのエラーの文は、そのまま画面へ返す。
 
-use std::path::{Path, PathBuf};
-use std::sync::MutexGuard;
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, MutexGuard};
 
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 use vcc_git_sync::autosync::{AutoSettings, ProjectStatus};
 use vcc_git_sync::onboard::OnboardReport;
 use vcc_git_sync::pathsafe::{path_key, same_path};
@@ -30,7 +31,7 @@ use vcc_git_sync::service::{
     SwitchOnReport, TokenState,
 };
 
-use super::{NOT_MAIN, ProjectSyncState, blocking};
+use super::{DISABLED, NOT_MAIN, ProjectSyncState, blocking};
 
 /// エンジンの `row_for` と同じ言い方。
 const NOT_LISTED: &str = "一覧にないフォルダです";
@@ -110,8 +111,9 @@ fn picked(path: &str) -> Result<PathBuf, String> {
 }
 
 /// エンジンの一覧にある行のパス（行に記録された書き方）。一覧に無ければ断る。
+/// 相対パスはプロセスの作業フォルダ次第で行に当たってしまうので、絶対パスだけを受け取る。
 pub(super) fn listed(service: &AppService, path: &str) -> Result<PathBuf, String> {
-    let path = require_path(path)?;
+    let path = picked(path)?;
     let report = list(service)?;
     row_path(&report, &path).ok_or_else(|| NOT_LISTED.to_string())
 }
@@ -452,17 +454,35 @@ pub async fn project_sync_settings(
 #[tauri::command]
 pub async fn project_sync_save_settings(
     view: tauri::Webview,
+    app: AppHandle,
     sync: State<'_, ProjectSyncState>,
     settings: AutoSettings,
 ) -> Result<AutoSettings, String> {
     main_only(&view)?;
     let service = sync.require()?;
-    blocking(move || {
-        let next = checked_settings(service.settings(), settings)?;
-        service.save_settings(&next).map_err(text)?;
-        Ok(service.settings())
-    })
-    .await
+    blocking(move || save_settings(&app.state::<ProjectSyncState>(), &service, settings)).await
+}
+
+/// エンジンの `save_settings` は、ハブが動いていれば `start()` で始め直す。オフへの切り替えと
+/// 入り混じると、オフにしたあとにハブが始まって 1 周同期してしまうので、切り替えと同じ順番待ちを
+/// 通し、この `AppService` がまだいまのものかを前後で確かめる（違えば保存せず、始めたハブは止める）。
+fn save_settings(
+    sync: &ProjectSyncState,
+    service: &Arc<AppService>,
+    settings: AutoSettings,
+) -> Result<AutoSettings, String> {
+    let _order = sync.order();
+    if !sync.is_current(service) {
+        return Err(DISABLED.into());
+    }
+    let next = checked_settings(service.settings(), settings)?;
+    let saved = service.save_settings(&next).map_err(text);
+    if !sync.is_current(service) {
+        service.stop();
+        return Err(DISABLED.into());
+    }
+    saved?;
+    Ok(service.settings())
 }
 
 /// 「同期してから Unity を開く」。同期が済んで検査を通ったときだけ Unity を起動する。
@@ -499,30 +519,45 @@ pub async fn project_sync_open_folder(
 }
 
 fn open_folder(path: &Path) -> Result<(), String> {
+    let path = openable_folder(path)?;
+    tauri_plugin_opener::open_path(&path, None::<&str>)
+        .map_err(|_| "フォルダを開けませんでした。".to_string())
+}
+
+/// 開いてよいフォルダ（絶対パスの、シンボリックリンク・ジャンクションでない実フォルダ）。
+/// 末尾の区切り文字があると `lstat` も Windows もリンクの先をたどり、リンクと分からなくなるので、
+/// 部品から組み直して落とす。`..` を含むパスは断る。
+fn openable_folder(path: &Path) -> Result<PathBuf, String> {
     if !path.is_absolute() {
         return Err(NOT_ABSOLUTE.into());
     }
+    if path.components().any(|part| part == Component::ParentDir) {
+        return Err(NOT_FOLDER.into());
+    }
+    let path: PathBuf = path.components().collect();
     let meta =
-        std::fs::symlink_metadata(path).map_err(|_| "フォルダが見つかりません。".to_string())?;
+        std::fs::symlink_metadata(&path).map_err(|_| "フォルダが見つかりません。".to_string())?;
     if !meta.is_dir() || meta.file_type().is_symlink() {
         return Err(NOT_FOLDER.into());
     }
-    tauri_plugin_opener::open_path(path, None::<&str>)
-        .map_err(|_| "フォルダを開けませんでした。".to_string())
+    Ok(path)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
     use vcc_git_sync::registry::registry_options;
 
     /// 利用者のエンジン設定・VCC のフォルダ・資格情報ストア・ネットワークに触れない。
     fn isolated(dir: &Path) -> Arc<AppService> {
-        Arc::new(AppService::new(
+        Arc::new(isolated_service(dir))
+    }
+
+    fn isolated_service(dir: &Path) -> AppService {
+        AppService::new(
             registry_options(Some(&dir.join("config.toml")), Some(&dir.join("vcc"))),
             dir.join("app.exe"),
-        ))
+        )
     }
 
     #[test]
@@ -536,6 +571,9 @@ mod tests {
             NOT_LISTED
         );
         assert_eq!(listed(&service, "   ").unwrap_err(), NO_PATH);
+        // A relative path would resolve against the process's working folder; it is refused.
+        assert_eq!(listed(&service, "MyWorld").unwrap_err(), NOT_ABSOLUTE);
+        assert_eq!(listed(&service, ".").unwrap_err(), NOT_ABSOLUTE);
         // Nothing was written next to the isolated config.
         assert!(!dir.path().join("config.toml").exists());
         assert!(!dir.path().join("settings.json").exists());
@@ -603,6 +641,106 @@ mod tests {
         assert_eq!(open_folder(&file).unwrap_err(), NOT_FOLDER);
         assert_eq!(open_folder(Path::new("MyWorld")).unwrap_err(), NOT_ABSOLUTE);
         assert!(open_folder(&dir.path().join("gone")).is_err());
+    }
+
+    #[test]
+    fn a_folder_to_open_loses_trailing_separators_and_refuses_parent_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("MyWorld");
+        std::fs::create_dir_all(&folder).unwrap();
+        let sep = std::path::MAIN_SEPARATOR;
+        let trailing = PathBuf::from(format!("{}{sep}", folder.display()));
+        assert_ne!(trailing.as_os_str(), folder.as_os_str());
+        assert_eq!(
+            openable_folder(&trailing).unwrap().as_os_str(),
+            folder.as_os_str()
+        );
+        let doubled = PathBuf::from(format!("{}{sep}{sep}", folder.display()));
+        assert_eq!(
+            openable_folder(&doubled).unwrap().as_os_str(),
+            folder.as_os_str()
+        );
+        let up = folder.join("..").join("MyWorld");
+        assert_eq!(openable_folder(&up).unwrap_err(), NOT_FOLDER);
+        assert_eq!(openable_folder(&folder).unwrap(), folder);
+    }
+
+    /// Creates a directory symlink, or a junction on Windows when symlinks need a privilege
+    /// this account does not have. Returns false when neither can be made here.
+    fn make_dir_link(target: &Path, link: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link).is_ok()
+        }
+        #[cfg(windows)]
+        {
+            if std::os::windows::fs::symlink_dir(target, link).is_ok() {
+                return true;
+            }
+            std::process::Command::new("cmd")
+                .arg("/C")
+                .arg("mklink")
+                .arg("/J")
+                .arg(link)
+                .arg(target)
+                .output()
+                .map(|out| out.status.success())
+                .unwrap_or(false)
+                && link.exists()
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (target, link);
+            false
+        }
+    }
+
+    #[test]
+    fn a_linked_folder_is_refused_even_with_a_trailing_separator() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("Real");
+        std::fs::create_dir_all(&target).unwrap();
+        let link = dir.path().join("MyWorld");
+        if !make_dir_link(&target, &link) {
+            eprintln!("skipped: this account cannot create a directory link");
+            return;
+        }
+        let sep = std::path::MAIN_SEPARATOR;
+        assert_eq!(openable_folder(&link).unwrap_err(), NOT_FOLDER);
+        let trailing = PathBuf::from(format!("{}{sep}", link.display()));
+        assert_eq!(openable_folder(&trailing).unwrap_err(), NOT_FOLDER);
+        assert!(openable_folder(&target).is_ok());
+    }
+
+    #[test]
+    fn saving_settings_waits_for_a_switch_and_never_restarts_a_switched_off_hub() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(ProjectSyncState::default());
+        let service = state
+            .prepare(|| true, || isolated_service(dir.path()))
+            .unwrap();
+        assert!(state.start_prepared(&service));
+        assert!(service.is_running());
+        // A save while on restarts the hub with the new settings.
+        let saved = save_settings(&state, &service, AutoSettings::default()).unwrap();
+        assert_eq!(
+            saved.debounce_seconds,
+            AutoSettings::default().debounce_seconds
+        );
+        assert!(service.is_running());
+
+        // A save that arrives while a switch-off holds the order runs after it and starts nothing.
+        let held = state.order();
+        let save = {
+            let (state, service) = (state.clone(), service.clone());
+            std::thread::spawn(move || save_settings(&state, &service, AutoSettings::default()))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!save.is_finished(), "the save waits for the switch");
+        state.turn_off();
+        drop(held);
+        assert_eq!(save.join().unwrap().unwrap_err(), DISABLED);
+        assert!(!service.is_running(), "no hub after the switch-off");
     }
 
     #[test]
@@ -702,11 +840,15 @@ mod tests {
                     );
                 }
             }
-            for arg in ["new_path: String", "dest: String"] {
-                if body.contains(arg) {
+            // Picked folders, whether required or optional (`dest: Option<String>`).
+            for var in ["new_path", "dest"] {
+                if body.contains(&format!("{var}: String"))
+                    || body.contains(&format!("{var}: Option<String>"))
+                {
                     assert!(
-                        body.contains("picked("),
-                        "{name} takes only absolute folders"
+                        body.contains(&format!("picked({var})"))
+                            || body.contains(&format!("picked(&{var})")),
+                        "{name} takes only absolute folders for {var}"
                     );
                 }
             }

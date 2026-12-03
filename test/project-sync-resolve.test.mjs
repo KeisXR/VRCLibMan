@@ -651,10 +651,12 @@ test("the resolve screens stay inside the tab, confirm through confirmAction, an
     assert.doesNotMatch(text, /localStorage|sessionStorage|console\./, file);
     assert.doesNotMatch(text, /window\.confirm\(/, `${file} uses confirmAction`);
     assert.doesNotMatch(text, /ProjectsPage|ProjectDetailPage|UnityProjects|openUnityProject|syncExport|remoteSync/, file);
-    if (file.endsWith(".tsx") && !file.includes("Recover") && !file.includes("Conflict.tsx")) assert.match(text, /confirmAction\(restoreConfirmText/);
+    if (file.endsWith(".tsx") && !file.includes("Recover") && !file.includes("Conflict.tsx")) assert.match(text, /deps\.confirm\(restoreConfirmText/);
   }
-  assert.match(readFileSync("src/components/projectSync/ProjectSyncConflict.tsx", "utf8"), /confirmAction\(conflictConfirmText/);
-  assert.match(readFileSync("src/components/projectSync/ProjectSyncRecover.tsx", "utf8"), /confirmAction\(recoverConfirmText/);
+  assert.match(readFileSync("src/components/projectSync/ProjectSyncConflict.tsx", "utf8"), /deps\.confirm\(conflictConfirmText/);
+  assert.match(readFileSync("src/components/projectSync/ProjectSyncRecover.tsx", "utf8"), /deps\.confirm\(recoverConfirmText/);
+  // The screens' dialogs go through the tab's shared confirm, which awaits confirmAction and holds the busy state.
+  assert.match(readFileSync("src/components/projectSync/ProjectSyncWorkspace.tsx", "utf8"), /panelConfirmRef\.current = true;[\s\S]*?return await confirmAction\(text\);/);
   // The "next stage" placeholders are gone.
   for (const file of ["src/projectSyncProjects.ts", "src/components/projectSync/ProjectSyncRowItem.tsx", "src/pages/ProjectSyncPage.tsx"]) {
     assert.doesNotMatch(readFileSync(file, "utf8"), /次の段階|project-sync-next-stage|nextStageText/, file);

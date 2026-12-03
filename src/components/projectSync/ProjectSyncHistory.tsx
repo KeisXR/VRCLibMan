@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../api";
-import { confirmAction } from "../../confirm";
 import {
   HISTORY_NOTES,
   HISTORY_PAGE,
@@ -121,10 +120,10 @@ export function ProjectSyncHistory({
 
   async function restore() {
     const current = live.current.viewed;
-    if (live.current.running || !current) return;
+    if (live.current.running || !current || deps.isBusy()) return;
     const { target, paths, plan } = current;
     if (plan.blocking.length > 0 || plan.changes.length === 0 || restoreBlockedText(state)) return;
-    if (!await confirmAction(restoreConfirmText(name, plan))) return;
+    if (!await deps.confirm(restoreConfirmText(name, plan))) return;
     // 確認の間に選び直されていたら送らない。
     if (live.current.running || live.current.viewed !== current) return;
     if (!deps.begin(path, RESTORING)) return;

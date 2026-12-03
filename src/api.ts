@@ -251,11 +251,16 @@ export function onProjectSyncNotice(onNotice: (notice: Omit<ProjectSyncNotice, "
   let stopped = false;
   let unlisten: (() => void) | null = null;
   void import("@tauri-apps/api/event")
-    .then(({ listen }) => listen<Omit<ProjectSyncNotice, "id">>("project-sync-notice", (event) => onNotice(event.payload)))
+    .then(({ listen }) => listen<Omit<ProjectSyncNotice, "id">>("project-sync-notice", (event) => {
+      // 聞くのをやめたあとに届いた知らせは渡さない。
+      if (!stopped) onNotice(event.payload);
+    }))
     .then((stop) => {
       if (stopped) stop();
       else unlisten = stop;
-    });
+    })
+    // 聞けなかったときは知らせが届かないだけ（画面は数秒ごとに状態を読む）。
+    .catch(() => {});
   return () => {
     stopped = true;
     unlisten?.();

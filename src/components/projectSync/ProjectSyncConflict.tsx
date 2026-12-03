@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../api";
-import { confirmAction } from "../../confirm";
 import {
   CONFLICT_APPLYING,
   CONFLICT_LOADING,
@@ -23,6 +22,10 @@ export interface ProjectSyncResolveDeps {
   end: () => void;
   say: (text: string, ok?: boolean) => void;
   refreshSync: () => void;
+  /** ほかの操作（取り込みとその確認のダイアログ・clone・設定の保存を含む）が動いているか。描画を待たずに分かる。 */
+  isBusy: () => boolean;
+  /** 確認のダイアログ。出している間はほかの操作を始めさせない（ほかの操作が動いていれば false）。 */
+  confirm: (text: string) => Promise<boolean>;
 }
 
 /**
@@ -86,7 +89,7 @@ export function ProjectSyncConflict({
   }
 
   async function apply() {
-    if (live.current.applying || !view) return;
+    if (live.current.applying || !view || deps.isBusy()) return;
     const picked: ProjectSyncChoice[] = conflicts
       .filter((file) => live.current.choices[file.path])
       .map((file) => ({ path: file.path, take: live.current.choices[file.path] }));
@@ -94,7 +97,7 @@ export function ProjectSyncConflict({
       say(CONFLICT_MISSING, false);
       return;
     }
-    if (!await confirmAction(conflictConfirmText(name, view, picked))) return;
+    if (!await deps.confirm(conflictConfirmText(name, view, picked))) return;
     if (live.current.applying || !deps.begin(path, CONFLICT_APPLYING)) return;
     live.current.applying = true;
     setApplying(true);
