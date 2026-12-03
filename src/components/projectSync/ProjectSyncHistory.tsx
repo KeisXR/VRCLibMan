@@ -5,6 +5,7 @@ import {
   HISTORY_NOTES,
   HISTORY_PAGE,
   RESTORE_HEAD_MOVED,
+  RESTORE_NO_HEAD,
   RESTORE_VIEW_CHANGED,
   RESTORING,
   countsLine,
@@ -32,7 +33,10 @@ interface Viewed {
   /** 確かめた時点（履歴の id）と範囲。戻すときは、これと同じものだけを送る。 */
   target: string;
   paths: string[];
-  /** `plan.head` は、エンジンがこの確認で比べた履歴の先頭。戻す直前に読み直して、違えば送らない。 */
+  /**
+   * `plan.head` は、エンジンがこの確認で比べた履歴の先頭。戻す直前に読み直して、違えば送らない。送るときは
+   * これもエンジンに渡す（違う状態では戻さずに断る）。無いときは戻せない。
+   */
   plan: ProjectSyncRestorePlan;
 }
 
@@ -43,15 +47,16 @@ function appendEntries(current: ProjectSyncHistoryEntry[], next: ProjectSyncHist
 }
 
 /**
- * 履歴と、過去の状態に戻す（エンジンの `history` / `restore_view` / `restore_apply`。エンジンに画面は無く、
- * 言い方は CLI の `sync history` / `show` / `restore` に合わせた）。
+ * 履歴と、過去の状態に戻す（エンジンの `history` / `restore_view` / `restore_apply_expecting`。エンジンに画面は
+ * 無く、言い方は CLI の `sync history` / `show` / `restore` に合わせた）。
  *
  * 戻す操作はプロジェクトのファイルを書き換えるので、次を守る。
  * - 戻すのは、いま画面に出ている確認（`restore_view`）と同じ時点・同じ範囲・同じ履歴の先頭だけ。確認を
  *   待っている間・履歴を読み直したあと・選び直したあと・画面を閉じたあと（別の行で開き直したときも）は、
- *   確かめ直すまで戻せない。遅れて届いた古い確認は出さない。
- * - 送る直前に履歴の先頭を読み直し、確認のときと違えば送らない（エンジンは戻す前の同期で先頭を進めて
- *   確かめ直すので、その間に届いた変更の分は結果の文で知らせる）。
+ *   確かめ直すまで戻せない。遅れて届いた古い確認は出さない。確認に履歴の先頭が無いときは戻すボタンを出さない。
+ * - 送る直前に履歴の先頭を読み直し、確認のときと違えば送らない。送るときは確認の先頭も渡し、エンジンは、
+ *   それと違う状態のときと、戻す前の同期でほかの PC の変更を受け取ったときは、戻さずに断る。断ったあとに
+ *   先頭が動いていれば（その確認ではもう戻せない）、エンジンの文をそのまま出し、確認を捨てて履歴を読み直す。
  * - 確認のダイアログに、プロジェクト・時点・増える / 減る / 変わる件数を出す。
  * - 動いている間は、どの行の操作も押せない。結果はエンジンの文のまま出す。
  * - 行の状態から、エンジンが必ず断ると分かるとき（競合・復帰待ち・Unity 起動中など）は、戻すボタンを出さない。
@@ -188,11 +193,22 @@ export function ProjectSyncHistory({
     return now.alive && !now.viewing && now.viewed === current && now.view === ticket && now.pending === 0;
   }
 
+  /** 履歴の先頭が `expected` から動いたか（1 件だけ読む。サーバーには問い合わせない）。読めないときは動いたとみなす。 */
+  async function headMoved(expected: string) {
+    try {
+      const now = await api.projectSyncHistory(path, 0, 1);
+      return (now.head ?? null) !== expected;
+    } catch {
+      return true;
+    }
+  }
+
   async function restore() {
     const current = live.current.viewed;
     if (live.current.running || !current || deps.isBusy() || !stillShowing(current, live.current.view)) return;
     const { target, paths, plan } = current;
-    if (plan.blocking.length > 0 || plan.changes.length === 0 || restoreBlockedText(state)) return;
+    const expectedHead = plan.head;
+    if (!expectedHead || plan.blocking.length > 0 || plan.changes.length === 0 || restoreBlockedText(state)) return;
     const ticket = live.current.view;
     if (!await deps.confirm(restoreConfirmText(name, plan))) return;
     if (!live.current.alive) return;
@@ -210,14 +226,18 @@ export function ProjectSyncHistory({
       // 確認のあとに履歴の先頭が動いていたら（別の PC の変更を取り込んだ、このPCで記録した）、送らない。
       const now = await api.projectSyncHistory(path, 0, 1);
       if (!live.current.alive) return;
-      if ((now.head ?? null) !== (plan.head ?? null) || !stillShowing(current, ticket)) {
+      if ((now.head ?? null) !== expectedHead || !stillShowing(current, ticket)) {
         setResult({ ok: false, text: RESTORE_HEAD_MOVED });
         await loadPage(0);
         return;
       }
-      const report = await api.projectSyncRestoreApply(path, target, paths);
+      const report = await api.projectSyncRestoreApply(path, target, paths, expectedHead);
       setResult(restoreResultText(report, plan));
       if (report.outcome === "restored" || report.outcome === "nothing") {
+        await loadPage(0);
+      } else if (report.outcome === "refused" && live.current.alive && await headMoved(expectedHead)) {
+        // 断った理由（ほかの PC の変更を受け取った・確認のあとに履歴が進んだ、など）はエンジンの文のまま出してある。
+        // 先頭が動いたので、この確認ではもう戻せない（エンジンが断る）。確認を捨てて、比べ直せるように読み直す。
         await loadPage(0);
       }
     } catch (err) {
@@ -231,13 +251,13 @@ export function ProjectSyncHistory({
   }
 
   const locked = busy || running;
-  const blockedText = restoreBlockedText(state);
   const plan = viewed?.plan ?? null;
+  const blockedText = restoreBlockedText(state) ?? (plan && !plan.head ? RESTORE_NO_HEAD : null);
   const pending = viewed?.plan.whole ? [...picks, ...typedPaths(typed)] : [];
   live.current.pending = pending.length;
   // 確認を待っている間は、選ぶことも戻すこともできない。
   const frozen = locked || Boolean(viewing);
-  const canRestore = Boolean(plan) && !frozen && !loading && pending.length === 0 && plan!.blocking.length === 0 && plan!.changes.length > 0;
+  const canRestore = Boolean(plan?.head) && !frozen && !loading && pending.length === 0 && plan!.blocking.length === 0 && plan!.changes.length > 0;
 
   return (
     <section className="import-subpanel project-sync-panel" id="project-sync-history" aria-labelledby="project-sync-history-title" aria-busy={running || loading || Boolean(viewing) || undefined}>

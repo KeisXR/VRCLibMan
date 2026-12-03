@@ -3,13 +3,17 @@
 //!
 //! 競合と復帰は、同期エンジンのデスクトップ画面（vcc-git-sync の `apps/desktop/src/main.rs` の
 //! `conflict_view` / `conflict_apply` / `recover_view` / `recover_apply`）を写したもの。履歴と戻す操作は
-//! エンジンの `AppService::history` / `restore_view` / `restore_apply`（画面はエンジンに無い）を呼ぶ。
+//! エンジンの `AppService::history` / `restore_view` / `restore_apply_expecting`（画面はエンジンに無い）を呼ぶ。
 //! 判断はすべてエンジンが行い、ここは [`super::projects`] と同じ確かめだけを足す。
 //!
 //! - どのコマンドも、オフの間は「プロジェクト同期はオフです」で断る（`sync.require()?`）。
 //! - 書き換えるコマンド（解決の確定・復帰・戻す）はメイン画面からだけ受け付ける。
 //! - プロジェクトのパスは、エンジンの一覧にある行のパスだけを扱う（`listed`）。
 //! - 戻す時点は、履歴の id（16 進の 4〜64 文字）だけを受け取る（[`commit_id`]）。
+//! - 戻すときは、画面で確かめた確認の `head`（完全な id。16 進の 40 か 64 文字）も受け取り（[`plan_head`]）、
+//!   エンジンの `restore_apply_expecting` に渡す。エンジンは、確認のあとに履歴の先頭が動いていたときと、
+//!   戻す前の同期でほかの PC の変更を受け取ったときは、戻さずに断る（`outcome: refused`）。確認を
+//!   受け取らない `restore_apply` は使わない。
 //! - 戻すファイル・フォルダと、競合で選んだファイルは、プロジェクトの中の相対パスだけを受け取る
 //!   （[`relative_paths`]。空・絶対パス・`:` を含むもの・先頭の `-`・NUL・`..`・`.`・空の区切り（末尾の
 //!   1 つを除く）は断る。画面の `relativePathProblem` も同じものを断る）。エンジンも `..`・`.`・空の区切り・
@@ -33,6 +37,7 @@ use super::{ProjectSyncState, blocking};
 
 const EMPTY_PATH: &str = "ファイル・フォルダのパスが空です。";
 const BAD_TARGET: &str = "戻す時点が分かりません。履歴から選び直してください。";
+const BAD_HEAD: &str = "確かめたときの履歴の先頭が分からないため、戻していません。もう一度「この時点といまを比べる」から確かめてください。";
 
 fn not_relative(path: &str) -> String {
     format!("プロジェクトのフォルダの中の相対パスで指定してください: {path}")
@@ -57,6 +62,17 @@ fn commit_id(target: &str) -> Result<String, String> {
         Ok(target.to_string())
     } else {
         Err(BAD_TARGET.into())
+    }
+}
+
+/// 画面で確かめた確認（エンジンの `restore_view` が返した `RestorePlan::head`）の履歴の先頭。完全な id
+/// （16 進の 40 か 64 文字）だけ。短い id や名前（`HEAD`・`main`）は、エンジンもエラーにする。
+fn plan_head(head: &str) -> Result<String, String> {
+    let head = head.trim();
+    if matches!(head.len(), 40 | 64) && head.chars().all(|c| c.is_ascii_hexdigit()) {
+        Ok(head.to_string())
+    } else {
+        Err(BAD_HEAD.into())
     }
 }
 
@@ -222,8 +238,9 @@ pub async fn project_sync_restore_view(
     .await
 }
 
-/// ある時点（の一部）に戻す。エンジンは先にいつもの同期を行い、できないときは戻さずに理由を返す。
-/// 戻した結果は新しい記録として積み、履歴は書き換えない。
+/// ある時点（の一部）に戻す。`expected_head` は、画面で確かめた確認の `head`。エンジンは先にいつもの同期を
+/// 行い、できないとき・確認のあとに履歴の先頭が動いていたとき・その同期でほかの PC の変更を受け取ったときは、
+/// 戻さずに理由を返す。戻した結果は新しい記録として積み、履歴は書き換えない。
 #[tauri::command]
 pub async fn project_sync_restore_apply(
     view: tauri::Webview,
@@ -231,14 +248,18 @@ pub async fn project_sync_restore_apply(
     path: String,
     target: String,
     paths: Vec<String>,
+    expected_head: String,
 ) -> Result<RestoreReport, String> {
     main_only(&view)?;
     let service = sync.require()?;
     blocking(move || {
         let target = commit_id(&target)?;
         let paths = relative_paths(paths)?;
+        let expected_head = plan_head(&expected_head)?;
         let path = listed(&service, &path)?;
-        service.restore_apply(&path, &target, &paths).map_err(text)
+        service
+            .restore_apply_expecting(&path, &target, &paths, &expected_head)
+            .map_err(text)
     })
     .await
 }
@@ -364,6 +385,60 @@ mod tests {
         ] {
             assert_eq!(commit_id(bad).unwrap_err(), BAD_TARGET, "{bad}");
         }
+    }
+
+    #[test]
+    fn the_confirmed_head_is_a_full_history_id_only() {
+        let sha1 = "20177a5c0000000000000000000000000000beef";
+        assert_eq!(plan_head(sha1).unwrap(), sha1);
+        assert_eq!(plan_head(&format!(" {sha1}\n")).unwrap(), sha1);
+        let sha256 = "c".repeat(64);
+        assert_eq!(plan_head(&sha256).unwrap(), sha256);
+        // Short ids, names, options and wrong lengths are not a plan's head (the engine refuses
+        // them too, but they are stopped before the engine is asked).
+        for bad in [
+            "",
+            "   ",
+            "20177a5",
+            &sha1[..39],
+            &format!("{sha1}0"),
+            &"c".repeat(63),
+            &"c".repeat(65),
+            &"g".repeat(40),
+            "HEAD",
+            "main",
+            "--all",
+        ] {
+            assert_eq!(plan_head(bad).unwrap_err(), BAD_HEAD, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn restoring_passes_the_confirmed_head_and_checks_it_before_the_engine_is_asked() {
+        let source = include_str!("resolve.rs").replace("\r\n", "\n");
+        let code = &source[..source.find("#[cfg(test)]").unwrap()];
+        let start = code
+            .find("pub async fn project_sync_restore_apply(")
+            .unwrap();
+        let body = &code[start..];
+        let body = &body[..body.find("\n}\n").unwrap()];
+        assert!(
+            body.contains("expected_head: String,"),
+            "the command takes the plan's head"
+        );
+        let checked = body
+            .find("let expected_head = plan_head(&expected_head)?;")
+            .expect("the head is checked");
+        let looked_up = body.find("listed(&service, &path)?").unwrap();
+        let sent = body
+            .find(".restore_apply_expecting(&path, &target, &paths, &expected_head)")
+            .expect("the checked head goes to the engine");
+        assert!(
+            checked < looked_up && looked_up < sent,
+            "checked before the engine is asked"
+        );
+        // The engine's restore that does not take the confirmed head is not used.
+        assert!(!code.contains(".restore_apply("));
     }
 
     #[test]

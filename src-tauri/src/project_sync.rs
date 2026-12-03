@@ -9,8 +9,9 @@
 //! `project_sync/projects.rs`、競合の解決・復帰・履歴から戻す操作は `project_sync/resolve.rs`、
 //! OS の通知は `project_sync/notify.rs`、閉じたとき・終了・トレイのヒントは `project_sync/background.rs`。
 //! 同期はアプリのプロセスが動いている間だけ行う（バックグラウンド動作がオンなら、窓を閉じても続く）。
-//! エンジンの `spawn_off_retry_loop` は止める手段が無く、オン・オフのたびにスレッドが残るので使わない。
-//! 代わりに、同じ公開の `AppService::retry_off_releases` を、オフで止まる自前の小さなループで呼ぶ。
+//! オフにしたプロジェクトのロック解放のやり直しは、エンジンの止められるループ
+//! `service::spawn_off_retry_loop_until` で行う（止める手段の無い `spawn_off_retry_loop` は使わない。
+//! オン・オフのたびにスレッドが残るため）。
 //!
 //! エンジンの設定ファイルは、エンジンが決める場所（`registry_options(None, None)`）のまま使う。
 //! 既存のデータ移行（`sync_export.rs` / `sync_meta.rs` / `remote_sync.rs`）とは別物で、混ぜない。
@@ -22,7 +23,7 @@ pub(crate) mod projects;
 pub(crate) mod resolve;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
@@ -31,7 +32,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 use vcc_git_sync::autosync::SyncNotice;
 use vcc_git_sync::registry::registry_options;
-use vcc_git_sync::service::{AppService, PairOutcome, TokenState};
+use vcc_git_sync::service::{AppService, PairOutcome, TokenState, spawn_off_retry_loop_until};
 
 use crate::AppState;
 use crate::db;
@@ -131,6 +132,7 @@ impl ProjectSyncState {
             *unpoisoned(&self.start_error) = result.err();
             let mut retry = unpoisoned(&self.retry);
             if retry.is_none() {
+                // 止めるのは送り手を捨てるとき（`turn_off`）なので、スレッドの結び目は持たない。
                 *retry = Some(spawn_retry_loop(Arc::downgrade(service)).0);
             }
             return true;
@@ -222,30 +224,12 @@ impl ProjectSyncState {
 }
 
 /// オフにしたプロジェクトのロックの解放がサーバーに届かなかったとき、エンジンの再試行の間隔ごとに
-/// やり直す（エンジンの `spawn_off_retry_loop` と同じ呼び出し）。`AppService` は弱い参照で持ち、
-/// 送り手が捨てられるか `AppService` が無くなったら抜ける。解放待ちの無いプロジェクトには何もしない。
-fn spawn_retry_loop(
-    service: Weak<AppService>,
-) -> (mpsc::Sender<()>, Option<std::thread::JoinHandle<()>>) {
+/// やり直すループ（エンジンの `spawn_off_retry_loop_until`）を始め、止めるための送り手を返す。
+/// `AppService` は弱い参照で渡し（待つ間は強い参照を持たない）、送り手が捨てられるとすぐ、
+/// `AppService` が無くなると次に起きたときに抜ける。解放待ちの無いプロジェクトには何もしない。
+fn spawn_retry_loop(service: Weak<AppService>) -> (mpsc::Sender<()>, std::thread::JoinHandle<()>) {
     let (stop, stopped) = mpsc::channel::<()>();
-    let join = std::thread::Builder::new()
-        .name("project-sync-off-retry".into())
-        .spawn(move || {
-            loop {
-                let Some(wait) = service.upgrade().map(|service| service.settings().retry()) else {
-                    return;
-                };
-                match stopped.recv_timeout(wait) {
-                    Err(RecvTimeoutError::Timeout) => {}
-                    Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
-                }
-                let Some(service) = service.upgrade() else {
-                    return;
-                };
-                let _ = service.retry_off_releases();
-            }
-        })
-        .ok();
+    let join = spawn_off_retry_loop_until(service, stopped);
     (stop, join)
 }
 
@@ -256,7 +240,14 @@ fn start_engine(state: &ProjectSyncState, service: &Arc<AppService>) {
     state.started(service, result);
 }
 
+/// オンにしたときだけ呼ばれる（[`ProjectSyncState::prepare`] / [`ProjectSyncState::transition`] の
+/// `make`。オフの間と、もうあるときは呼ばれない）。
 fn new_service(app: &AppHandle) -> AppService {
+    // macOS で、エンジンが起動する子プロセス（git・git-lfs・資格情報ヘルパーなど）にだけ、`PATH` に
+    // Homebrew などのツールのフォルダを足して渡す。フラグを立てるだけで、どのスレッドから何度呼んでも
+    // よく、このプロセスの環境（`PATH`）は変えない。macOS 以外では何もしない。オフのままの人には
+    // 呼ばれないので、何も変わらない。
+    vcc_git_sync::process::use_standard_tool_dirs();
     let hook_app = app.clone();
     AppService::new(
         registry_options(None, None),
@@ -274,9 +265,9 @@ fn new_service(app: &AppHandle) -> AppService {
 ///
 /// `vcc_git_sync::process::add_standard_tool_dirs`（macOS で `PATH` に Homebrew などのフォルダを
 /// 足す）は呼ばない。`std::env::set_var` を使うので、スレッドが既に動いている切り替えの時点では
-/// 安全でなく、ここで呼ぶとオフのままの人の `PATH` まで変わる。そのため macOS で Finder やログイン
-/// から起動したときは、Homebrew の `git-lfs` が見つからず「環境の確認」で Git LFS が「なし」と
-/// 出ることがある。エンジンが子プロセスごとにツールの場所を渡せるようになったら、それを使う。
+/// 安全でなく、ここで呼ぶとオフのままの人の `PATH` まで変わる。代わりに、オンにして `AppService` を
+/// 作るとき（[`new_service`]）に `use_standard_tool_dirs` を呼び、エンジンの子プロセスにだけ
+/// ツールのフォルダを渡す。
 pub fn process_start() {
     vcc_git_sync::process::hide_child_consoles();
 }
@@ -920,12 +911,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let service = Arc::new(isolated_service(dir.path()));
         let (stop, join) = spawn_retry_loop(Arc::downgrade(&service));
+        // While it waits for the retry interval, it holds no strong reference (it upgrades only for
+        // a moment to read the interval).
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Arc::strong_count(&service) != 1 {
+            assert!(
+                Instant::now() < deadline,
+                "the loop keeps the service alive"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!join.is_finished(), "it waits for the retry interval");
         drop(stop);
         let (done, finished) = mpsc::channel();
         std::thread::spawn(move || {
-            if let Some(join) = join {
-                let _ = join.join();
-            }
+            let _ = join.join();
             let _ = done.send(());
         });
         finished
@@ -935,15 +935,88 @@ mod tests {
         assert_eq!(Arc::strong_count(&service), 1);
     }
 
-    #[test]
-    fn the_engines_unstoppable_retry_loop_is_not_used() {
+    /// Non-test code of this file, without comment lines.
+    fn code_of_this_file() -> String {
         let source = include_str!("project_sync.rs").replace("\r\n", "\n");
-        let code = source[..source.find("#[cfg(test)]").unwrap()]
+        source[..source.find("#[cfg(test)]").unwrap()]
             .lines()
             .filter(|line| !line.trim_start().starts_with("//"))
             .collect::<Vec<_>>()
-            .join("\n");
+            .join("\n")
+    }
+
+    /// The body of the item that starts with `head`, up to its closing brace at column 0.
+    fn body_of<'a>(code: &'a str, head: &str) -> &'a str {
+        let at = code.find(head).unwrap();
+        let body = &code[at..];
+        &body[..body.find("\n}\n").unwrap()]
+    }
+
+    #[test]
+    fn the_tool_folders_are_switched_on_only_when_the_engine_is_built() {
+        let code = code_of_this_file();
+        let call = concat!("use_standard_", "tool_dirs()");
+        // One call, inside `new_service`, before the service is built…
+        assert_eq!(code.matches(call).count(), 1, "called in one place");
+        let build = body_of(&code, "fn new_service(");
+        assert!(
+            build.contains(&format!("vcc_git_sync::process::{call};")),
+            "new_service switches the folders on"
+        );
+        // …not when the process starts (users who keep the feature off see no change)…
+        assert!(!body_of(&code, "pub fn process_start(").contains("tool_dirs"));
+        // …and `new_service` is only the `make` of `prepare` (startup) and `transition` (the
+        // switch), which run it only while on and only once
+        // (`apply_off_never_builds_the_service`, `startup_builds_the_service_at_once_and_only_defers_the_start`,
+        // `turning_on_builds_once_and_turning_off_drops_it`).
+        assert_eq!(
+            code.matches("new_service(").count(),
+            3,
+            "defined and used twice"
+        );
+        assert_eq!(code.matches("|| new_service(&handle),").count(), 1);
+        assert_eq!(code.matches("|| new_service(&app),").count(), 1);
+        let startup = body_of(&code, "pub(crate) fn setup(");
+        assert!(startup.contains("sync.prepare("));
+        assert!(startup.contains("|| new_service(&handle),"));
+        let switch = body_of(&code, "pub async fn project_sync_set_enabled(");
+        assert!(switch.contains("sync.transition("));
+        assert!(switch.contains("|| new_service(&app),"));
+        // No other part of the app switches it on.
+        for (name, other) in [
+            ("lib.rs", include_str!("lib.rs")),
+            ("presence.rs", include_str!("presence.rs")),
+            (
+                "project_sync/projects.rs",
+                include_str!("project_sync/projects.rs"),
+            ),
+            (
+                "project_sync/resolve.rs",
+                include_str!("project_sync/resolve.rs"),
+            ),
+            (
+                "project_sync/notify.rs",
+                include_str!("project_sync/notify.rs"),
+            ),
+            (
+                "project_sync/background.rs",
+                include_str!("project_sync/background.rs"),
+            ),
+        ] {
+            assert!(!other.contains("tool_dirs"), "{name} leaves it alone");
+        }
+    }
+
+    #[test]
+    fn the_engines_unstoppable_retry_loop_is_not_used() {
+        let code = code_of_this_file();
         assert!(!code.contains(concat!("spawn_off_", "retry_loop(")));
+        // The engine's stoppable loop is the one that runs.
+        assert_eq!(
+            code.matches(concat!("spawn_off_", "retry_loop_until(service, stopped)"))
+                .count(),
+            1
+        );
         // Calls into the engine run off the async executor.
         for name in [
             "pub async fn project_sync_token_state(",

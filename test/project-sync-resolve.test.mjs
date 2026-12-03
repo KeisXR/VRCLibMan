@@ -308,7 +308,7 @@ test("a conflict notice's row opens on its conflict screen", async (t) => {
   const a = await mount(t, {
     projectSyncProjects: () => registry([shared]),
     projectSyncSyncStatus: () => snapshot([status(shared.path, "SharedWorld", "paused-conflict")], [
-      { id: 3, project: "SharedWorld", kind: "conflict", title: "競合しました", message: "pc-a と同じファイルを変更していました。", at: "2026-12-01T09:31:00Z" },
+      { id: 3, project: "SharedWorld", path: shared.path, kind: "conflict", title: "競合しました", message: "pc-a と同じファイルを変更していました。", at: "2026-12-01T09:31:00Z" },
     ]),
     projectSyncConflictView: () => conflictView(),
   }, shared.path);
@@ -460,13 +460,14 @@ test("the recovery shows both choices and the changes; Unity open is refused and
   await a.wait(() => a.text("#project-sync-message").includes("Unity を閉じてから"), "for the refusal");
   assert.ok(document.querySelector("#project-sync-recover"));
   assert.equal(document.querySelector("#project-sync-recover-retry").disabled, false);
-  assert.match(asked[0], /「MyWorld」の同期をやり直します/);
+  assert.deepEqual(asked, [], "a retry asks nothing");
 
   // One choice runs once; the others wait.
   reply = () => work.promise;
   await a.click(document.querySelector("#project-sync-recover-record"));
   await a.wait(() => a.count("projectSyncRecoverOpen") === 2, "for the record");
-  assert.match(asked[1], /「MyWorld」のいまのフォルダの内容を、このPCの変更として記録（commit）します（3 件）/);
+  assert.equal(asked.length, 1);
+  assert.match(asked[0], /「MyWorld」のいまのフォルダの内容を、このPCの変更として記録（commit）します（3 件）/);
   assert.equal(document.querySelector("#project-sync-recover").getAttribute("aria-busy"), "true");
   assert.ok(["#project-sync-recover-retry", "#project-sync-recover-record", "#project-sync-recover-close"].every((id) => document.querySelector(id).disabled));
   assert.match(a.text("#project-sync-recover-progress"), /記録しています/);
@@ -496,6 +497,113 @@ test("a retry that is still interrupted keeps the recovery screen; one that fini
   await a.click(document.querySelector("#project-sync-recover-retry"));
   await a.wait(() => !document.querySelector("#project-sync-recover"), "for the screen to close");
   assert.match(a.text("#project-sync-message"), /最新になりました/);
+});
+
+/** Opens MyWorld's recovery screen (with another, idle row) and waits until its choices can be pressed. */
+async function openRecover(t, stubs) {
+  const world = row("MyWorld", ROOT);
+  const other = row("SharedWorld", SANDBOX);
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([world, other]),
+    projectSyncSyncStatus: () => snapshot([status(world.path, "MyWorld", "paused-open-unsynced"), status(other.path, "SharedWorld", "idle")]),
+    projectSyncRecoverView: () => ({ open_unsynced: true, unity_open: false, preview: "", changes: ["?? Assets/new.txt", " M Assets/note.txt"], more_changes: 1 }),
+    ...stubs,
+  });
+  await a.wait(() => a.rowOf("MyWorld") && a.button(a.rowOf("MyWorld"), "復帰の操作を選ぶ…"), "for the row");
+  await a.click(a.button(a.rowOf("MyWorld"), "復帰の操作を選ぶ…"));
+  await a.wait(() => a.text("#project-sync-recover-body").includes("?? Assets/new.txt") && !document.querySelector("#project-sync-recover-retry").disabled, "for the view");
+  return { a, world, other };
+}
+
+/** Clicks each node in turn within one turn, before React draws again (a quick double click, or two buttons at once). */
+async function pressTogether(a, ...nodes) {
+  for (const node of nodes) assert.ok(node && !node.disabled, "press target is enabled");
+  await a.act(async () => {
+    for (const node of nodes) node.dispatchEvent(new a.window.Event("click", { bubbles: true }));
+    await delay();
+  });
+}
+
+test("a retry starts at once without a dialog, and a quick second press does not start it again", async (t) => {
+  const work = deferred();
+  const asked = [];
+  const { a, world } = await openRecover(t, { projectSyncRecoverOpen: () => work.promise });
+  // A dialog would decline: a retry that still asked would neither run nor leave `asked` empty.
+  a.window.confirm = (message) => { asked.push(message); return false; };
+  const retry = document.querySelector("#project-sync-recover-retry");
+  await pressTogether(a, retry, retry);
+  assert.deepEqual(asked, [], "no dialog for a retry");
+  assert.deepEqual(a.calls.filter((call) => call[0] === "projectSyncRecoverOpen"), [["projectSyncRecoverOpen", world.path, "retry"]]);
+  // While it runs it holds the tab's shared busy state, like the other choice.
+  assert.equal(document.querySelector("#project-sync-recover").getAttribute("aria-busy"), "true");
+  assert.ok(["#project-sync-recover-retry", "#project-sync-recover-record", "#project-sync-recover-close"].every((id) => document.querySelector(id).disabled));
+  assert.ok([...document.querySelectorAll(".project-sync-row button")].every((node) => node.disabled), "other rows wait");
+  assert.ok(document.querySelector("#project-sync-add").disabled);
+  assert.match(a.text("#project-sync-recover-progress"), /同期をやり直しています/);
+  await a.force(document.querySelector("#project-sync-recover-retry"));
+  await a.force(document.querySelector("#project-sync-recover-record"));
+  assert.equal(a.count("projectSyncRecoverOpen"), 1);
+  work.resolve({ phase: "synced", messages: [] });
+  await a.wait(() => !document.querySelector("#project-sync-recover"), "for the screen to close");
+  assert.match(a.text("#project-sync-message"), /同期をやり直し、最新になりました。/);
+  assert.equal(a.count("projectSyncRecoverOpen"), 1);
+  assert.deepEqual(asked, []);
+});
+
+test("a retry does not start while another operation or the record's dialog is running", async (t) => {
+  const launch = deferred();
+  const dialog = deferred();
+  const asked = [];
+  const { a, world, other } = await openRecover(t, {
+    projectSyncLaunchUnity: () => launch.promise,
+    projectSyncRecoverOpen: () => ({ phase: "synced", messages: [] }),
+  });
+  a.window.confirm = (message) => { asked.push(message); return dialog.promise; };
+
+  // Another row's operation starts first: the retry pressed in the same moment does nothing.
+  await pressTogether(a, a.button(a.rowOf("SharedWorld"), "同期してから Unity を開く"), document.querySelector("#project-sync-recover-retry"));
+  assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncLaunchUnity"), ["projectSyncLaunchUnity", other.path]);
+  assert.equal(a.count("projectSyncRecoverOpen"), 0);
+  assert.ok(document.querySelector("#project-sync-recover-retry").disabled, "drawn as waiting");
+  launch.resolve({ launched: false, reason: "サーバーに届かないため、最新にできませんでした。（offline）", editor: "C:\\Example\\Unity.exe" });
+  await a.wait(() => !document.querySelector("#project-sync-recover-retry").disabled, "for the launch to end");
+  assert.equal(a.count("projectSyncRecoverOpen"), 0);
+
+  // The record's dialog is open: the retry pressed in the same moment does nothing either.
+  await pressTogether(a, document.querySelector("#project-sync-recover-record"), document.querySelector("#project-sync-recover-retry"));
+  assert.equal(asked.length, 1);
+  assert.ok(document.querySelector("#project-sync-recover-retry").disabled, "drawn as waiting while the dialog is open");
+  dialog.resolve(false);
+  await a.wait(() => !document.querySelector("#project-sync-recover-retry").disabled, "for the dialog to close");
+  assert.equal(a.count("projectSyncRecoverOpen"), 0);
+
+  // Once nothing else runs, the same button works.
+  await a.click(document.querySelector("#project-sync-recover-retry"));
+  await a.wait(() => !document.querySelector("#project-sync-recover"), "for the retry");
+  assert.deepEqual(a.calls.filter((call) => call[0] === "projectSyncRecoverOpen"), [["projectSyncRecoverOpen", world.path, "retry"]]);
+  assert.equal(asked.length, 1, "the retry asked nothing");
+});
+
+test("recording asks first with the project and the change count; no sends nothing, yes sends it once", async (t) => {
+  let answer = false;
+  const asked = [];
+  const { a, world } = await openRecover(t, { projectSyncRecoverOpen: () => ({ phase: "pending-push", committed: true, messages: [] }) });
+  a.window.confirm = (message) => { asked.push(message); return answer; };
+  const expected = "「MyWorld」のいまのフォルダの内容を、このPCの変更として記録（commit）します（3 件）。\nそのあと自動同期に戻り、サーバーへ送ります。";
+
+  await a.click(document.querySelector("#project-sync-recover-record"));
+  await a.act(delay);
+  assert.deepEqual(asked, [expected]);
+  assert.equal(a.count("projectSyncRecoverOpen"), 0, "a declined record sends nothing");
+  assert.ok(document.querySelector("#project-sync-recover"), "the screen stays");
+  assert.equal(document.querySelector("#project-sync-recover-record").disabled, false);
+
+  answer = true;
+  await a.click(document.querySelector("#project-sync-recover-record"));
+  await a.wait(() => !document.querySelector("#project-sync-recover"), "for the record");
+  assert.deepEqual(asked, [expected, expected]);
+  assert.deepEqual(a.calls.filter((call) => call[0] === "projectSyncRecoverOpen"), [["projectSyncRecoverOpen", world.path, "record"]]);
+  assert.match(a.text("#project-sync-message"), /いまの状態を記録しました。/);
 });
 
 test("a recovery that is no longer needed offers no choice", async (t) => {
@@ -601,7 +709,7 @@ test("restoring needs the view first, names project, point and counts, and sends
   await a.wait(() => a.count("projectSyncRestoreApply") === 1, "for the restore");
   assert.match(asked[1], /範囲：選んだファイル・フォルダ（\.meta とフォルダの中身を含めて 2 件）/);
   assert.match(asked[1], /いまと比べて：増える 2 件・減る 0 件・変わる 0 件/);
-  assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncRestoreApply"), ["projectSyncRestoreApply", world.path, FIRST, ["Assets/Prefabs/cube.prefab", "Assets/Prefabs"]]);
+  assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncRestoreApply"), ["projectSyncRestoreApply", world.path, FIRST, ["Assets/Prefabs/cube.prefab", "Assets/Prefabs"], HEAD]);
   // Busy: this row says so and every row action waits.
   assert.match(a.rowOf("MyWorld").querySelector(".project-sync-row-busy").textContent, /戻しています/);
   assert.ok([...document.querySelectorAll(".project-sync-row button")].every((node) => node.disabled));
@@ -764,7 +872,7 @@ test("while a comparison is on its way, nothing can be picked or restored; the p
   await a.wait(() => a.text("#project-sync-restore").includes("戻す先：8635ce4"), "for the second plan");
   await a.click(document.querySelector("#project-sync-restore-apply"));
   await a.wait(() => a.count("projectSyncRestoreApply") === 1, "for the restore");
-  assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncRestoreApply"), ["projectSyncRestoreApply", world.path, SECOND, []]);
+  assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncRestoreApply"), ["projectSyncRestoreApply", world.path, SECOND, [], HEAD]);
 });
 
 test("reading the history again drops the plan and what was picked; it has to be compared again", async (t) => {
@@ -813,6 +921,103 @@ test("if the history moved after the comparison, nothing is restored and it has 
   assert.equal(document.querySelector("#project-sync-restore"), null);
   await a.wait(() => document.querySelector(`#project-sync-history-list li[data-id="${MOVED}"]`), "for the history read again");
   assert.ok([...document.querySelectorAll(".project-sync-row button")].some((node) => !node.disabled), "the rows are free again");
+});
+
+test("restoring sends the head the plan on screen was compared with, not the head of the page", async (t) => {
+  const world = row("MyWorld", ROOT);
+  let head = HEAD;
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([world]),
+    projectSyncSyncStatus: () => snapshot([status(world.path, "MyWorld", "idle")]),
+    projectSyncHistory: () => historyPage(head),
+    projectSyncRestoreView: (_path, target, paths) => plan(target, paths, { head }),
+    projectSyncRestoreApply: (_path, target) => ({ outcome: "restored", plan: plan(target, [], { head }), before: head, commit: "6857737cccc", report: { phase: "synced", messages: ["の状態に戻しました。"] } }),
+  });
+  await openHistory(a);
+  // Another PC's change arrives after the page was read and before the comparison.
+  head = MOVED;
+  await a.click(viewButton(FIRST));
+  await a.wait(() => document.querySelector("#project-sync-restore-apply"), "for the plan");
+  await a.click(document.querySelector("#project-sync-restore-apply"));
+  await a.wait(() => a.count("projectSyncRestoreApply") === 1, "for the restore");
+  assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncRestoreApply"), ["projectSyncRestoreApply", world.path, FIRST, [], MOVED]);
+});
+
+// The engine's reasons (vcc_git_sync::engine::RESTORE_SERVER_MOVED_TEXT / RESTORE_HEAD_MOVED_TEXT). The screen does not
+// look for these words; it reads the history head again after a refusal.
+const SERVER_MOVED = "確認したあとに、ほかの PC の変更を受け取りました。戻していません。もう一度、何が変わるかを確かめてから戻してください。";
+const ENGINE_HEAD_MOVED = "確認したあとに履歴が進んだため、戻していません。もう一度、何が変わるかを確かめてから戻してください。";
+
+async function refusedAfterTheHeadMoved(t, lines) {
+  const world = row("MyWorld", ROOT);
+  let head = HEAD;
+  let sent = 0;
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([world]),
+    projectSyncSyncStatus: () => snapshot([status(world.path, "MyWorld", "idle")]),
+    projectSyncHistory: () => historyPage(head),
+    projectSyncRestoreView: (_path, target, paths) => plan(target, paths, { head }),
+    projectSyncRestoreApply: (_path, target) => {
+      sent += 1;
+      if (sent > 1) return { outcome: "restored", plan: plan(target, [], { head }), before: head, commit: "6857737cccc", report: { phase: "synced", messages: ["の状態に戻しました。"] } };
+      // The head the screen checked was still the plan's; it moved inside the engine (its sync took in pc-b's change).
+      head = MOVED;
+      return { outcome: "refused", plan: plan(target), before: MOVED, commit: null, report: { phase: "synced", messages: lines } };
+    },
+  });
+  await openHistory(a);
+  await a.click(viewButton(FIRST));
+  await a.wait(() => document.querySelector("#project-sync-restore-apply"), "for the plan");
+  await a.click(document.querySelector("#project-sync-restore-apply"));
+  await a.wait(() => document.querySelector(`#project-sync-history-list li[data-id="${MOVED}"]`), "for the history read again");
+  await a.wait(() => [...document.querySelectorAll(".project-sync-row button")].some((node) => !node.disabled), "for the rows to be free");
+  // Every engine line, unchanged, as a failure.
+  const shown = [...document.querySelectorAll("#project-sync-restore-result p")];
+  assert.deepEqual(shown.map((node) => node.textContent), lines);
+  assert.ok(shown.every((node) => /error-text/.test(node.className)));
+  assert.equal(document.querySelector("#project-sync-restore"), null, "the plan is dropped");
+  // After the refusal only the head and the history are read; nothing else is sent.
+  const after = a.calls.slice(a.calls.findIndex((call) => call[0] === "projectSyncRestoreApply") + 1);
+  assert.deepEqual(after.filter((call) => !["projectSyncSyncStatus", "projectSyncProjects"].includes(call[0])), [
+    ["projectSyncHistory", world.path, 0, 1],
+    ["projectSyncHistory", world.path, 0, 20],
+  ]);
+  assert.equal(a.count("projectSyncRestoreApply"), 1);
+  // Compared again, the new head is what is sent.
+  await a.click(viewButton(FIRST));
+  await a.wait(() => document.querySelector("#project-sync-restore-apply") && !document.querySelector("#project-sync-restore-apply").disabled, "for a new plan");
+  await a.click(document.querySelector("#project-sync-restore-apply"));
+  await a.wait(() => a.count("projectSyncRestoreApply") === 2, "for the second restore");
+  assert.deepEqual(a.calls.filter((call) => call[0] === "projectSyncRestoreApply")[1], ["projectSyncRestoreApply", world.path, FIRST, [], MOVED]);
+}
+
+test("if the restore's own sync took in another PC's change, the engine's reason is shown, the plan dropped and the history read again", async (t) => {
+  await refusedAfterTheHeadMoved(t, ["pull: pc-b の変更を取り込みました", SERVER_MOVED]);
+});
+
+test("if the history moved between the screen's head check and the engine's, the same happens", async (t) => {
+  await refusedAfterTheHeadMoved(t, [ENGINE_HEAD_MOVED]);
+});
+
+test("a plan without a head offers no restore and sends nothing", async (t) => {
+  const world = row("MyWorld", ROOT);
+  const asked = [];
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([world]),
+    projectSyncSyncStatus: () => snapshot([status(world.path, "MyWorld", "idle")]),
+    projectSyncHistory: () => historyPage(),
+    projectSyncRestoreView: (_path, target, paths) => plan(target, paths, { head: null }),
+    projectSyncRestoreApply: () => assert.fail("not sent"),
+  });
+  a.window.confirm = (message) => { asked.push(message); return true; };
+  await openHistory(a);
+  await a.click(viewButton(FIRST));
+  await a.wait(() => document.querySelector("#project-sync-restore"), "for the plan");
+  assert.match(a.text("#project-sync-restore-counts"), /増える 2 件/, "the comparison itself is shown");
+  assert.equal(document.querySelector("#project-sync-restore-apply"), null);
+  assert.equal(a.text("#project-sync-restore-blocked"), "比べたいまの状態（履歴の先頭）が分からないため、戻せません。履歴を読み直してから、もう一度確かめてください。");
+  assert.equal(asked.length, 0);
+  assert.equal(a.count("projectSyncRestoreApply"), 0);
 });
 
 test("closing the screen while the confirmation is open sends nothing", async (t) => {
@@ -998,7 +1203,13 @@ test("the preview shows a fictional conflict and history, and refuses to resolve
     assert.equal(partial.whole, false);
     assert.ok(partial.changes.every((item) => item.path.startsWith("Assets/Prefabs")));
     for (const command of ["project_sync_conflict_apply", "project_sync_recover_view", "project_sync_recover_open", "project_sync_restore_apply"]) {
-      await assert.rejects(dispatch(command, { path: "x", choices: [], choice: "retry", target: "ca6f5e6", paths: [] }), /見本/, command);
+      await assert.rejects(dispatch(command, { path: "x", choices: [], choice: "retry", target: "ca6f5e6", paths: [], expectedHead: view.head }), /見本/, command);
+    }
+    // Restoring needs the plan's head, as a full id, like the real command.
+    assert.match(view.head, /^[0-9a-f]{40}$/);
+    for (const expectedHead of [undefined, null, "", "20177a5", "HEAD", `${view.head}0`]) {
+      await assert.rejects(dispatch("project_sync_restore_apply", { path: "x", target: "ca6f5e6", paths: [], expectedHead }),
+        /確かめたときの履歴の先頭が分からないため、戻していません。/, String(expectedHead));
     }
     await dispatch("project_sync_set_enabled", { enabled: false });
   } finally {

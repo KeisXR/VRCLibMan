@@ -64,10 +64,14 @@ export interface ProjectSyncLiveStatus {
   last_ok: string | null;
 }
 
-/** 同期の知らせ（`service::StoredNotice`）。`project` はプロジェクトの名前（始められなかったときはパス）。 */
+/**
+ * 同期の知らせ（`service::StoredNotice`）。`project` はプロジェクトの名前（始められなかったときはパス）で、表示に使う。
+ * `path` はプロジェクトのフォルダ（一覧の行の `path`・`ProjectSyncLiveStatus.path` と同じ書き方）で、行を探すのに使う。
+ */
 export interface ProjectSyncNotice {
   id: number;
   project: string;
+  path: string;
   kind: "conflict" | "lock" | "offline" | "error" | string;
   title: string;
   message: string;
@@ -378,10 +382,16 @@ export function needsRelist(
 }
 
 /**
- * 知らせから、その行を探す。知らせの `project` はプロジェクトの名前（同期を始められなかったときはパス）。
- * 同じ名前の行が 2 つ以上あるときは決めない（null）。
+ * 知らせから、その行を探す。知らせの `path` は行と同じ書き方なので、まずそれで探す（同じ名前の行が
+ * 2 つあっても取り違えない）。`path` があって一覧に無いとき（外した後など）は決めない（null。名前では探さない）。
+ * `path` が空のときだけ、前と同じく `project`（プロジェクトの名前。同期を始められなかったときはパス）で探し、
+ * 同じ名前の行が 2 つ以上あるときは決めない（null）。Rust の `notify::row_for_notice` と同じ考え方。
  */
 export function noticeRowPath(notice: ProjectSyncNotice, rows: ProjectSyncRow[], statuses: ProjectSyncLiveStatus[]): string | null {
+  if (notice.path) {
+    const row = rows.find((item) => item.path === notice.path) ?? statuses.find((status) => status.path === notice.path);
+    return row ? row.path : null;
+  }
   const byPath = rows.find((row) => row.path === notice.project);
   if (byPath) return byPath.path;
   const live = statuses.filter((status) => status.name === notice.project);

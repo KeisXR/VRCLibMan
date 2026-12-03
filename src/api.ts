@@ -510,8 +510,9 @@ export const api = {
     call<ProjectSyncHistory>("project_sync_history", { path, skip, limit }),
   projectSyncRestoreView: (path: string, target: string, paths: string[]) =>
     call<ProjectSyncRestorePlan>("project_sync_restore_view", { path, target, paths }),
-  projectSyncRestoreApply: (path: string, target: string, paths: string[]) =>
-    call<ProjectSyncRestoreReport>("project_sync_restore_apply", { path, target, paths }),
+  /** `expectedHead` は画面で確かめた確認の `head`。エンジンは、それと違う状態では戻さずに断る。 */
+  projectSyncRestoreApply: (path: string, target: string, paths: string[], expectedHead: string) =>
+    call<ProjectSyncRestoreReport>("project_sync_restore_apply", { path, target, paths, expectedHead }),
   /** フォルダ・Unity を選ぶ OS のダイアログ（テストで差し替えられるよう、ここからも呼べる）。 */
   projectSyncChooseFolder: (title: string) => chooseFolder(title),
   projectSyncChooseUnity: () => chooseUnityEditor(),

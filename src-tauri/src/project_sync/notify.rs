@@ -24,10 +24,12 @@
 //!   作り直した画面が起動時に受け取る）。
 
 use std::collections::VecDeque;
+use std::path::Path;
 use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, Manager};
 use vcc_git_sync::autosync::{NoticeKind, ProjectStatus, SyncNotice};
+use vcc_git_sync::pathsafe::{is_absolute_spelling, path_key};
 use vcc_git_sync::service::{StoredNotice, notice_title};
 
 use super::{ProjectSyncState, unpoisoned};
@@ -164,11 +166,18 @@ impl Ledger {
     }
 }
 
-/// 知らせのプロジェクト名から、その行のパスを引く。いまのエンジンの `SyncNotice` にはパスが無く、
-/// 名前（フォルダ名）だけなので、動いている同期の状態の中で名前が 1 つだけ合うときに限る
-/// （段階 3 の画面の `noticeRowPath` と同じ考え方。同じ名前が 2 つ以上なら決めない）。
-/// 後のエンジンの版で `SyncNotice` に `path` が足されるので、そのときはここだけをそれに替える。
+/// 知らせから、その行（動いている同期の状態）のパスを引く。エンジンの `SyncNotice::path` は
+/// `ProjectStatus::path` と同じ書き方なので、まずそのまま突き合わせ、合わなければ正規化したキー
+/// （エンジンの `pathsafe::path_key`。文字の上だけで比べ、ディスクは読まない。帳面のロックの中で
+/// 呼ばれるため）で突き合わせる。同じフォルダ名のプロジェクトが 2 つあっても取り違えない。
+/// `path` があって合わないとき（一覧から外した後など）は決めない（名前では引かない）。
+/// `path` が空の知らせ（エンジンがパスを入れなかったとき）だけ、前と同じく名前で引き、動いている
+/// 同期の中で名前が 1 つだけ合うときに限る（同じ名前が 2 つ以上なら決めない。画面の `noticeRowPath`
+/// と同じ）。
 pub(crate) fn row_for_notice(notice: &SyncNotice, statuses: &[ProjectStatus]) -> Option<String> {
+    if !notice.path.is_empty() {
+        return row_for_path(&notice.path, statuses);
+    }
     if let Some(exact) = statuses.iter().find(|status| status.path == notice.project) {
         return Some(exact.path.clone());
     }
@@ -179,6 +188,25 @@ pub(crate) fn row_for_notice(notice: &SyncNotice, statuses: &[ProjectStatus]) ->
         (Some(only), None) => Some(only.path.clone()),
         _ => None,
     }
+}
+
+/// [`row_for_notice`] のパスでの突き合わせ。相対パスは作業フォルダ次第で行に当たってしまうので、
+/// キーでは比べない。
+fn row_for_path(path: &str, statuses: &[ProjectStatus]) -> Option<String> {
+    if let Some(exact) = statuses.iter().find(|status| status.path == path) {
+        return Some(exact.path.clone());
+    }
+    if !is_absolute_spelling(path) {
+        return None;
+    }
+    let key = path_key(Path::new(path)).ok()?;
+    statuses
+        .iter()
+        .find(|status| {
+            is_absolute_spelling(&status.path)
+                && path_key(Path::new(&status.path)).ok().as_deref() == Some(key.as_str())
+        })
+        .map(|status| status.path.clone())
 }
 
 /// `encodeURIComponent` と同じ符号化（画面の `projectSyncRowHref` と同じ形にする）。
@@ -298,6 +326,8 @@ struct Prepared {
     /// 通知プラグインの番号（Windows ではトーストに番号を付けないので使わない）。
     #[cfg_attr(windows, allow(dead_code))]
     id: u32,
+    /// トーストの URL に載せる鍵（Windows 以外では URL を使わないので読まない）。
+    #[cfg_attr(not(windows), allow(dead_code))]
     secret: Option<String>,
 }
 
@@ -459,11 +489,23 @@ pub fn project_sync_take_route(
 mod tests {
     use super::*;
 
+    /// A notice without a path (the engine left `path` empty): the row is found by name.
     fn notice(id: u64, project: &str, kind: NoticeKind, title: &str) -> StoredNotice {
+        notice_at(id, project, "", kind, title)
+    }
+
+    fn notice_at(
+        id: u64,
+        project: &str,
+        path: &str,
+        kind: NoticeKind,
+        title: &str,
+    ) -> StoredNotice {
         StoredNotice {
             id,
             notice: SyncNotice {
                 project: project.into(),
+                path: path.into(),
                 kind,
                 title: title.into(),
                 message: "両方が変更しました。".into(),
@@ -546,6 +588,81 @@ mod tests {
         assert_eq!(message(&[]), None);
     }
 
+    #[test]
+    fn a_notice_with_a_path_opens_its_own_row_even_when_two_share_the_name() {
+        let statuses = vec![
+            status("X:\\Sync\\MyWorld", "MyWorld"),
+            status("X:\\Sync\\Twin", "Twin"),
+            status("Y:\\Sync\\Twin", "Twin"),
+        ];
+        let first = notice_at(
+            1,
+            "Twin",
+            "X:\\Sync\\Twin",
+            NoticeKind::Conflict,
+            "競合しました",
+        );
+        let second = notice_at(
+            2,
+            "Twin",
+            "Y:\\Sync\\Twin",
+            NoticeKind::Error,
+            "同期できませんでした",
+        );
+        assert_eq!(
+            row_for_notice(&first.notice, &statuses).as_deref(),
+            Some("X:\\Sync\\Twin")
+        );
+        assert_eq!(
+            row_for_notice(&second.notice, &statuses).as_deref(),
+            Some("Y:\\Sync\\Twin")
+        );
+        assert_eq!(
+            click_route(&[&second], &statuses),
+            "#/project-sync/item/Y%3A%5CSync%5CTwin"
+        );
+        // Two rows with the same name are still two rows.
+        assert_eq!(click_route(&[&first, &second], &statuses), TAB_ROUTE);
+        // Another spelling of the same folder finds the row, written the way the row has it.
+        let spelled = notice_at(
+            3,
+            "Twin",
+            "Y:/Sync/./Twin/",
+            NoticeKind::Error,
+            "同期できませんでした",
+        );
+        assert_eq!(
+            row_for_notice(&spelled.notice, &statuses).as_deref(),
+            Some("Y:\\Sync\\Twin")
+        );
+        // A path that is no longer listed opens only the tab: the name is not tried.
+        let gone = notice_at(
+            4,
+            "MyWorld",
+            "Z:\\Old\\MyWorld",
+            NoticeKind::Error,
+            "フォルダが見つかりません",
+        );
+        assert_eq!(row_for_notice(&gone.notice, &statuses), None);
+        assert_eq!(click_route(&[&gone], &statuses), TAB_ROUTE);
+        // A relative spelling is never matched by key (it would depend on the working folder).
+        let relative = notice_at(5, "MyWorld", "MyWorld", NoticeKind::Error, "x");
+        assert_eq!(row_for_notice(&relative.notice, &statuses), None);
+        // A project that could not be started carries its whole path in both fields.
+        let failed = notice_at(
+            6,
+            "X:\\Sync\\MyWorld",
+            "X:\\Sync\\MyWorld",
+            NoticeKind::Error,
+            "同期を開始できませんでした",
+        );
+        assert_eq!(
+            row_for_notice(&failed.notice, &statuses).as_deref(),
+            Some("X:\\Sync\\MyWorld")
+        );
+    }
+
+    /// Without a path (empty), the row is found by name as before, and not when two share it.
     #[test]
     fn a_click_opens_the_row_found_by_name_or_only_the_tab() {
         let statuses = vec![
