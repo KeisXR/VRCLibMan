@@ -30,9 +30,10 @@ function withNote(text: string, note: string | null | undefined): string {
  * プロジェクトの一覧・同期・受け取り・同期の設定（`components/projectSync/`）と、環境の確認、
  * サーバーへの登録（合言葉・接続の文字列）と、その状態の確認。
  * 合言葉と接続の文字列は送ったらすぐ入力欄から消し、保存もログもしない。結果の文はエンジンの文のまま出す。
- * `focus` は知らせなどから開いた行のパス（`#/project-sync/item/<パス>`）。
+ * `focus` は知らせなどから開いた行のパス（`#/project-sync/item/<パス>`）。`focusRequest` は同じ行き先が
+ * もう一度届いた回数（OS の通知を続けて押したとき）。
  */
-export function ProjectSyncPage({ focus = null }: { focus?: string | null } = {}) {
+export function ProjectSyncPage({ focus = null, focusRequest = 0 }: { focus?: string | null; focusRequest?: number } = {}) {
   const [environment, setEnvironment] = useState<ProjectSyncEnvironment | null>(null);
   const [environmentError, setEnvironmentError] = useState<string | null>(null);
   const [token, setToken] = useState<ProjectSyncTokenState | null>(null);
@@ -163,7 +164,7 @@ export function ProjectSyncPage({ focus = null }: { focus?: string | null } = {}
         </div>
       </div>
       <div className="settings-sections">
-        <ProjectSyncWorkspace focus={focus} />
+        <ProjectSyncWorkspace focus={focus} focusRequest={focusRequest} />
         <section className="settings-section" aria-labelledby="project-sync-environment">
           <header>
             <h2 id="project-sync-environment">環境の確認</h2>
@@ -346,8 +347,9 @@ export function ProjectSyncPage({ focus = null }: { focus?: string | null } = {}
           <header>
             <h2 id="project-sync-later">まだ無いもの・止めるとき</h2>
             <p>
-              常駐・トレイ・OS の通知はまだありません（後の段階）。それまでは、同期は VRCLibMan が動いている間だけ行い、知らせはこのタブの中だけに出します。
-              Unity エディタ拡張からの呼び出しも、後の段階で追加します。
+              同期は VRCLibMan が動いている間だけ行います。設定の「バックグラウンドで動作」がオンなら、ウィンドウを閉じても続き、ログイン時の起動でも始まります。
+              競合と、手を入れるまで同期が止まるエラーは OS の通知でも知らせます（ロック待ち・オフラインはこのタブの「通知」だけ）。
+              Unity エディタ拡張からの呼び出しは、まだありません（後の段階）。
             </p>
           </header>
           <SettingRow

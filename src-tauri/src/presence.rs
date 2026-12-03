@@ -4,7 +4,8 @@ use tauri::{AppHandle, Manager, Runtime};
 
 pub(crate) const AUTOSTART_ARG: &str = "--vrclibman-autostart";
 pub(crate) const MAIN_WINDOW: &str = "main";
-const TRAY_ID: &str = "vrclibman";
+pub(crate) const TRAY_ID: &str = "vrclibman";
+pub(crate) const TRAY_TOOLTIP: &str = "VRCLibMan";
 
 pub(crate) fn background_supported() -> bool {
     cfg!(any(windows, target_os = "macos", target_os = "linux"))
@@ -160,6 +161,11 @@ pub(crate) fn handle_main_close<R: Runtime>(window: &tauri::Window<R>, event: &t
     let app = window.app_handle();
     match decide_close(background_mode_enabled(app)) {
         CloseDecision::Quit => {
+            // 「プロジェクト同期」がオンで同期中のときだけ、初めての 1 回は閉じずに案内を出す（オフなら常に false）。
+            if crate::project_sync::background::hold_first_close(app) {
+                api.prevent_close();
+                return;
+            }
             let app = app.clone();
             std::thread::spawn(move || {
                 let handle = app.clone();
@@ -183,6 +189,10 @@ pub(crate) fn handle_main_close<R: Runtime>(window: &tauri::Window<R>, event: &t
 }
 
 pub(crate) fn handle_run_event<R: Runtime>(app: &AppHandle<R>, event: tauri::RunEvent) {
+    if let tauri::RunEvent::Exit = event {
+        // 「プロジェクト同期」の同期を止める（オフなら何もしない。待つのは長くても数秒）。
+        crate::project_sync::background::shutdown(app);
+    }
     match event {
         tauri::RunEvent::ExitRequested { api, code, .. }
             if code.is_none() && background_mode_enabled(app) =>
@@ -280,7 +290,7 @@ pub(crate) fn ensure_tray<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> 
     let menu = Menu::with_items(app, &[&open, &quit])
         .map_err(|_| "トレイのメニューを作れません".to_string())?;
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip("VRCLibMan")
+        .tooltip(TRAY_TOOLTIP)
         .menu(&menu)
         .show_menu_on_left_click(true)
         .on_menu_event(|app, event| match event.id.as_ref() {

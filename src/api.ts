@@ -243,6 +243,36 @@ export function onUnityIndexChanged(onChange: () => void): () => void {
 }
 
 /**
+ * 「プロジェクト同期」の中身の無いイベント（`project-sync-open-route`: 押された OS の通知の行き先がある、
+ * `project-sync-close-notice`: 初めて閉じたときの案内を出す）。返す関数で聞くのをやめる。見本では何も届かない。
+ */
+export function onProjectSyncEvent(name: string, run: () => void): () => void {
+  if (!isTauri()) return () => {};
+  let stopped = false;
+  let unlisten: (() => void) | null = null;
+  void import("@tauri-apps/api/event")
+    .then(({ listen }) => {
+      // 読み込みを待つ間に聞くのをやめていたら、登録しない。
+      if (stopped) return null;
+      return listen(name, () => {
+        // 聞くのをやめたあと（機能をオフにしたあとなど）に届いたものは渡さない。
+        if (!stopped) run();
+      });
+    })
+    .then((stop) => {
+      if (!stop) return;
+      if (stopped) stop();
+      else unlisten = stop;
+    })
+    // 聞けなかったときは届かないだけ（行き先は画面を作り直したときにも受け取る）。
+    .catch(() => {});
+  return () => {
+    stopped = true;
+    unlisten?.();
+  };
+}
+
+/**
  * 「プロジェクト同期」の知らせ（競合・ロック・オフライン・エラー。Rust の `project_sync::NOTICE_EVENT`）。
  * 返す関数で聞くのをやめる。見本では何も届かない。
  */
@@ -487,6 +517,11 @@ export const api = {
   projectSyncChooseUnity: () => chooseUnityEditor(),
   /** 同期の知らせを聞く。返す関数でやめる（テストで差し替えられるよう、ここからも呼べる）。 */
   onProjectSyncNotice: (onNotice: (notice: Omit<ProjectSyncNotice, "id">) => void) => onProjectSyncNotice(onNotice),
+  // OS の通知を押したときの行き先と、初めて閉じたときの案内（src-tauri/src/project_sync/notify.rs・background.rs）。
+  projectSyncTakeRoute: () => call<string | null>("project_sync_take_route"),
+  projectSyncCloseWindow: () => call<void>("project_sync_close_window"),
+  /** Rust のイベントを聞く。返す関数でやめる（テストで差し替えられるよう、ここからも呼べる）。 */
+  onProjectSyncEvent: (name: "project-sync-open-route" | "project-sync-close-notice", run: () => void) => onProjectSyncEvent(name, run),
   agentClients: () => call<AgentClient[]>("agent_clients"),
   changeAgentConfig: (id: string, add: boolean) => call<AgentChange>("change_agent_config", { id, add }),
   changeAgentSkill: (id: string, add: boolean) => call<AgentChange>("change_agent_skill", { id, add }),
