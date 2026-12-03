@@ -165,7 +165,11 @@ async function mount(t, stubs, focus = null) {
   const button = (scope, label) => [...scope.querySelectorAll("button")].find((node) => node.textContent.trim() === label);
   const count = (name) => calls.filter((call) => call[0] === name).length;
   const text = (selector) => document.querySelector(selector)?.textContent ?? "";
-  return { window, act, api, calls, wait, click, check, typeInto, rowOf, button, count, text };
+  const rerender = async (next) => { await act(async () => root.render(createElement(ProjectSyncWorkspace, { focus: next }))); };
+  const force = async (node) => {
+    await act(async () => { node.dispatchEvent(new window.Event("click", { bubbles: true })); await delay(); });
+  };
+  return { window, act, api, calls, wait, click, force, check, typeInto, rowOf, button, count, text, rerender };
 }
 
 // ---- 競合の解決 ----
@@ -311,6 +315,88 @@ test("a conflict notice's row opens on its conflict screen", async (t) => {
   await a.wait(() => document.querySelector("#project-sync-conflict-body li"), "for the conflict screen");
   assert.equal(a.count("projectSyncConflictView"), 1);
   assert.match(a.text("#project-sync-notices"), /この行を表示（競合の解決）/);
+});
+
+test("leaving a notice's row and opening it again opens its conflict screen again", async (t) => {
+  const shared = row("SharedWorld", SANDBOX);
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([shared]),
+    projectSyncSyncStatus: () => snapshot([status(shared.path, "SharedWorld", "paused-conflict")]),
+    projectSyncConflictView: () => conflictView(),
+  }, shared.path);
+  await a.wait(() => document.querySelector("#project-sync-conflict-body li"), "for the conflict screen");
+  await a.click(document.querySelector("#project-sync-conflict-close"));
+  // The same opening is handled once: closing it keeps it closed.
+  await a.rerender(shared.path);
+  await a.act(delay);
+  assert.equal(document.querySelector("#project-sync-conflict"), null);
+  // Back to the tab, then the notice's row again.
+  await a.rerender(null);
+  await a.rerender(shared.path);
+  await a.wait(() => document.querySelector("#project-sync-conflict-body li"), "for the screen to open again");
+  assert.equal(a.count("projectSyncConflictView"), 2);
+});
+
+test("while the confirmation is open, nothing else starts and a second press asks nothing", async (t) => {
+  const shared = row("SharedWorld", SANDBOX);
+  const dialog = deferred();
+  const work = deferred();
+  const asked = [];
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([shared]),
+    projectSyncSyncStatus: () => snapshot([status(shared.path, "SharedWorld", "paused-conflict")]),
+    projectSyncConflictView: () => conflictView(),
+    projectSyncConflictApply: () => work.promise,
+  });
+  // Like the app: the dialog answers with a Promise.
+  a.window.confirm = (message) => { asked.push(message); return dialog.promise; };
+  await a.wait(() => a.rowOf("SharedWorld") && a.button(a.rowOf("SharedWorld"), "競合を解決する…"), "for the row");
+  await a.click(a.button(a.rowOf("SharedWorld"), "競合を解決する…"));
+  await a.wait(() => document.querySelector("#project-sync-conflict-all-local") && !document.querySelector("#project-sync-conflict-all-local").disabled, "for the view");
+  await a.click(document.querySelector("#project-sync-conflict-all-local"));
+  await a.click(document.querySelector("#project-sync-conflict-apply"));
+  assert.equal(asked.length, 1);
+  // The dialog holds the tab's shared busy state: rows, the add button and this screen wait.
+  assert.ok(document.querySelector("#project-sync-conflict-apply").disabled);
+  assert.ok([...document.querySelectorAll(".project-sync-row button")].every((node) => node.disabled));
+  assert.ok(document.querySelector("#project-sync-add").disabled);
+  await a.force(document.querySelector("#project-sync-conflict-apply"));
+  await a.force(document.querySelector("#project-sync-conflict-apply"));
+  assert.equal(asked.length, 1, "no second dialog");
+  assert.equal(a.count("projectSyncConflictApply"), 0);
+  dialog.resolve(true);
+  await a.wait(() => a.count("projectSyncConflictApply") === 1, "for the apply");
+  await a.force(document.querySelector("#project-sync-conflict-apply"));
+  assert.equal(a.count("projectSyncConflictApply"), 1);
+  assert.equal(asked.length, 1);
+  work.resolve({ phase: "synced", pushed: true, messages: [] });
+  await a.wait(() => !document.querySelector("#project-sync-conflict"), "for the panel to close");
+});
+
+test("a confirmed resolve that did not end cleanly shows the engine's words and is not styled as success", async (t) => {
+  const shared = row("SharedWorld", SANDBOX);
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([shared]),
+    projectSyncSyncStatus: () => snapshot([status(shared.path, "SharedWorld", "paused-conflict")]),
+    projectSyncConflictView: () => conflictView(),
+    projectSyncConflictApply: () => ({ phase: "sent-resolve-incomplete", pushed: true, messages: ["unity: 閉じています", "送信しました。", "解決の記録を送り切れていません。次の同期で続けます。"] }),
+  });
+  await a.wait(() => a.rowOf("SharedWorld") && a.button(a.rowOf("SharedWorld"), "競合を解決する…"), "for the row");
+  await a.click(a.button(a.rowOf("SharedWorld"), "競合を解決する…"));
+  await a.wait(() => document.querySelector("#project-sync-conflict-all-remote") && !document.querySelector("#project-sync-conflict-all-remote").disabled, "for the view");
+  // Each file's choice is named after the file.
+  assert.deepEqual([...document.querySelectorAll("#project-sync-conflict-body fieldset")].map((node) => node.getAttribute("aria-label")),
+    ["Assets/Scenes/Main.unity の採用", "Assets/note.txt の採用"]);
+  await a.click(document.querySelector("#project-sync-conflict-all-remote"));
+  await a.click(document.querySelector("#project-sync-conflict-apply"));
+  await a.wait(() => !document.querySelector("#project-sync-conflict"), "for the screen to close (the choice was applied)");
+  const lines = [...document.querySelectorAll("#project-sync-message p")];
+  assert.deepEqual(lines.map((node) => node.textContent), [
+    "選んだ内容で確定し、送信しました（sent-resolve-incomplete）。",
+    "送信しました。",
+    "解決の記録を送り切れていません。次の同期で続けます。",
+  ]);
+  assert.ok(lines.every((node) => /error-text/.test(node.className)));
 });
 
 // ---- 同期の途中で Unity が開かれたときの復帰 ----
@@ -504,7 +590,11 @@ test("restoring needs the view first, names project, point and counts, and sends
   assert.match(a.text("#project-sync-restore-result"), /元に戻すには、履歴の 8635ce4 の時点に戻してください。/);
   assert.doesNotMatch(a.text("#project-sync-restore-result"), /pull: 取り込みました/);
   assert.equal(document.querySelector("#project-sync-restore"), null, "the view is cleared after a restore");
-  assert.equal(a.count("projectSyncHistory"), 2, "the history is read again (the new record is on top)");
+  // The head is read again just before sending (one record), then the history is read again (the new record is on top).
+  const reads = a.calls.filter((call) => call[0] === "projectSyncHistory");
+  assert.equal(reads.length, 3);
+  assert.deepEqual(reads[1], ["projectSyncHistory", world.path, 0, 1]);
+  assert.ok(a.calls.indexOf(reads[1]) < a.calls.findIndex((call) => call[0] === "projectSyncRestoreApply"), "the head check comes before the restore");
   assert.ok([...document.querySelectorAll(".project-sync-row button")].every((node) => !node.disabled));
 });
 
@@ -528,7 +618,9 @@ test("a refused restore shows the engine's reason unchanged and keeps the view",
   assert.equal(document.querySelector("#project-sync-restore-blocked"), null);
   await a.click(document.querySelector("#project-sync-restore-apply"));
   await a.wait(() => a.text("#project-sync-restore-result").includes("戻していません"), "for the refusal");
-  assert.equal(a.text("#project-sync-restore-result"), reason);
+  // Every engine line is shown unchanged (a line added after the reason must not hide it).
+  assert.deepEqual([...document.querySelectorAll("#project-sync-restore-result p")].map((node) => node.textContent), ["fetch failed", reason]);
+  assert.match(document.querySelector("#project-sync-restore-result p").className, /error-text/);
   assert.ok(document.querySelector("#project-sync-restore"), "the view stays");
   reply = () => Promise.reject("戻せません: .meta が無くなります: Assets/Prefabs/cube.prefab");
   await a.click(document.querySelector("#project-sync-restore-apply"));
@@ -578,12 +670,224 @@ test("typed restore paths must be relative inside the project before anything is
   await a.wait(() => document.querySelector('#project-sync-history-list [data-action="view"]'), "for the history");
   await a.click(document.querySelector('#project-sync-history-list [data-action="view"]'));
   await a.wait(() => document.querySelector("#project-sync-restore-paths"), "for the view");
-  for (const [typed, reason] of [["../Other", /「\.\.」を含むパス/], ["C:\\Example\\UnityProjects\\MyWorld\\Assets", /相対パスで指定/], ["/Assets", /相対パスで指定/]]) {
+  for (const [typed, reason] of [
+    ["../Other", /「\.\.」を含むパス/], ["C:\\Example\\UnityProjects\\MyWorld\\Assets", /相対パスで指定/], ["/Assets", /相対パスで指定/],
+    [".\\C:\\Windows\\System32", /相対パスで指定/], ["Assets/./x", /「\.」や空の区切り/], ["-foo", /「-」で始まる/],
+  ]) {
     await a.typeInto(document.querySelector("#project-sync-restore-paths"), typed);
     await a.click(document.querySelector("#project-sync-restore-view-selected"));
     await a.wait(() => reason.test(a.text("#project-sync-restore-result")), `for the refusal of ${typed}`);
   }
   assert.equal(a.count("projectSyncRestoreView"), 1, "only the first whole view was asked");
+});
+
+const SECOND = "8635ce4a0000000000000000000000000000f00d";
+const MOVED = "77aa11b20000000000000000000000000000d00d";
+
+function historyPage(head = HEAD, overrides = {}) {
+  return {
+    entries: [entry(head, "2026-12-02 08:45", { current: true }), entry(FIRST, "2026-12-02 08:44"), entry(SECOND, "2026-12-02 08:40")],
+    skip: 0, limit: 20, next_skip: null, head, unsent: 0, behind: 0, messages: [], ...overrides,
+  };
+}
+
+async function openHistory(a, name = "MyWorld") {
+  await a.wait(() => a.rowOf(name) && a.button(a.rowOf(name), "履歴・過去に戻す…"), "for the row");
+  await a.click(a.button(a.rowOf(name), "履歴・過去に戻す…"));
+  await a.wait(() => document.querySelector(`#project-sync-history-list li[data-id="${FIRST}"] [data-action="view"]`), "for the history");
+}
+
+const viewButton = (id) => document.querySelector(`#project-sync-history-list li[data-id="${id}"] [data-action="view"]`);
+
+test("while a comparison is on its way, nothing can be picked or restored; the plan that arrives is the one sent", async (t) => {
+  const world = row("MyWorld", ROOT);
+  const answers = [];
+  const asked = [];
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([world]),
+    projectSyncSyncStatus: () => snapshot([status(world.path, "MyWorld", "idle")]),
+    projectSyncHistory: () => historyPage(),
+    projectSyncRestoreView: (_path, target) => { const next = deferred(); answers.push({ target, next }); return next.promise; },
+    projectSyncRestoreApply: (_path, target) => ({ outcome: "restored", plan: plan(target), before: HEAD, commit: "6857737cccc", report: { phase: "synced", messages: ["の状態に戻しました。"] } }),
+  });
+  a.window.confirm = (message) => { asked.push(message); return true; };
+  await openHistory(a);
+  // Compare buttons are told apart by their point in time.
+  assert.equal(viewButton(FIRST).getAttribute("aria-label"), "2026-12-02 08:44（ca6f5e6）の時点といまを比べる");
+  assert.equal(viewButton(SECOND).getAttribute("aria-label"), "2026-12-02 08:40（8635ce4）の時点といまを比べる");
+  await a.click(viewButton(FIRST));
+  assert.equal(document.querySelector("#project-sync-history").getAttribute("aria-busy"), "true", "busy while comparing");
+  answers[0].next.resolve(plan(FIRST));
+  await a.wait(() => document.querySelector("#project-sync-restore-apply") && !document.querySelector("#project-sync-restore-apply").disabled, "for the first plan");
+
+  await a.click(viewButton(SECOND));
+  assert.equal(answers.length, 2);
+  assert.match(a.text("#project-sync-restore"), /戻す先：ca6f5e6/, "the older plan is still on screen");
+  assert.ok(document.querySelector("#project-sync-restore-apply").disabled, "but it cannot be restored");
+  assert.ok([...document.querySelectorAll(".project-sync-restore-pick")].every((node) => node.disabled));
+  assert.ok(document.querySelector("#project-sync-restore-paths").disabled);
+  assert.ok(document.querySelector("#project-sync-history-reload").disabled);
+  await a.force(document.querySelector("#project-sync-restore-apply"));
+  await a.force(viewButton(FIRST));
+  assert.equal(asked.length, 0, "no dialog for the older plan");
+  assert.equal(answers.length, 2, "no second comparison while one is on its way");
+  assert.equal(a.count("projectSyncRestoreApply"), 0);
+
+  answers[1].next.resolve(plan(SECOND));
+  await a.wait(() => a.text("#project-sync-restore").includes("戻す先：8635ce4"), "for the second plan");
+  await a.click(document.querySelector("#project-sync-restore-apply"));
+  await a.wait(() => a.count("projectSyncRestoreApply") === 1, "for the restore");
+  assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncRestoreApply"), ["projectSyncRestoreApply", world.path, SECOND, []]);
+});
+
+test("reading the history again drops the plan and what was picked; it has to be compared again", async (t) => {
+  const world = row("MyWorld", ROOT);
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([world]),
+    projectSyncSyncStatus: () => snapshot([status(world.path, "MyWorld", "idle")]),
+    projectSyncHistory: () => historyPage(),
+    projectSyncRestoreView: (_path, target, paths) => plan(target, paths),
+    projectSyncRestoreApply: () => assert.fail("not sent"),
+  });
+  await openHistory(a);
+  await a.click(viewButton(FIRST));
+  await a.wait(() => document.querySelector("#project-sync-restore-apply"), "for the plan");
+  await a.check(document.querySelector('.project-sync-restore-pick[data-path="Assets/Prefabs/cube.prefab"]'));
+  await a.typeInto(document.querySelector("#project-sync-restore-paths"), "Assets/Prefabs");
+  await a.click(document.querySelector("#project-sync-history-reload"));
+  await a.wait(() => !a.text("#project-sync-history").includes("読み込んでいます"), "for the reload");
+  assert.equal(document.querySelector("#project-sync-restore"), null, "no plan from before the reload");
+  assert.equal(a.count("projectSyncHistory"), 2);
+  await a.click(viewButton(FIRST));
+  await a.wait(() => document.querySelector("#project-sync-restore-apply"), "for a new plan");
+  assert.equal(document.querySelectorAll(".project-sync-restore-pick:checked").length, 0, "nothing stays picked");
+  assert.equal(document.querySelector("#project-sync-restore-paths").value, "");
+});
+
+test("if the history moved after the comparison, nothing is restored and it has to be compared again", async (t) => {
+  const world = row("MyWorld", ROOT);
+  let head = HEAD;
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([world]),
+    projectSyncSyncStatus: () => snapshot([status(world.path, "MyWorld", "idle")]),
+    projectSyncHistory: () => historyPage(head),
+    projectSyncRestoreView: (_path, target, paths) => plan(target, paths, { head }),
+    projectSyncRestoreApply: () => assert.fail("not sent"),
+  });
+  await openHistory(a);
+  await a.click(viewButton(FIRST));
+  await a.wait(() => document.querySelector("#project-sync-restore-apply"), "for the plan");
+  // Another PC's change arrives through the background sync.
+  head = MOVED;
+  await a.click(document.querySelector("#project-sync-restore-apply"));
+  await a.wait(() => a.text("#project-sync-restore-result").includes("履歴が進んだため"), "for the refusal");
+  assert.equal(a.text("#project-sync-restore-result"), "確かめたあとに履歴が進んだため、戻していません。履歴を読み直したので、もう一度「この時点といまを比べる」から確かめてください。");
+  assert.equal(a.count("projectSyncRestoreApply"), 0);
+  assert.equal(document.querySelector("#project-sync-restore"), null);
+  await a.wait(() => document.querySelector(`#project-sync-history-list li[data-id="${MOVED}"]`), "for the history read again");
+  assert.ok([...document.querySelectorAll(".project-sync-row button")].some((node) => !node.disabled), "the rows are free again");
+});
+
+test("closing the screen while the confirmation is open sends nothing", async (t) => {
+  const world = row("MyWorld", ROOT);
+  const dialog = deferred();
+  const asked = [];
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([world]),
+    projectSyncSyncStatus: () => snapshot([status(world.path, "MyWorld", "idle")]),
+    projectSyncHistory: () => historyPage(),
+    projectSyncRestoreView: (_path, target, paths) => plan(target, paths),
+    projectSyncRestoreApply: () => assert.fail("not sent"),
+  });
+  a.window.confirm = (message) => { asked.push(message); return dialog.promise; };
+  await openHistory(a);
+  await a.click(viewButton(FIRST));
+  await a.wait(() => document.querySelector("#project-sync-restore-apply"), "for the plan");
+  await a.click(document.querySelector("#project-sync-restore-apply"));
+  assert.equal(asked.length, 1);
+  await a.force(document.querySelector("#project-sync-restore-apply"));
+  assert.equal(asked.length, 1, "no second dialog");
+  await a.click(document.querySelector("#project-sync-history-close"));
+  assert.equal(document.querySelector("#project-sync-history"), null);
+  dialog.resolve(true);
+  await a.act(delay);
+  await a.act(delay);
+  assert.equal(a.count("projectSyncRestoreApply"), 0);
+  assert.equal(a.calls.filter((call) => call[0] === "projectSyncHistory").length, 1, "not even the head check");
+  assert.ok([...document.querySelectorAll(".project-sync-row button")].some((node) => !node.disabled));
+});
+
+test("the onboarding screen waits while a restore of another row is confirmed or running", async (t) => {
+  const world = row("MyWorld", ROOT);
+  const avatar = row("MyAvatar", SANDBOX, { onboard: "onboard" });
+  const dialog = deferred();
+  const work = deferred();
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([world, avatar]),
+    projectSyncSyncStatus: () => snapshot([status(world.path, "MyWorld", "idle")]),
+    projectSyncOnboardPlan: () => ({
+      mode: "onboard", server_url: "http://forgejo.example.test:3000/", suggested_dest: `${SANDBOX}\\MyAvatar`,
+      plan: {
+        folder_name: "MyAvatar", repo_name: "MyAvatar", owner: "alice", can_run: true, files: 9, bytes: 2048, lfs_files: 1, lfs_bytes: 1024,
+        unity_version: "2022.3.22f1", integrity: { blocking: false, findings: [] }, stop_reasons: [], warnings: [],
+        ignored: [], leftovers: [], name_taken: null, alternative_name: null,
+      },
+    }),
+    projectSyncOnboardRun: () => assert.fail("not sent"),
+    projectSyncHistory: () => historyPage(),
+    projectSyncRestoreView: (_path, target, paths) => plan(target, paths),
+    projectSyncRestoreApply: () => work.promise,
+  });
+  a.window.confirm = () => dialog.promise;
+  await a.wait(() => a.rowOf("MyAvatar"), "for the rows");
+  await a.click(a.button(a.rowOf("MyAvatar"), "取り込む…"));
+  await a.wait(() => document.querySelector("#project-sync-onboard-run") && !document.querySelector("#project-sync-onboard-run").disabled, "for the onboarding plan");
+  await openHistory(a);
+  await a.click(viewButton(FIRST));
+  await a.wait(() => document.querySelector("#project-sync-restore-apply"), "for the plan");
+  await a.click(document.querySelector("#project-sync-restore-apply"));
+  assert.ok(document.querySelector("#project-sync-onboard-run").disabled, "waits during the restore's confirmation");
+  await a.force(document.querySelector("#project-sync-onboard-run"));
+  dialog.resolve(true);
+  await a.wait(() => a.count("projectSyncRestoreApply") === 1, "for the restore");
+  assert.ok(document.querySelector("#project-sync-onboard-run").disabled, "waits while restoring");
+  await a.force(document.querySelector("#project-sync-onboard-run"));
+  assert.equal(a.count("projectSyncOnboardRun"), 0);
+  work.resolve({ outcome: "restored", plan: plan(FIRST), before: HEAD, commit: "6857737cccc", report: { phase: "synced", messages: [] } });
+  await a.wait(() => !document.querySelector("#project-sync-onboard-run").disabled, "for the onboarding screen to be free again");
+});
+
+test("paging after the history moved reads it again from the top, without duplicate rows", async (t) => {
+  const world = row("MyWorld", ROOT);
+  let head = HEAD;
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([world]),
+    projectSyncSyncStatus: () => snapshot([status(world.path, "MyWorld", "idle")]),
+    projectSyncHistory: (_path, skip) => (skip === 0
+      ? historyPage(head, { entries: head === HEAD ? [entry(HEAD, "2026-12-02 08:45", { current: true }), entry(FIRST, "2026-12-02 08:44")] : [entry(MOVED, "2026-12-02 09:00", { current: true }), entry(HEAD, "2026-12-02 08:45"), entry(FIRST, "2026-12-02 08:44")], next_skip: 2 })
+      : historyPage(head, { entries: head === HEAD ? [entry(FIRST, "2026-12-02 08:44"), entry(SECOND, "2026-12-02 08:40")] : [entry(FIRST, "2026-12-02 08:44"), entry(SECOND, "2026-12-02 08:40")], skip, next_skip: null })),
+    projectSyncRestoreView: (_path, target, paths) => plan(target, paths),
+  });
+  await a.wait(() => a.rowOf("MyWorld") && a.button(a.rowOf("MyWorld"), "履歴・過去に戻す…"), "for the row");
+  await a.click(a.button(a.rowOf("MyWorld"), "履歴・過去に戻す…"));
+  await a.wait(() => document.querySelector("#project-sync-history-more"), "for the first page");
+  const ids = () => [...document.querySelectorAll("#project-sync-history-list li[data-id]")].map((node) => node.dataset.id);
+  // Same head: the next page overlaps by one (offsets), the row is shown once.
+  await a.click(document.querySelector("#project-sync-history-more"));
+  await a.wait(() => ids().includes(SECOND), "for the second page");
+  assert.deepEqual(ids(), [HEAD, FIRST, SECOND]);
+  // The head moves before the next page is asked for: start again from the top.
+  await a.click(document.querySelector("#project-sync-history-reload"));
+  await a.wait(() => document.querySelector("#project-sync-history-more"), "for the first page again");
+  await a.click(viewButton(FIRST));
+  await a.wait(() => document.querySelector("#project-sync-restore"), "for a plan");
+  head = MOVED;
+  await a.click(document.querySelector("#project-sync-history-more"));
+  await a.wait(() => document.querySelector("#project-sync-history-moved"), "for the restart");
+  assert.equal(a.text("#project-sync-history-moved"), "読んでいる間に履歴が進んだため、最初から読み直しました。");
+  assert.deepEqual(ids(), [MOVED, HEAD, FIRST]);
+  assert.equal([...document.querySelectorAll("#project-sync-history-list li")].filter((node) => /いまの状態/.test(node.textContent)).length, 1);
+  assert.equal(document.querySelector("#project-sync-restore"), null, "the plan compared with the old head is gone");
 });
 
 // ---- 見本・文・境界 ----
@@ -607,6 +911,41 @@ test("pure helpers: result and confirmation texts keep the engine's words", asyn
     assert.deepEqual(m.typedPaths(" Assets/A \r\n\r\nAssets/B\n"), ["Assets/A", "Assets/B"]);
     assert.deepEqual(m.sideLines(null, "このPC"), ["このPC：変更なし"]);
     assert.equal(m.conflictResultText({ phase: "synced", pushed: true, messages: [] }).text, "選んだ内容で確定し、送信しました。");
+    assert.deepEqual(m.conflictResultText({ phase: "synced", pushed: true, messages: [] }), { ok: true, done: true, text: "選んだ内容で確定し、送信しました。" });
+    // Sent, but not a clean end: the engine's words are kept and it is not plain success.
+    assert.deepEqual(m.conflictResultText({ phase: "release-pending", pushed: true, messages: ["unity: x", "ロックを返せていません。次の同期で返します。"] }),
+      { ok: false, done: true, text: "選んだ内容で確定し、送信しました（release-pending）。\nロックを返せていません。次の同期で返します。" });
+    assert.deepEqual(m.conflictResultText({ phase: "pending-push", pushed: false, messages: ["a", "つながったら送ります。"] }),
+      { ok: false, done: true, text: "確定しました（pending-push）。\na\nつながったら送ります。" });
+    assert.deepEqual(m.conflictResultText({ phase: "locked", messages: ["a", "pc-a が編集中です"] }),
+      { ok: false, done: false, text: "適用は完了していません（locked）。\na\npc-a が編集中です" });
+    // A restore that ended anywhere but synced shows every engine line and is not plain success.
+    const done = (phase, messages) => ({ outcome: "restored", plan: plan(FIRST), before: "8635ce4bbbb", commit: "6857737cccc", report: { phase, messages } });
+    assert.deepEqual(m.restoreResultText(done("synced", ["pull: 取り込みました", "2026-12-02 08:44 の状態に戻しました。"])),
+      { ok: true, text: "2026-12-02 08:44 の状態に戻しました。\n元に戻すには、履歴の 8635ce4 の時点に戻してください。" });
+    for (const phase of ["open-unsynced", "lfs-incomplete", "pending-push", "sent-resolve-incomplete"]) {
+      assert.deepEqual(m.restoreResultText(done(phase, ["pull: 取り込みました", "2026-12-02 08:44 の状態に戻しました。", "LFS のファイルを取り切れていません。"])),
+        { ok: false, text: "pull: 取り込みました\n2026-12-02 08:44 の状態に戻しました。\nLFS のファイルを取り切れていません。\n元に戻すには、履歴の 8635ce4 の時点に戻してください。" }, phase);
+    }
+    // A refusal keeps the reason even when a line follows it.
+    assert.deepEqual(m.restoreResultText({ outcome: "refused", plan: plan(FIRST), before: null, commit: null, report: { phase: "locked", messages: ["pc-a が使用中のため、戻していません。", "退避ブランチを送信した。"] } }),
+      { ok: false, text: "pc-a が使用中のため、戻していません。\n退避ブランチを送信した。" });
+    // When the engine planned again with other counts just before restoring, the result says so.
+    assert.match(m.restoreResultText(done("synced", ["の状態に戻しました。"]), plan(FIRST, [], { appear: 5 })).text,
+      /確かめたあとに状態が変わったため、戻す直前に確かめ直した内容で戻しました（いまと比べて：増える 2 件・減る 0 件・変わる 1 件）。/);
+    assert.doesNotMatch(m.restoreResultText(done("synced", ["の状態に戻しました。"]), plan(FIRST)).text, /確かめ直した/);
+    // Paths: the same refusals as the Rust side (`relative_path`).
+    for (const bad of ["./C:\\Windows", ".\\C:\\Windows\\System32", ".\\C:foo", "./C:foo", "Assets/a:b", "Assets/x\0y", "/Assets", "\\Assets"]) {
+      assert.match(m.relativePathProblem(bad), /相対パスで指定/, bad);
+    }
+    for (const bad of [".", "./", "./Assets", "Assets/./x", "Assets\\.\\x", "Assets//x", "Assets\\\\x", "Assets/x//", "Assets/ /x"]) {
+      assert.match(m.relativePathProblem(bad), /「\.」や空の区切り/, bad);
+    }
+    assert.match(m.relativePathProblem("-foo"), /「-」で始まる/);
+    assert.match(m.relativePathProblem(" -foo"), /「-」で始まるパスは使えません: -foo$/);
+    for (const good of ["Assets/アバター/衣装 A.prefab", "Assets/My World/Scene 1.unity", "Assets/Prefabs/", "Assets\\Prefabs\\", "Assets/-dash.txt", "Assets/.hidden/x.txt", ".gitattributes"]) {
+      assert.equal(m.relativePathProblem(good), null, good);
+    }
     assert.deepEqual(m.historyMarks(entry(FIRST, "t", { kind: "recover" })), ["競合の解決"]);
   } finally {
     await server.close();
@@ -651,10 +990,12 @@ test("the resolve screens stay inside the tab, confirm through confirmAction, an
     assert.doesNotMatch(text, /localStorage|sessionStorage|console\./, file);
     assert.doesNotMatch(text, /window\.confirm\(/, `${file} uses confirmAction`);
     assert.doesNotMatch(text, /ProjectsPage|ProjectDetailPage|UnityProjects|openUnityProject|syncExport|remoteSync/, file);
-    if (file.endsWith(".tsx") && !file.includes("Recover") && !file.includes("Conflict.tsx")) assert.match(text, /confirmAction\(restoreConfirmText/);
+    if (file.endsWith(".tsx") && !file.includes("Recover") && !file.includes("Conflict.tsx")) assert.match(text, /deps\.confirm\(restoreConfirmText/);
   }
-  assert.match(readFileSync("src/components/projectSync/ProjectSyncConflict.tsx", "utf8"), /confirmAction\(conflictConfirmText/);
-  assert.match(readFileSync("src/components/projectSync/ProjectSyncRecover.tsx", "utf8"), /confirmAction\(recoverConfirmText/);
+  assert.match(readFileSync("src/components/projectSync/ProjectSyncConflict.tsx", "utf8"), /deps\.confirm\(conflictConfirmText/);
+  assert.match(readFileSync("src/components/projectSync/ProjectSyncRecover.tsx", "utf8"), /deps\.confirm\(recoverConfirmText/);
+  // The screens' dialogs go through the tab's shared confirm, which awaits confirmAction and holds the busy state.
+  assert.match(readFileSync("src/components/projectSync/ProjectSyncWorkspace.tsx", "utf8"), /panelConfirmRef\.current = true;[\s\S]*?return await confirmAction\(text\);/);
   // The "next stage" placeholders are gone.
   for (const file of ["src/projectSyncProjects.ts", "src/components/projectSync/ProjectSyncRowItem.tsx", "src/pages/ProjectSyncPage.tsx"]) {
     assert.doesNotMatch(readFileSync(file, "utf8"), /次の段階|project-sync-next-stage|nextStageText/, file);

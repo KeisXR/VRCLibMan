@@ -64,29 +64,53 @@ export function ProjectSyncWorkspace({ focus }: { focus: string | null }) {
   const [serverLoading, setServerLoading] = useState(false);
   const [cloneBusy, setCloneBusy] = useState("");
   const [cloneResult, setCloneResult] = useState<ProjectSyncCloneOutcome | null>(null);
+  const [settingsBusy, setSettingsBusy] = useState(false);
   const [panel, setPanel] = useState<ResolvePanel | null>(null);
+  // 競合・復帰・履歴の画面の確認のダイアログの間（取り込みの `confirming` と同じく、ほかの操作を止める）。
+  const [panelConfirming, setPanelConfirming] = useState(false);
   const closePanel = useCallback(() => setPanel(null), []);
   // 知らせから開いた行が競合で止まっていたら、一度だけ競合の画面を開く。
   const focusHandled = useRef<string | null>(null);
 
-  // 描画を待たずに二重の操作を止めるため、動いているかは ref にも持つ。
+  // 描画を待たずに二重の操作を止めるため、動いているかは ref にも持つ。行の操作・clone・取り込み・
+  // 同期の設定の保存は、どれか 1 つだけを動かす（`othersBusy` と `onboard.isBusy`）。
   const busyRef = useRef(false);
   const cloneRef = useRef(false);
+  const settingsRef = useRef(false);
+  const panelConfirmRef = useRef(false);
   const registryRef = useRef(registry);
   registryRef.current = registry;
   const lastStates = useRef(new Map<string, string>());
   const settled = useRef(new Map<string, string>());
   const relisting = useRef(false);
+  // 一覧を読むたび・操作の結果で一覧を置くたびに進める。遅れて届いた古い一覧で新しい一覧を戻さない。
+  const listGeneration = useRef(0);
+  // 状態の読み直しは 1 本ずつ。読んでいる間に頼まれたら、終わってからもう 1 回だけ読む。
+  const syncReading = useRef({ running: false, again: false });
+  const mounted = useRef(true);
 
   const say = useCallback((text: string, ok = true) => setMessage(text ? { ok, text } : null), []);
+  const othersBusy = useCallback(
+    () => busyRef.current || cloneRef.current || settingsRef.current || panelConfirmRef.current,
+    [],
+  );
+
+  /** 操作の結果として届いた一覧を置く（それより前に読み始めた一覧は捨てる）。 */
+  const showRegistry = useCallback((next: ProjectSyncRegistry) => {
+    listGeneration.current += 1;
+    setRegistry(next);
+    setListError(null);
+  }, []);
 
   const loadList = useCallback(async () => {
+    const ticket = ++listGeneration.current;
     try {
       const next = await api.projectSyncProjects();
+      if (ticket !== listGeneration.current) return;
       setRegistry(next);
       setListError(null);
     } catch (err) {
-      setListError(errorText(err));
+      if (ticket === listGeneration.current) setListError(errorText(err));
     }
   }, []);
 
@@ -97,29 +121,44 @@ export function ProjectSyncWorkspace({ focus }: { focus: string | null }) {
   }, [loadList, say]);
 
   const refreshSync = useCallback(async () => {
+    const reading = syncReading.current;
+    if (reading.running) {
+      reading.again = true;
+      return;
+    }
+    reading.running = true;
     try {
-      const next = await api.projectSyncSyncStatus();
-      setSnap(next);
-      setSyncError(null);
-      const need = needsRelist(lastStates.current, next.projects, registryRef.current?.projects ?? null, settled.current);
-      lastStates.current = new Map(next.projects.map((status) => [status.path, status.state]));
-      if (need && !relisting.current) {
-        relisting.current = true;
+      do {
+        reading.again = false;
         try {
-          await loadList();
-        } finally {
-          relisting.current = false;
+          const next = await api.projectSyncSyncStatus();
+          if (!mounted.current) return;
+          setSnap(next);
+          setSyncError(null);
+          const need = needsRelist(lastStates.current, next.projects, registryRef.current?.projects ?? null, settled.current);
+          lastStates.current = new Map(next.projects.map((status) => [status.path, status.state]));
+          if (need && !relisting.current) {
+            relisting.current = true;
+            try {
+              await loadList();
+            } finally {
+              relisting.current = false;
+            }
+          }
+        } catch (err) {
+          if (mounted.current) setSyncError(errorText(err));
         }
-      }
-    } catch (err) {
-      setSyncError(errorText(err));
+      } while (reading.again && mounted.current);
+    } finally {
+      reading.running = false;
     }
   }, [loadList]);
 
-  const onboard = useOnboard({ say, reload, refreshSync: () => void refreshSync() });
+  const onboard = useOnboard({ say, reload, refreshSync: () => void refreshSync(), blocked: othersBusy });
 
   // 画面を開いている間だけ、数秒ごとに状態を読む。知らせが届いたらすぐ読む。
   useEffect(() => {
+    mounted.current = true;
     void loadList();
     void refreshSync();
     const timer = window.setInterval(() => {
@@ -128,6 +167,7 @@ export function ProjectSyncWorkspace({ focus }: { focus: string | null }) {
     }, PROJECT_SYNC_POLL_MS);
     const stop = api.onProjectSyncNotice(() => { void refreshSync(); });
     return () => {
+      mounted.current = false;
       window.clearInterval(timer);
       stop();
     };
@@ -146,16 +186,26 @@ export function ProjectSyncWorkspace({ focus }: { focus: string | null }) {
     node?.focus?.({ preventScroll: true });
   }, [focusedIndex]);
 
+  /** ほかの操作（取り込みとその確認のダイアログを含む）が動いているか。 */
+  const anyBusyNow = () => othersBusy() || onboard.isBusy();
+
   // 知らせ（「この行を表示」）から開かれた行が競合で止まっているときは、その画面を開く。
+  // 一度開いたかの印は、開かれ方ごとの値（いまは行のパス）で持ち、行から離れたら消す（同じ行をもう一度
+  // 開いたら、また開く）。同じ行の知らせを続けて押したときにも開き直すなら、押された回数をこの値に足す。
   const focusState = focus ? statusOf.get(focus)?.state : undefined;
+  const focusKey = focus;
   useEffect(() => {
-    if (!focus || focusState === undefined || focusHandled.current === focus) return;
-    focusHandled.current = focus;
-    if (focusState === "paused-conflict" && !busyRef.current) setPanel({ kind: "conflict", path: focus });
-  }, [focus, focusState]);
+    if (!focus || focusKey === null) {
+      focusHandled.current = null;
+      return;
+    }
+    if (focusState === undefined || focusHandled.current === focusKey) return;
+    focusHandled.current = focusKey;
+    if (focusState === "paused-conflict" && !anyBusyNow()) setPanel({ kind: "conflict", path: focus });
+  }, [focus, focusKey, focusState]);
 
   const begin = (path: string, text: string) => {
-    if (busyRef.current || onboard.isBusy() || cloneRef.current) return false;
+    if (anyBusyNow()) return false;
     busyRef.current = true;
     setRowBusy({ path, text });
     return true;
@@ -170,7 +220,7 @@ export function ProjectSyncWorkspace({ focus }: { focus: string | null }) {
     say("");
     try {
       const payload = await api.projectSyncSwitchOn(row.path);
-      setRegistry(payload.registry);
+      showRegistry(payload.registry);
       say(payload.result.message);
     } catch (err) {
       say(errorText(err), false);
@@ -187,7 +237,7 @@ export function ProjectSyncWorkspace({ focus }: { focus: string | null }) {
     say("");
     try {
       const payload = await api.projectSyncSwitchOff(path, mode);
-      setRegistry(payload.registry);
+      showRegistry(payload.registry);
       const result = payload.result;
       if (result.state === "choose" || result.state === "failed") {
         setSwitchOff({ ...result, path: result.path || path });
@@ -206,18 +256,18 @@ export function ProjectSyncWorkspace({ focus }: { focus: string | null }) {
   }
 
   async function switchOffAsk(row: ProjectSyncRow) {
-    if (busyRef.current) return;
+    if (anyBusyNow()) return;
     if (!await confirmAction(`「${row.name}」の同期をオフにします。${SWITCH_OFF_NOTE}`)) return;
     await runSwitchOff(row.path, "ask");
   }
 
   async function remove(row: ProjectSyncRow) {
-    if (busyRef.current) return;
+    if (anyBusyNow()) return;
     if (!await confirmAction(`「${row.name}」を一覧の設定から外します。外しても、フォルダと .git、サーバーのデータは残ります。`)) return;
     if (!begin(row.path, "一覧の設定から外しています…")) return;
     try {
       const report = await api.projectSyncRemove(row.path);
-      setRegistry(report.registry);
+      showRegistry(report.registry);
       say(report.message);
     } catch (err) {
       say(errorText(err), false);
@@ -228,7 +278,7 @@ export function ProjectSyncWorkspace({ focus }: { focus: string | null }) {
   }
 
   async function add() {
-    if (busyRef.current) return;
+    if (anyBusyNow()) return;
     let folder: string | null;
     try {
       folder = await api.projectSyncChooseFolder("同期に使うフォルダを選ぶ");
@@ -240,7 +290,7 @@ export function ProjectSyncWorkspace({ focus }: { focus: string | null }) {
     if (!begin(folder, "追加しています…")) return;
     try {
       const report = await api.projectSyncAdd(folder);
-      setRegistry(report.registry);
+      showRegistry(report.registry);
       say(report.message);
     } catch (err) {
       say(errorText(err), false);
@@ -250,7 +300,7 @@ export function ProjectSyncWorkspace({ focus }: { focus: string | null }) {
   }
 
   async function relocate(row: ProjectSyncRow) {
-    if (busyRef.current) return;
+    if (anyBusyNow()) return;
     let folder: string | null;
     try {
       folder = await api.projectSyncChooseFolder(`「${row.name}」の新しい場所を選ぶ`);
@@ -263,7 +313,7 @@ export function ProjectSyncWorkspace({ focus }: { focus: string | null }) {
     if (!begin(row.path, "新しい場所を確かめています…")) return;
     try {
       const payload = await api.projectSyncRelocate(row.path, folder);
-      setRegistry(payload.registry);
+      showRegistry(payload.registry);
       say(payload.result.message);
     } catch (err) {
       say(errorText(err), false);
@@ -274,15 +324,20 @@ export function ProjectSyncWorkspace({ focus }: { focus: string | null }) {
   }
 
   async function abandon(row: ProjectSyncRow) {
-    if (busyRef.current || onboard.isBusy()) return;
+    if (anyBusyNow()) return;
     if (!await confirmAction(`「${row.name}」の途中の取り込みをやめます。作ったもの（.git など）は消さずに残します。`)) return;
-    if (onboard.isBusy()) return;
+    // 確認の間に始まったほかの操作とは重ねない。やめている間（Git とサーバーのロックの解放）は全部待つ。
+    if (!begin(row.path, "取り込みをやめています…")) return;
+    say("");
     try {
       const report = await api.projectSyncOnboardAbandon(row.path);
       if (onboard.openPath() === row.path) onboard.close();
       await reload(reportText(report));
     } catch (err) {
       say(errorText(err), false);
+    } finally {
+      end();
+      void refreshSync();
     }
   }
 
@@ -325,7 +380,7 @@ export function ProjectSyncWorkspace({ focus }: { focus: string | null }) {
   }, []);
 
   async function clone(repoName: string, dest: string, fromPanel = false) {
-    if (cloneRef.current || busyRef.current || onboard.isBusy()) return;
+    if (anyBusyNow()) return;
     cloneRef.current = true;
     setCloneBusy(CLONING);
     say(CLONING);
@@ -370,14 +425,48 @@ export function ProjectSyncWorkspace({ focus }: { focus: string | null }) {
   };
 
   function openPanel(kind: ResolvePanel["kind"], row: ProjectSyncRow) {
-    if (busyRef.current) return;
+    if (anyBusyNow()) return;
     say("");
     setPanel({ kind, path: row.path });
   }
 
-  const resolveDeps: ProjectSyncResolveDeps = { begin, end, say, refreshSync: () => void refreshSync() };
+  /** 画面の確認のダイアログ。出している間は、ほかの操作を始めさせない。 */
+  async function confirmPanel(text: string): Promise<boolean> {
+    if (anyBusyNow()) return false;
+    panelConfirmRef.current = true;
+    setPanelConfirming(true);
+    try {
+      return await confirmAction(text);
+    } finally {
+      panelConfirmRef.current = false;
+      setPanelConfirming(false);
+    }
+  }
 
-  const anyBusy = Boolean(rowBusy) || onboard.busy || Boolean(cloneBusy);
+  const resolveDeps: ProjectSyncResolveDeps = {
+    begin,
+    end,
+    say,
+    refreshSync: () => void refreshSync(),
+    isBusy: anyBusyNow,
+    confirm: confirmPanel,
+  };
+
+  /** 同期の設定の保存を始めてよいか（始めるならほかの操作を止める）。 */
+  const beginSettings = () => {
+    if (anyBusyNow()) return false;
+    settingsRef.current = true;
+    setSettingsBusy(true);
+    return true;
+  };
+  const endSettings = () => {
+    settingsRef.current = false;
+    setSettingsBusy(false);
+  };
+
+  const anyBusy = Boolean(rowBusy) || onboard.busy || Boolean(cloneBusy) || settingsBusy || panelConfirming;
+  // 取り込みの画面の中の操作（取り込み自身と clone）を除いた、ほかの操作。
+  const othersBusyNow = Boolean(rowBusy) || settingsBusy || panelConfirming;
 
   function renderPanel(open: ResolvePanel) {
     const name = rows.find((row) => row.path === open.path)?.name ?? open.path;
@@ -426,10 +515,11 @@ export function ProjectSyncWorkspace({ focus }: { focus: string | null }) {
             result={switchOff}
             name={switchOffRow?.name ?? switchOff.path}
             busyText={switchOffBusy}
+            disabled={anyBusy}
             onPush={() => void runSwitchOff(switchOff.path, "push")}
             onKeep={() => void runSwitchOff(switchOff.path, "keep")}
             onCancel={() => {
-              if (switchOffBusy) return;
+              if (switchOffBusy || anyBusyNow()) return;
               setSwitchOff(null);
               say("オンのままです。");
             }}
@@ -438,6 +528,7 @@ export function ProjectSyncWorkspace({ focus }: { focus: string | null }) {
         <ProjectSyncOnboardPanel
           onboard={onboard}
           cloneBusy={Boolean(cloneBusy)}
+          disabled={othersBusyNow}
           onClone={() => {
             const taken = onboard.view?.plan.name_taken;
             if (!taken || !onboard.view) return;
@@ -481,13 +572,14 @@ export function ProjectSyncWorkspace({ focus }: { focus: string | null }) {
         loading={serverLoading}
         cloneBusy={cloneBusy}
         cloneResult={cloneResult}
+        disabled={anyBusy}
         onLoad={() => void loadServer(false)}
         onClone={(repoName, dest) => void clone(repoName, dest)}
         onOpenFolder={openFolder}
         onError={(text) => say(text, false)}
       />
 
-      <ProjectSyncEngineSettings />
+      <ProjectSyncEngineSettings disabled={anyBusy && !settingsBusy} begin={beginSettings} end={endSettings} />
     </>
   );
 }

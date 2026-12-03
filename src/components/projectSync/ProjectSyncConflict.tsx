@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../api";
-import { confirmAction } from "../../confirm";
 import {
   CONFLICT_APPLYING,
   CONFLICT_LOADING,
@@ -23,6 +22,10 @@ export interface ProjectSyncResolveDeps {
   end: () => void;
   say: (text: string, ok?: boolean) => void;
   refreshSync: () => void;
+  /** ほかの操作（取り込みとその確認のダイアログ・clone・設定の保存を含む）が動いているか。描画を待たずに分かる。 */
+  isBusy: () => boolean;
+  /** 確認のダイアログ。出している間はほかの操作を始めさせない（ほかの操作が動いていれば false）。 */
+  confirm: (text: string) => Promise<boolean>;
 }
 
 /**
@@ -86,7 +89,7 @@ export function ProjectSyncConflict({
   }
 
   async function apply() {
-    if (live.current.applying || !view) return;
+    if (live.current.applying || !view || deps.isBusy()) return;
     const picked: ProjectSyncChoice[] = conflicts
       .filter((file) => live.current.choices[file.path])
       .map((file) => ({ path: file.path, take: live.current.choices[file.path] }));
@@ -94,7 +97,7 @@ export function ProjectSyncConflict({
       say(CONFLICT_MISSING, false);
       return;
     }
-    if (!await confirmAction(conflictConfirmText(name, view, picked))) return;
+    if (!await deps.confirm(conflictConfirmText(name, view, picked))) return;
     if (live.current.applying || !deps.begin(path, CONFLICT_APPLYING)) return;
     live.current.applying = true;
     setApplying(true);
@@ -104,7 +107,7 @@ export function ProjectSyncConflict({
       const report = await api.projectSyncConflictApply(path, picked);
       const result = conflictResultText(report);
       say(result.text, result.ok);
-      if (result.ok) onClose();
+      if (result.done) onClose();
     } catch (err) {
       // 選んだ内容は残し、もう一度押せるようにする。
       say(errorText(err), false);
@@ -135,7 +138,7 @@ export function ProjectSyncConflict({
               <div className="project-sync-side">{sideLines(file.remote, "相手").map((line) => <p key={line}>{line}</p>)}</div>
             </div>
             {file.conflict ? (
-              <fieldset className="project-sync-take" disabled={locked}>
+              <fieldset className="project-sync-take" disabled={locked} aria-label={`${file.path} の採用`}>
                 <legend>採用</legend>
                 {(["local", "remote"] as const).map((take) => (
                   <label key={take} className="check">

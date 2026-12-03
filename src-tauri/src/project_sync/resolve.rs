@@ -11,9 +11,11 @@
 //! - プロジェクトのパスは、エンジンの一覧にある行のパスだけを扱う（`listed`）。
 //! - 戻す時点は、履歴の id（16 進の 4〜64 文字）だけを受け取る（[`commit_id`]）。
 //! - 戻すファイル・フォルダと、競合で選んだファイルは、プロジェクトの中の相対パスだけを受け取る
-//!   （[`relative_paths`]。絶対パス・`..`・空は断る）。エンジンも同じものを確かめる（`..`・`.`・空の区切り・
-//!   先頭の `/` や `-`・NUL は「パスが不正です」として戻す前に止め、どちらの時点にも無いパスも止める）。
-//!   ここで先に断るのは、Windows のドライブ付きのパス（`C:\…`）をエンジンは相対パスとして読むため。
+//!   （[`relative_paths`]。空・絶対パス・`:` を含むもの・先頭の `-`・NUL・`..`・`.`・空の区切り（末尾の
+//!   1 つを除く）は断る。画面の `relativePathProblem` も同じものを断る）。エンジンも `..`・`.`・空の区切り・
+//!   先頭の `/` や `-`・NUL を「パスが不正です」として止め、どちらの時点にも無いパスも止めるが、エンジンは
+//!   先頭の `./` を落としてから確かめ、ドライブ（`C:`）や `:` は確かめないので、`.\C:\…` のような書き方も
+//!   含めてここで先に断る。
 //! - エンジンを呼ぶ処理は `spawn_blocking` で UI スレッドの外で動かす。エンジンのエラーの文はそのまま返す。
 
 use std::path::Path;
@@ -40,6 +42,14 @@ fn parent_dir(path: &str) -> String {
     format!("「..」を含むパスは使えません: {path}")
 }
 
+fn dot_or_empty(path: &str) -> String {
+    format!("「.」や空の区切りを含むパスは使えません: {path}")
+}
+
+fn leading_dash(path: &str) -> String {
+    format!("「-」で始まるパスは使えません: {path}")
+}
+
 /// 履歴の id。16 進の 4〜64 文字だけ（エンジンの `resolve_commit` と同じ範囲）。
 fn commit_id(target: &str) -> Result<String, String> {
     let target = target.trim();
@@ -59,16 +69,29 @@ fn looks_absolute(path: &str) -> bool {
 }
 
 /// プロジェクトの中の相対パス 1 つ。書き方（`\` 区切りなど）の正規化はエンジンが行う。
+/// 画面の `relativePathProblem`（src/projectSyncResolve.ts）と同じものを、同じ順で断る。
 fn relative_path(raw: &str) -> Result<String, String> {
     let path = raw.trim();
     if path.is_empty() {
         return Err(EMPTY_PATH.into());
     }
-    if path.contains('\0') || looks_absolute(path) {
+    // `:` はドライブ（`.\C:\…` のように前に何か付いても）と NTFS の代替データストリーム。
+    if path.contains('\0') || path.contains(':') || looks_absolute(path) {
         return Err(not_relative(path));
     }
-    if path.split(['/', '\\']).any(|part| part.trim() == "..") {
+    if path.starts_with('-') {
+        return Err(leading_dash(path));
+    }
+    // フォルダを表す末尾の区切りは 1 つだけ認める。
+    let body = path.strip_suffix(['/', '\\']).unwrap_or(path);
+    if body.split(['/', '\\']).any(|part| part.trim() == "..") {
         return Err(parent_dir(path));
+    }
+    if body
+        .split(['/', '\\'])
+        .any(|part| matches!(part.trim(), "" | "."))
+    {
+        return Err(dot_or_empty(path));
     }
     Ok(path.to_string())
 }
@@ -271,6 +294,54 @@ mod tests {
         );
         assert_eq!(relative_path("Assets/a..b.txt").unwrap(), "Assets/a..b.txt");
         assert_eq!(relative_path("Assets/Prefabs/").unwrap(), "Assets/Prefabs/");
+        assert_eq!(
+            relative_path("Assets\\Prefabs\\").unwrap(),
+            "Assets\\Prefabs\\"
+        );
+        // Names with Japanese characters, spaces, and dots or dashes inside stay usable.
+        for good in [
+            "Assets/アバター/衣装 A.prefab",
+            "Assets/My World/Scene 1.unity",
+            "Assets/.hidden/x.txt",
+            "Assets/-dash.txt",
+            "Assets/x.prefab.meta",
+            "Packages/vpm-manifest.json",
+        ] {
+            assert_eq!(relative_path(good).unwrap(), good, "{good}");
+        }
+        // A drive behind `./` or `.\` (the engine strips a leading `./` before its own check and
+        // does not look for drives), any `:`, a leading `-`, and `.` or empty segments are refused
+        // before the engine is asked.
+        for bad in [
+            "./C:\\Windows",
+            ".\\C:\\Windows\\System32",
+            ".\\C:foo",
+            "./C:foo",
+            "Assets/a:b",
+            "Assets/x.txt:stream",
+        ] {
+            assert_eq!(relative_path(bad).unwrap_err(), not_relative(bad), "{bad}");
+        }
+        for bad in ["-foo", "--all", " -foo"] {
+            assert_eq!(
+                relative_path(bad).unwrap_err(),
+                leading_dash(bad.trim()),
+                "{bad}"
+            );
+        }
+        for bad in [
+            ".",
+            "./",
+            "./Assets",
+            "Assets/./x",
+            "Assets\\.\\x",
+            "Assets//x",
+            "Assets\\\\x",
+            "Assets/x//",
+            "Assets/ /x",
+        ] {
+            assert_eq!(relative_path(bad).unwrap_err(), dot_or_empty(bad), "{bad}");
+        }
         // One bad path refuses the whole list; an empty list is the whole project.
         assert!(relative_paths(vec!["Assets/note.txt".into(), "../x".into()]).is_err());
         assert_eq!(relative_paths(Vec::new()).unwrap(), Vec::<String>::new());
@@ -304,7 +375,30 @@ mod tests {
         .unwrap();
         assert_eq!(ok[0].path, "Assets/note.txt");
         assert_eq!(ok[0].take, Take::Remote);
-        for bad in ["C:\\Example\\note.txt", "../note.txt", ""] {
+        // Paths as the engine's conflict view reports them (git paths: `/`-separated, relative,
+        // without `.`, `..` or empty segments) pass unchanged.
+        for good in [
+            "Assets/Scenes/Main.unity",
+            "Assets/アバター/衣装 A.prefab",
+            "Assets/My World/.gitkeep",
+            "Packages/manifest.json",
+            ".gitattributes",
+        ] {
+            let ok = conflict_choices(vec![Choice {
+                path: good.into(),
+                take: Take::Local,
+            }])
+            .unwrap();
+            assert_eq!(ok[0].path, good);
+        }
+        for bad in [
+            "C:\\Example\\note.txt",
+            "../note.txt",
+            "",
+            "./C:\\Windows",
+            "Assets/./note.txt",
+            "Assets/a:b",
+        ] {
             assert!(
                 conflict_choices(vec![Choice {
                     path: bad.into(),

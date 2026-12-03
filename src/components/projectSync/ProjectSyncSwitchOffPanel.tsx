@@ -8,6 +8,7 @@ export function ProjectSyncSwitchOffPanel({
   result,
   name,
   busyText,
+  disabled = false,
   onPush,
   onKeep,
   onCancel,
@@ -15,17 +16,21 @@ export function ProjectSyncSwitchOffPanel({
   result: ProjectSyncSwitchOff;
   name: string;
   busyText: string;
+  /** ほかの操作が動いている間は押せない。 */
+  disabled?: boolean;
   onPush: () => void;
   onKeep: () => void;
   onCancel: () => void;
 }) {
-  const busy = Boolean(busyText);
+  const busy = Boolean(busyText) || disabled;
   const lines = [switchOffText(result)];
   if (result.conflict) lines.push("競合で一時停止中のため、送信はできません。退避ブランチと競合の情報は残ります。");
   return (
-    <section className="import-subpanel project-sync-panel" id="project-sync-switch-off" aria-labelledby="project-sync-switch-off-title" aria-busy={busy || undefined}>
+    <section className="import-subpanel project-sync-panel" id="project-sync-switch-off" aria-labelledby="project-sync-switch-off-title" aria-busy={Boolean(busyText) || undefined}>
       <h3 id="project-sync-switch-off-title">{`同期をオフにする：${name}`}</h3>
-      {lines.filter(Boolean).map((line) => <p key={line} className="note-strong" id="project-sync-switch-off-text">{line}</p>)}
+      <div id="project-sync-switch-off-text">
+        {lines.filter(Boolean).map((line) => <p key={line} className="note-strong">{line}</p>)}
+      </div>
       <p className="meta">{SWITCH_OFF_NOTE}</p>
       <p className="note-strong" role="status" aria-live="polite">{busyText}</p>
       <div className="row-actions">
