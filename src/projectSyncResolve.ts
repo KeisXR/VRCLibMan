@@ -115,6 +115,7 @@ export interface ProjectSyncRestoreChange {
 /** 戻すと何が変わるか（`engine::RestorePlan`）。書き換えない。 */
 export interface ProjectSyncRestorePlan {
   target: ProjectSyncHistoryEntry;
+  /** この確認で比べた履歴の先頭（完全な id）。戻すときにエンジンへ渡す。無いときは戻せない。 */
   head: string | null;
   whole: boolean;
   paths: string[];
@@ -328,9 +329,10 @@ export function restoreConfirmText(name: string, plan: ProjectSyncRestorePlan): 
 
 /**
  * 戻した結果。エンジンの文はそのまま使う。`synced` で終わったときだけ成功の色にし、ほかの段階で終わったとき
- * （`open-unsynced`・`lfs-incomplete`・`pending-push` など）と断ったときは、エンジンの文をすべて出す
- * （断った理由のあとに足された文で、理由が隠れないように）。`viewed` は画面で確かめた確認で、エンジンが
- * 戻す直前に確かめ直した件数（`report.plan`）がそれと違ったときは、そう書き足す。
+ * （`open-unsynced`・`lfs-incomplete`・`pending-push` など）と断ったとき（確認のあとに履歴が進んだ・ほかの PC の
+ * 変更を受け取ったときも）は、エンジンの文をすべて出す（断った理由のあとに足された文で、理由が隠れないように）。
+ * `viewed` は画面で確かめた確認で、エンジンが戻す直前に確かめ直した件数（`report.plan`）がそれと違ったときは、
+ * そう書き足す。
  */
 export function restoreResultText(report: ProjectSyncRestoreReport, viewed?: ProjectSyncRestorePlan): { ok: boolean; text: string } {
   const messages = engineMessages(report.report);
@@ -353,7 +355,12 @@ function sameCounts(left: ProjectSyncRestorePlan, right: ProjectSyncRestorePlan)
   return left.appear === right.appear && left.disappear === right.disappear && left.change === right.change;
 }
 
-/** エンジンが戻す直前に確かめ直した件数が、画面で確かめた件数と違ったとき。 */
+/**
+ * エンジンが戻す直前に確かめ直した件数が、画面で確かめた件数と違ったとき。ほかの PC の変更ではもう起きない
+ * （エンジンが確認の先頭で断る）。確認は最後の記録と比べ、未記録の変更は別に数える（`uncommitted`）ので、
+ * 戻す前の同期がこの PC の未記録の変更を記録すると、件数が変わることがある（記録した変更が戻す範囲の中なら、
+ * それも戻す対象に入る）。そのときに、実際に戻した件数を伝える。
+ */
 export function restoreCountsChangedText(plan: ProjectSyncRestorePlan): string {
   return `確かめたあとに状態が変わったため、戻す直前に確かめ直した内容で戻しました（${countsLine(plan)}）。`;
 }
@@ -361,6 +368,10 @@ export function restoreCountsChangedText(plan: ProjectSyncRestorePlan): string {
 /** 戻す直前に読んだ履歴の先頭が、確かめたときと違うとき（何も送らない）。 */
 export const RESTORE_HEAD_MOVED =
   "確かめたあとに履歴が進んだため、戻していません。履歴を読み直したので、もう一度「この時点といまを比べる」から確かめてください。";
+
+/** 確認に、比べた履歴の先頭が無いとき（エンジンに「この先頭のときだけ戻す」を渡せないので、戻すボタンを出さない）。 */
+export const RESTORE_NO_HEAD =
+  "比べたいまの状態（履歴の先頭）が分からないため、戻せません。履歴を読み直してから、もう一度確かめてください。";
 
 /** 確認のダイアログの間に、確かめた内容・範囲が変わったとき（何も送らない）。 */
 export const RESTORE_VIEW_CHANGED =

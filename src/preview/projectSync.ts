@@ -2,7 +2,8 @@
  * `npm run dev` の見本で使う「プロジェクト同期」の最小の代わり。切り替えと表示だけを再現する。
  * サーバーへの登録や、プロジェクトの同期・取り込み・clone は見本ではできない（同期エンジンはデスクトップアプリの中だけで動く）。
  * 一覧・状態・知らせ・サーバーの一覧・競合の画面・履歴と戻したときの差分は、架空の決まった値を返す。
- * 競合の確定・復帰・戻す操作はできない。
+ * 競合の確定・復帰・戻す操作はできない（戻す操作は、本物と同じく確認の履歴の先頭 `expectedHead` の形を
+ * 確かめてから断る）。
  */
 import type { ProjectSyncEnvironment, ProjectSyncStatus, ProjectSyncTokenState } from "../projectSync";
 import type {
@@ -23,6 +24,15 @@ import type {
 
 const PREVIEW_ONLY = "見本ではサーバーに登録できません。デスクトップアプリで試してください";
 const PREVIEW_ONLY_PROJECTS = "見本ではプロジェクトを操作できません。デスクトップアプリで試してください";
+/** 本物（src-tauri/src/project_sync/resolve.rs の `BAD_HEAD`）と同じ文。 */
+const BAD_HEAD = "確かめたときの履歴の先頭が分からないため、戻していません。もう一度「この時点といまを比べる」から確かめてください。";
+
+/** 戻す操作の確認の履歴の先頭。本物と同じく、完全な id（16 進の 40 か 64 文字）だけを受け取る。 */
+function planHead(value: unknown): string {
+  const head = typeof value === "string" ? value.trim() : "";
+  if (!/^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/.test(head)) throw new Error(BAD_HEAD);
+  return head;
+}
 
 const ROOT = "C:\\Example\\UnityProjects";
 const SANDBOX = "C:\\Example\\vcc-git-sync-projects";
@@ -322,7 +332,9 @@ export function previewProjectSyncDispatch(command: string, args: Record<string,
     case "project_sync_conflict_apply":
     case "project_sync_recover_view":
     case "project_sync_recover_open":
+      throw new Error(PREVIEW_ONLY_PROJECTS);
     case "project_sync_restore_apply":
+      planHead(args.expectedHead);
       throw new Error(PREVIEW_ONLY_PROJECTS);
     case "project_sync_close_window":
       throw new Error(PREVIEW_ONLY);

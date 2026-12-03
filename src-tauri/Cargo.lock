@@ -5130,7 +5130,7 @@ dependencies = [
 [[package]]
 name = "vcc-git-sync"
 version = "0.1.0"
-source = "git+https://github.com/KeisXR/vcc-git-sync?rev=686e68b7121c72b104295fa90b2ee6bb6c664fb2#686e68b7121c72b104295fa90b2ee6bb6c664fb2"
+source = "git+https://github.com/KeisXR/vcc-git-sync?rev=21416812871a47e8150d4c03aebcbd13ded0832d#21416812871a47e8150d4c03aebcbd13ded0832d"
 dependencies = [
  "fd-lock",
  "libc",
