@@ -127,7 +127,7 @@ async function mount(t, stubs, focus = null) {
   return { window, act, api, calls, wait, click, typeInto, rowOf, button, count, notice: (payload) => act(async () => { noticeHook?.(payload); await delay(); }) };
 }
 
-test("the list shows rows, live states, and what each row can do; a conflict says resolving it comes next", async (t) => {
+test("the list shows rows, live states, and what each row can do; a conflict offers its resolve screen", async (t) => {
   const rows = [
     row("MyWorld", ROOT, { enabled: true, can_disable: true, list_label: "同期オン", real_project: true, repo_ready: true }),
     row("SharedWorld", SANDBOX, { source: "manual", source_label: "手動", enabled: true, can_disable: true, sandbox: true }),
@@ -160,7 +160,11 @@ test("the list shows rows, live states, and what each row can do; a conflict say
   const shared = a.rowOf("SharedWorld");
   assert.match(shared.querySelector(".project-sync-state").textContent, /競合（選択が必要）/);
   assert.ok(shared.querySelector(".project-sync-state").classList.contains("attention"));
-  assert.match(shared.querySelector(".project-sync-next-stage").textContent, /次の段階でこのタブに追加します/);
+  assert.match(shared.querySelector(".project-sync-paused-text").textContent, /「競合を解決する」で、ファイルごとに/);
+  assert.ok(a.button(shared, "競合を解決する…"), "a conflict offers its screen");
+  assert.ok(a.button(shared, "履歴・過去に戻す…"), "a started row offers its history");
+  assert.equal(a.button(a.rowOf("MyAvatar"), "履歴・過去に戻す…"), undefined, "no history before the sync is on");
+  assert.doesNotMatch(document.body.textContent, /次の段階/);
   assert.equal(a.button(shared, "同期してから Unity を開く"), undefined, "no launch while in conflict");
 
   const crash = a.rowOf("CrashWorld");
@@ -406,7 +410,7 @@ test("a notice event reads the state again, and a notice links to its row", asyn
   await a.notice({ project: "SharedWorld", kind: "conflict", title: "競合しました", message: "", at: "2026-12-01T09:31:00Z" });
   await a.wait(() => document.querySelector("#project-sync-notices").textContent.includes("SharedWorld：競合しました"), "for the notice");
   assert.ok(a.count("projectSyncSyncStatus") > before);
-  assert.match(a.rowOf("SharedWorld").textContent, /次の段階/);
+  assert.ok(a.button(a.rowOf("SharedWorld"), "競合を解決する…"));
   const link = document.querySelector("#project-sync-notices a");
   assert.equal(link.getAttribute("href"), `#/project-sync/item/${encodeURIComponent(shared.path)}`);
   await a.click(document.querySelector("#project-sync-notices-clear"));
@@ -449,7 +453,7 @@ test("a start error is shown, not swallowed; a folder is added only from the pic
   assert.match(document.querySelector("#project-sync-message").textContent, /手動で追加しました/);
 });
 
-test("pure helpers: busy rows re-list once they settle, times, paths and the next-stage text", async () => {
+test("pure helpers: busy rows re-list once they settle, times, paths and the paused-row text", async () => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
   try {
     const m = await server.ssrLoadModule("/src/projectSyncProjects.ts");
@@ -466,9 +470,9 @@ test("pure helpers: busy rows re-list once they settle, times, paths and the nex
     assert.equal(m.formatLocalTime("2026-12-01T11:47:05Z"), m.formatLocalTime("2026-12-01T20:47:05+09:00"));
     assert.equal(m.formatLocalTime("not a time"), "—");
     assert.equal(m.formatSize(2048), "2.0 KB");
-    assert.match(m.nextStageText("paused-conflict"), /次の段階/);
-    assert.match(m.nextStageText("paused-open-unsynced"), /次の段階/);
-    assert.equal(m.nextStageText("idle"), null);
+    assert.match(m.pausedText("paused-conflict"), /競合を解決する/);
+    assert.match(m.pausedText("paused-open-unsynced"), /復帰の操作を選ぶ/);
+    assert.equal(m.pausedText("idle"), null);
     assert.equal(m.launchText({ launched: true, reason: "", editor: "C:\\Example\\Unity.exe" }), "同期が終わったので Unity を起動しました（C:\\Example\\Unity.exe）。");
     // A notice finds its row by the project name, and not when two rows share it.
     const rows = [row("MyWorld", ROOT), row("MyWorld", SANDBOX), row("SharedWorld", SANDBOX)];

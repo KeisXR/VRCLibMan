@@ -61,7 +61,7 @@ pub struct Switched<T: Serialize> {
     pub registry: RegistryReport,
 }
 
-fn main_only(view: &tauri::Webview) -> Result<(), String> {
+pub(super) fn main_only(view: &tauri::Webview) -> Result<(), String> {
     if view.label() == "main" {
         Ok(())
     } else {
@@ -69,7 +69,7 @@ fn main_only(view: &tauri::Webview) -> Result<(), String> {
     }
 }
 
-fn text(err: impl std::fmt::Display) -> String {
+pub(super) fn text(err: impl std::fmt::Display) -> String {
     err.to_string()
 }
 
@@ -112,7 +112,7 @@ fn picked(path: &str) -> Result<PathBuf, String> {
 
 /// エンジンの一覧にある行のパス（行に記録された書き方）。一覧に無ければ断る。
 /// 相対パスはプロセスの作業フォルダ次第で行に当たってしまうので、絶対パスだけを受け取る。
-fn listed(service: &AppService, path: &str) -> Result<PathBuf, String> {
+pub(super) fn listed(service: &AppService, path: &str) -> Result<PathBuf, String> {
     let path = picked(path)?;
     let report = list(service)?;
     row_path(&report, &path).ok_or_else(|| NOT_LISTED.to_string())

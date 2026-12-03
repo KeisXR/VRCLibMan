@@ -1,7 +1,8 @@
 /**
  * `npm run dev` の見本で使う「プロジェクト同期」の最小の代わり。切り替えと表示だけを再現する。
  * サーバーへの登録や、プロジェクトの同期・取り込み・clone は見本ではできない（同期エンジンはデスクトップアプリの中だけで動く）。
- * 一覧・状態・知らせ・サーバーの一覧は、架空の決まった値を返す。
+ * 一覧・状態・知らせ・サーバーの一覧・競合の画面・履歴と戻したときの差分は、架空の決まった値を返す。
+ * 競合の確定・復帰・戻す操作はできない。
  */
 import type { ProjectSyncEnvironment, ProjectSyncStatus, ProjectSyncTokenState } from "../projectSync";
 import type {
@@ -13,6 +14,12 @@ import type {
   ProjectSyncServerView,
   ProjectSyncSnapshot,
 } from "../projectSyncProjects";
+import type {
+  ProjectSyncConflictView,
+  ProjectSyncHistory,
+  ProjectSyncHistoryEntry,
+  ProjectSyncRestorePlan,
+} from "../projectSyncResolve";
 
 const PREVIEW_ONLY = "見本ではサーバーに登録できません。デスクトップアプリで試してください";
 const PREVIEW_ONLY_PROJECTS = "見本ではプロジェクトを操作できません。デスクトップアプリで試してください";
@@ -164,6 +171,81 @@ function engineSettings(): ProjectSyncEngineSettings {
   };
 }
 
+function conflictView(): ProjectSyncConflictView {
+  const side = (host: string, kind: string, commit: string, size: number | null) => ({
+    host, kind, commit, message: `auto: ${host}`, committed_at: "2026-12-01T09:20:00+09:00", mtime: null, size, lfs: false,
+  });
+  return {
+    phase: "paused-conflict",
+    branch: "conflict/pc-b-20261201-0931",
+    conflict_count: 1,
+    message: "競合として退避しました。",
+    files: [
+      { path: "Assets/Scenes/Main.unity", conflict: true, local: side("pc-b", "変更", "4f2c9a1e", 52_000), remote: side("pc-a", "変更", "9b81d0c3", 51_200), default_take: null },
+      { path: "Assets/Prefabs/Door.prefab", conflict: false, local: null, remote: side("pc-a", "追加", "9b81d0c3", 2_048), default_take: "remote" },
+    ],
+  };
+}
+
+function historyEntry(id: string, time: string, overrides: Partial<ProjectSyncHistoryEntry>): ProjectSyncHistoryEntry {
+  return {
+    id, short_id: id.slice(0, 7), committed_at: `${time.replace(" ", "T")}:00+09:00`, time, committed_utc: "",
+    host: "pc-a", kind: "auto", restored_from: null, message: `auto: pc-a ${time}`, added: 0, modified: 1, deleted: 0,
+    files: [{ path: "Assets/note.txt", kind: "変更" }], more_files: 0, sent: true, current: false, ...overrides,
+  };
+}
+
+function history(): ProjectSyncHistory {
+  return {
+    entries: [
+      historyEntry("20177a5c0000000000000000000000000000beef", "2026-12-02 08:45", {
+        current: true, added: 0, modified: 2, deleted: 2,
+        files: [
+          { path: "Assets/Prefabs/cube.prefab", kind: "削除" },
+          { path: "Assets/note.txt", kind: "変更" },
+          { path: "Assets/Prefabs/cube.prefab.meta", kind: "削除" },
+        ],
+      }),
+      historyEntry("ca6f5e6d0000000000000000000000000000cafe", "2026-12-02 08:44", {
+        kind: "import", message: "import: pc-a (vcc-git-sync)", added: 14, modified: 0,
+        files: [{ path: "Assets/note.txt", kind: "追加" }, { path: "Assets/Prefabs/cube.prefab", kind: "追加" }], more_files: 12,
+      }),
+    ],
+    skip: 0,
+    limit: 20,
+    next_skip: null,
+    head: "20177a5c0000000000000000000000000000beef",
+    unsent: 0,
+    behind: 0,
+    messages: [],
+  };
+}
+
+function restorePlan(target: string, paths: string[]): ProjectSyncRestorePlan {
+  const entry = history().entries.find((item) => item.id === target) ?? history().entries[1];
+  const all = [
+    { path: "Assets/Prefabs/cube.prefab", change: "増える" },
+    { path: "Assets/Prefabs/cube.prefab.meta", change: "増える" },
+    { path: "Assets/note.txt", change: "変わる" },
+  ];
+  const whole = paths.length === 0;
+  const changes = whole ? all : all.filter((item) => paths.some((path) => item.path.startsWith(path.split("\\").join("/"))));
+  return {
+    target: entry,
+    head: history().head,
+    whole,
+    paths,
+    selected: whole ? [] : changes.map((item) => item.path),
+    changes,
+    appear: changes.filter((item) => item.change === "増える").length,
+    disappear: 0,
+    change: changes.filter((item) => item.change === "変わる").length,
+    uncommitted: [],
+    blocking: [],
+    notes: ["Library などの追跡していないフォルダは変えません。戻した結果は新しい記録として残り、戻す前の時点にもあとで戻せます。"],
+  };
+}
+
 function resetNotices() {
   preview.notices = [
     {
@@ -207,6 +289,12 @@ export function previewProjectSyncDispatch(command: string, args: Record<string,
       return { value: serverView() };
     case "project_sync_settings":
       return { value: engineSettings() };
+    case "project_sync_conflict_view":
+      return { value: conflictView() };
+    case "project_sync_history":
+      return { value: history() };
+    case "project_sync_restore_view":
+      return { value: restorePlan(String(args.target ?? ""), Array.isArray(args.paths) ? args.paths.map(String) : []) };
     case "project_sync_dismiss": {
       const id = args.id;
       preview.notices = typeof id === "number" ? preview.notices.filter((notice) => notice.id !== id) : [];
@@ -226,6 +314,10 @@ export function previewProjectSyncDispatch(command: string, args: Record<string,
     case "project_sync_save_settings":
     case "project_sync_launch_unity":
     case "project_sync_open_folder":
+    case "project_sync_conflict_apply":
+    case "project_sync_recover_view":
+    case "project_sync_recover_open":
+    case "project_sync_restore_apply":
       throw new Error(PREVIEW_ONLY_PROJECTS);
     default:
       return null;

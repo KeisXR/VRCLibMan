@@ -103,6 +103,15 @@ import type {
   ProjectSyncSwitchOff,
   ProjectSyncSwitchOn,
 } from "./projectSyncProjects";
+import type {
+  ProjectSyncChoice,
+  ProjectSyncConflictView,
+  ProjectSyncEngineReport,
+  ProjectSyncHistory,
+  ProjectSyncRecoverView,
+  ProjectSyncRestorePlan,
+  ProjectSyncRestoreReport,
+} from "./projectSyncResolve";
 
 export type ClassificationFeedbackScope = "other" | "unclassified" | "both";
 
@@ -460,6 +469,19 @@ export const api = {
     call<ProjectSyncEngineSettings>("project_sync_save_settings", { settings }),
   projectSyncLaunchUnity: (path: string) => call<ProjectSyncLaunchOutcome>("project_sync_launch_unity", { path }),
   projectSyncOpenFolder: (path: string) => call<void>("project_sync_open_folder", { path }),
+  // 競合の解決・復帰・履歴から戻す（src-tauri/src/project_sync/resolve.rs）。戻す範囲はプロジェクトの中の相対パス。
+  projectSyncConflictView: (path: string) => call<ProjectSyncConflictView>("project_sync_conflict_view", { path }),
+  projectSyncConflictApply: (path: string, choices: ProjectSyncChoice[]) =>
+    call<ProjectSyncEngineReport>("project_sync_conflict_apply", { path, choices }),
+  projectSyncRecoverView: (path: string) => call<ProjectSyncRecoverView>("project_sync_recover_view", { path }),
+  projectSyncRecoverOpen: (path: string, choice: "retry" | "record") =>
+    call<ProjectSyncEngineReport>("project_sync_recover_open", { path, choice }),
+  projectSyncHistory: (path: string, skip: number, limit: number) =>
+    call<ProjectSyncHistory>("project_sync_history", { path, skip, limit }),
+  projectSyncRestoreView: (path: string, target: string, paths: string[]) =>
+    call<ProjectSyncRestorePlan>("project_sync_restore_view", { path, target, paths }),
+  projectSyncRestoreApply: (path: string, target: string, paths: string[]) =>
+    call<ProjectSyncRestoreReport>("project_sync_restore_apply", { path, target, paths }),
   /** フォルダ・Unity を選ぶ OS のダイアログ（テストで差し替えられるよう、ここからも呼べる）。 */
   projectSyncChooseFolder: (title: string) => chooseFolder(title),
   projectSyncChooseUnity: () => chooseUnityEditor(),
