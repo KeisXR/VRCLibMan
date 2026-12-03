@@ -182,15 +182,30 @@ export function lastMessage(report: Pick<ProjectSyncEngineReport, "messages">): 
   return (report.messages || []).filter((line) => !line.startsWith("unity:")).slice(-1)[0] || "";
 }
 
-/** 確定の結果。完了していないときは null（画面を閉じずにエラーとして出す）。 */
-export function conflictResultText(report: ProjectSyncEngineReport): { ok: boolean; text: string } {
+/** エンジンの文（`unity:` の行を除く）。文はそのまま。 */
+export function engineMessages(report: Pick<ProjectSyncEngineReport, "messages"> | null | undefined): string[] {
+  return (report?.messages || []).filter((line) => !line.startsWith("unity:"));
+}
+
+/**
+ * 確定の結果。`done` は確定まで進んだか（画面を閉じる）。`ok` はそのまま成功として見せてよいか：
+ * `synced` で終わったときだけ true。ほかの段階で終わったとき（`pending-push`・`sent-resolve-incomplete`・
+ * `release-pending` など）は、送れていてもエンジンの文をすべて出し、成功の色にしない。
+ */
+export function conflictResultText(report: ProjectSyncEngineReport): { ok: boolean; text: string; done: boolean } {
+  const messages = engineMessages(report);
   if (!["synced", "pending-push"].includes(report.phase) && !report.pushed) {
-    return { ok: false, text: `適用は完了していません（${report.phase}）。${lastMessage(report)}` };
+    return { ok: false, done: false, text: [`適用は完了していません（${report.phase}）。`, ...messages].join("\n") };
   }
-  return {
-    ok: true,
-    text: report.pushed ? "選んだ内容で確定し、送信しました。" : `確定しました（${report.phase}）。${lastMessage(report)}`,
-  };
+  if (report.phase === "synced") {
+    return {
+      ok: true,
+      done: true,
+      text: report.pushed ? "選んだ内容で確定し、送信しました。" : `確定しました（${report.phase}）。${lastMessage(report)}`,
+    };
+  }
+  const head = report.pushed ? `選んだ内容で確定し、送信しました（${report.phase}）。` : `確定しました（${report.phase}）。`;
+  return { ok: false, done: true, text: [head, ...messages].join("\n") };
 }
 
 // ---- 同期の途中で Unity が開かれたときの復帰（同期エンジンの画面と同じ言い方） ----
@@ -311,20 +326,48 @@ export function restoreConfirmText(name: string, plan: ProjectSyncRestorePlan): 
   return lines.join("\n");
 }
 
-/** 戻した結果。エンジンの文はそのまま使う。 */
-export function restoreResultText(report: ProjectSyncRestoreReport): { ok: boolean; text: string } {
-  const messages = (report.report?.messages ?? []).filter((line) => !line.startsWith("unity:"));
+/**
+ * 戻した結果。エンジンの文はそのまま使う。`synced` で終わったときだけ成功の色にし、ほかの段階で終わったとき
+ * （`open-unsynced`・`lfs-incomplete`・`pending-push` など）と断ったときは、エンジンの文をすべて出す
+ * （断った理由のあとに足された文で、理由が隠れないように）。`viewed` は画面で確かめた確認で、エンジンが
+ * 戻す直前に確かめ直した件数（`report.plan`）がそれと違ったときは、そう書き足す。
+ */
+export function restoreResultText(report: ProjectSyncRestoreReport, viewed?: ProjectSyncRestorePlan): { ok: boolean; text: string } {
+  const messages = engineMessages(report.report);
+  const clean = report.report?.phase === "synced";
   if (report.outcome === "restored") {
     const from = messages.findIndex((line) => line.includes("の状態に戻しました"));
-    const lines = from >= 0 ? messages.slice(from) : messages.slice(-1);
+    const lines = clean ? (from >= 0 ? messages.slice(from) : messages.slice(-1)) : [...messages];
+    if (viewed && report.plan && !sameCounts(viewed, report.plan)) lines.push(restoreCountsChangedText(report.plan));
     if (report.before) lines.push(`元に戻すには、履歴の ${report.before.slice(0, 7)} の時点に戻してください。`);
-    return { ok: true, text: lines.join("\n") };
+    return { ok: clean, text: lines.join("\n") };
   }
   if (report.outcome === "nothing") {
-    return { ok: true, text: messages.slice(-1)[0] || "選んだ時点と同じなので、何も変えませんでした。" };
+    const lines = clean ? messages.slice(-1) : [...messages];
+    return { ok: clean, text: lines.join("\n") || "選んだ時点と同じなので、何も変えませんでした。" };
   }
-  return { ok: false, text: messages.slice(-1)[0] || `戻していません（${report.report?.phase ?? report.outcome}）。` };
+  return { ok: false, text: messages.join("\n") || `戻していません（${report.report?.phase ?? report.outcome}）。` };
 }
+
+function sameCounts(left: ProjectSyncRestorePlan, right: ProjectSyncRestorePlan): boolean {
+  return left.appear === right.appear && left.disappear === right.disappear && left.change === right.change;
+}
+
+/** エンジンが戻す直前に確かめ直した件数が、画面で確かめた件数と違ったとき。 */
+export function restoreCountsChangedText(plan: ProjectSyncRestorePlan): string {
+  return `確かめたあとに状態が変わったため、戻す直前に確かめ直した内容で戻しました（${countsLine(plan)}）。`;
+}
+
+/** 戻す直前に読んだ履歴の先頭が、確かめたときと違うとき（何も送らない）。 */
+export const RESTORE_HEAD_MOVED =
+  "確かめたあとに履歴が進んだため、戻していません。履歴を読み直したので、もう一度「この時点といまを比べる」から確かめてください。";
+
+/** 確認のダイアログの間に、確かめた内容・範囲が変わったとき（何も送らない）。 */
+export const RESTORE_VIEW_CHANGED =
+  "確認の間に表示している内容が変わったため、戻していません。いま出ている内容を確かめてから、もう一度押してください。";
+
+/** 次のページを読む間に履歴が進んだとき。 */
+export const HISTORY_MOVED = "読んでいる間に履歴が進んだため、最初から読み直しました。";
 
 /**
  * 行の状態から、戻す操作をエンジンが必ず断ると分かるときの理由（言い方はエンジンの断る理由に合わせた）。
@@ -352,11 +395,19 @@ export function typedPaths(text: string): string[] {
   return text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
 }
 
-/** 画面でも先に断る（Rust とエンジンも同じものを断る）。理由の文。正しければ null。 */
-export function relativePathProblem(path: string): string | null {
-  if (!path.trim()) return "ファイル・フォルダのパスが空です。";
-  if (/^[\\/]/.test(path) || /^[A-Za-z]:/.test(path)) return `プロジェクトのフォルダの中の相対パスで指定してください: ${path}`;
-  if (path.split(/[\\/]/).some((part) => part.trim() === "..")) return `「..」を含むパスは使えません: ${path}`;
+/**
+ * 画面でも先に断る。理由の文。正しければ null。Rust の `relative_path`（src-tauri/src/project_sync/resolve.rs）と
+ * 同じものを同じ順で断る：空・NUL・`:`（ドライブ。`.\C:\…` のように前に何か付いても）・区切りで始まるもの・
+ * 先頭の `-`・`..`・`.`・空の区切り（フォルダを表す末尾の 1 つを除く）。
+ */
+export function relativePathProblem(raw: string): string | null {
+  const path = raw.trim();
+  if (!path) return "ファイル・フォルダのパスが空です。";
+  if (path.includes("\0") || path.includes(":") || /^[\\/]/.test(path)) return `プロジェクトのフォルダの中の相対パスで指定してください: ${path}`;
+  if (path.startsWith("-")) return `「-」で始まるパスは使えません: ${path}`;
+  const parts = path.replace(/[\\/]$/, "").split(/[\\/]/);
+  if (parts.some((part) => part.trim() === "..")) return `「..」を含むパスは使えません: ${path}`;
+  if (parts.some((part) => part.trim() === "" || part.trim() === ".")) return `「.」や空の区切りを含むパスは使えません: ${path}`;
   return null;
 }
 

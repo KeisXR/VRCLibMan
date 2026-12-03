@@ -188,16 +188,19 @@ export function ProjectSyncWorkspace({ focus }: { focus: string | null }) {
   const anyBusyNow = () => othersBusy() || onboard.isBusy();
 
   // 知らせ（「この行を表示」）から開かれた行が競合で止まっているときは、その画面を開く。
+  // 一度開いたかの印は、開かれ方ごとの値（いまは行のパス）で持ち、行から離れたら消す（同じ行をもう一度
+  // 開いたら、また開く）。同じ行の知らせを続けて押したときにも開き直すなら、押された回数をこの値に足す。
   const focusState = focus ? statusOf.get(focus)?.state : undefined;
+  const focusKey = focus;
   useEffect(() => {
-    if (!focus) {
+    if (!focus || focusKey === null) {
       focusHandled.current = null;
       return;
     }
-    if (focusState === undefined || focusHandled.current === focus) return;
-    focusHandled.current = focus;
+    if (focusState === undefined || focusHandled.current === focusKey) return;
+    focusHandled.current = focusKey;
     if (focusState === "paused-conflict" && !anyBusyNow()) setPanel({ kind: "conflict", path: focus });
-  }, [focus, focusState]);
+  }, [focus, focusKey, focusState]);
 
   const begin = (path: string, text: string) => {
     if (anyBusyNow()) return false;

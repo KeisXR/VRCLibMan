@@ -107,7 +107,7 @@ export function ProjectSyncConflict({
       const report = await api.projectSyncConflictApply(path, picked);
       const result = conflictResultText(report);
       say(result.text, result.ok);
-      if (result.ok) onClose();
+      if (result.done) onClose();
     } catch (err) {
       // 選んだ内容は残し、もう一度押せるようにする。
       say(errorText(err), false);
@@ -138,7 +138,7 @@ export function ProjectSyncConflict({
               <div className="project-sync-side">{sideLines(file.remote, "相手").map((line) => <p key={line}>{line}</p>)}</div>
             </div>
             {file.conflict ? (
-              <fieldset className="project-sync-take" disabled={locked}>
+              <fieldset className="project-sync-take" disabled={locked} aria-label={`${file.path} の採用`}>
                 <legend>採用</legend>
                 {(["local", "remote"] as const).map((take) => (
                   <label key={take} className="check">
