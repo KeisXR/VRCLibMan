@@ -262,9 +262,16 @@ test("the passphrase form sends the typed values, clears the passphrase, and sho
     assert.deepEqual(calls.shift(), ["connect", "vccsync1:example", true]);
     assert.equal(connectInput.value, "");
 
-    // 登録を消す asks first.
+    // 登録を消す asks first; answering no does nothing.
     const forget = [...document.querySelectorAll("button")].find((node) => node.textContent.trim() === "登録を消す");
     let asked = "";
+    window.confirm = (message) => { asked = message; return false; };
+    await click(forget);
+    await act(delay);
+    assert.match(asked, /資格情報ストアから消します/);
+    assert.equal(calls.length, 0, "nothing is forgotten when the answer is no");
+    assert.doesNotMatch(status().textContent, /登録を消しました/);
+    asked = "";
     window.confirm = (message) => { asked = message; return true; };
     await click(forget);
     await wait(() => status().textContent.includes("登録を消しました。"), "for the forget");
@@ -272,6 +279,183 @@ test("the passphrase form sends the typed values, clears the passphrase, and sho
     assert.match(asked, /資格情報ストアから消します/);
     assert.equal(calls.length, 0);
     await act(async () => { root.render(null); });
+  } finally {
+    await server.close();
+  }
+});
+
+const blankToken = {
+  server_url: "",
+  username: "",
+  registered: false,
+  signed_in: false,
+  helper_problem: null,
+  transport: "",
+  unencrypted_note: null,
+  plain_http_allowed: false,
+  check: null,
+};
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+
+async function renderPage(window, setup) {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  const { createElement } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const { api } = await server.ssrLoadModule("/src/api.ts");
+  const { ProjectSyncPage } = await server.ssrLoadModule("/src/pages/ProjectSyncPage.tsx");
+  const tools = await helpers(window);
+  api.projectSyncEnvironment = async () => ({ git: "git version 2.47.0", gitLfs: "git-lfs/3.6.0" });
+  setup(api);
+  const root = createRoot(document.getElementById("root"));
+  await tools.act(async () => root.render(createElement(ProjectSyncPage)));
+  const close = async () => {
+    await tools.act(async () => { root.render(null); });
+    await server.close();
+  };
+  return { ...tools, close };
+}
+
+test("a late first answer does not undo what was typed or registered meanwhile", async () => {
+  // Fields the user touched keep their values; the token state is still shown.
+  let window = setupDom("http://127.0.0.1:1420/#/project-sync");
+  let initial = deferred();
+  let page = await renderPage(window, (api) => {
+    api.projectSyncTokenState = () => initial.promise;
+  });
+  try {
+    const urlInput = document.querySelector("#project-sync-pair input");
+    const allowHttp = document.querySelector("#project-sync-allow-http input");
+    await page.typeInto(urlInput, "http://forgejo.example.test:3000/");
+    allowHttp.checked = true;
+    await page.click(allowHttp);
+    await page.act(async () => {
+      initial.resolve({ ...blankToken, server_url: "http://old.example.test/", username: "alice", registered: true });
+      await delay();
+    });
+    await page.wait(() => document.querySelector("#project-sync-registered"), "for the token state");
+    assert.match(document.querySelector("#project-sync-registered").textContent, /登録済みです/);
+    assert.equal(urlInput.value, "http://forgejo.example.test:3000/", "the typed address stays");
+    assert.equal(allowHttp.checked, true, "the ticked box stays ticked");
+  } finally {
+    await page.close();
+  }
+
+  // A registration that finished first is not put back to "not registered".
+  window = setupDom("http://127.0.0.1:1420/#/project-sync");
+  initial = deferred();
+  const calls = [];
+  page = await renderPage(window, (api) => {
+    api.projectSyncTokenState = () => initial.promise;
+    api.projectSyncPair = async (...args) => {
+      calls.push(args);
+      return { ...blankToken, server_url: "http://forgejo.example.test:3000/", username: "alice", registered: true, token_name: "vcc-git-sync-pc-a" };
+    };
+  });
+  try {
+    const form = document.querySelector("#project-sync-pair");
+    const [urlInput, passInput] = form.querySelectorAll("input");
+    await page.typeInto(urlInput, "http://forgejo.example.test:3000/");
+    await page.typeInto(passInput, "ABCDE-FGHJK");
+    await page.submit(form);
+    await page.wait(() => document.querySelector("#project-sync-registered"), "for the registration");
+    assert.equal(calls.length, 1);
+    await page.act(async () => {
+      initial.resolve({ ...blankToken });
+      await delay();
+    });
+    await page.act(delay);
+    assert.match(document.querySelector("#project-sync-registered").textContent, /登録済みです/, "the stale answer is dropped");
+    assert.equal(urlInput.value, "http://forgejo.example.test:3000/");
+  } finally {
+    await page.close();
+  }
+});
+
+test("a failed environment check does not stay at 確認中", async () => {
+  const window = setupDom("http://127.0.0.1:1420/#/project-sync");
+  const page = await renderPage(window, (api) => {
+    api.projectSyncEnvironment = async () => { throw "Git を確かめられませんでした。"; };
+    api.projectSyncTokenState = async () => ({ ...blankToken });
+  });
+  try {
+    await page.wait(() => document.body.textContent.includes("Git を確かめられませんでした。"), "for the error");
+    for (const id of ["#project-sync-git", "#project-sync-git-lfs"]) {
+      const badge = document.querySelector(`${id} .badge`);
+      assert.equal(badge.textContent, "確認失敗", id);
+    }
+  } finally {
+    await page.close();
+  }
+});
+
+test("登録を消す shows a failing confirmation and runs once on a double click", async () => {
+  const window = setupDom("http://127.0.0.1:1420/#/project-sync");
+  const calls = [];
+  let forgetting = deferred();
+  const page = await renderPage(window, (api) => {
+    api.projectSyncTokenState = async () => ({ ...blankToken, server_url: "http://forgejo.example.test:3000/", username: "alice", registered: true });
+    api.projectSyncTokenForget = () => {
+      calls.push("forget");
+      return forgetting.promise;
+    };
+  });
+  try {
+    await page.wait(() => document.querySelector("#project-sync-registered button:not([disabled])"), "for the button");
+    const button = () => document.querySelector("#project-sync-registered button");
+    const status = () => document.querySelector(".project-sync-result");
+
+    // The dialog itself fails: the message goes to the result area.
+    window.confirm = () => Promise.reject("確認のダイアログを出せませんでした。");
+    await page.click(button());
+    await page.wait(() => status().textContent.includes("確認のダイアログを出せませんでした。"), "for the failure");
+    assert.ok(status().querySelector(".error-text"));
+    assert.equal(calls.length, 0);
+
+    // A second click before the page shows it is busy does not run it again.
+    window.confirm = () => Promise.resolve(true);
+    await page.act(async () => {
+      button().dispatchEvent(new window.Event("click", { bubbles: true }));
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+      button().dispatchEvent(new window.Event("click", { bubbles: true }));
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+    });
+    await page.act(async () => {
+      forgetting.resolve({ ...blankToken });
+      await delay();
+    });
+    await page.wait(() => status().textContent.includes("登録を消しました。"), "for the forget");
+    assert.deepEqual(calls, ["forget"], "forgotten once");
+  } finally {
+    await page.close();
+  }
+});
+
+test("the settings switch shows no error after the page was left", async () => {
+  setupDom("http://127.0.0.1:1420/#/settings");
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  try {
+    const { createElement, act } = await import("react");
+    const { createRoot } = await import("react-dom/client");
+    const { api } = await server.ssrLoadModule("/src/api.ts");
+    const { ProjectSyncSettings } = await server.ssrLoadModule("/src/components/ProjectSyncSettings.tsx");
+    const status = deferred();
+    api.projectSyncStatus = () => status.promise;
+    const failures = [];
+    const onFail = (message) => failures.push(message);
+    const root = createRoot(document.getElementById("root"));
+    await act(async () => root.render(createElement(ProjectSyncSettings, { onFail, onChanged: () => {} })));
+    await act(async () => { root.render(null); });
+    await act(async () => {
+      status.reject("データベースをロックできません");
+      await delay();
+    });
+    assert.deepEqual(failures, [], "no banner on the next page");
   } finally {
     await server.close();
   }

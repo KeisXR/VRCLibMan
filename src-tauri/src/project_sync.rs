@@ -12,7 +12,7 @@
 //! 既存のデータ移行（`sync_export.rs` / `sync_meta.rs` / `remote_sync.rs`）とは別物で、混ぜない。
 //! 合言葉・トークン・接続の文字列は、ログにもエラーの文にも出さない。
 
-use std::sync::{Arc, Mutex, MutexGuard, Once};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
@@ -39,6 +39,9 @@ const TOOL_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 #[derive(Default)]
 pub struct ProjectSyncState {
     service: Mutex<Option<Arc<AppService>>>,
+    /// 設定の保存（または読み出し）と、作る・捨てるを 1 組にする。並んだ切り替えが入り混じって、
+    /// 設定はオフなのに `AppService` が残る（または逆）ことを防ぐ。
+    toggle: Mutex<()>,
 }
 
 impl ProjectSyncState {
@@ -65,6 +68,22 @@ impl ProjectSyncState {
         }
     }
 
+    /// `decide` で設定を保存（または読み出し）してから、その値に合わせて作るか捨てる。
+    /// ほかの切り替えとは順に行う。`decide` の中で取った DB のロックは、`decide` を抜けるときに離す。
+    fn transition(
+        &self,
+        decide: impl FnOnce() -> Result<bool, String>,
+        make: impl FnOnce() -> AppService,
+    ) -> Result<bool, String> {
+        let _order = self
+            .toggle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let on = decide()?;
+        apply(self, on, make);
+        Ok(on)
+    }
+
     /// 止めて捨てる。処理中のコマンドが持つ `Arc` は、その処理が終わると消える。
     fn turn_off(&self) {
         let taken = self.slot().take();
@@ -84,19 +103,14 @@ fn new_service() -> AppService {
 
 /// プロセスの始め（スレッドを作る前）に呼ぶ。エンジンが起動する子プロセスだけに効く
 /// フラグ（Windows でコンソール窓を出さない）を立てる。このアプリ自身の子プロセスは変わらない。
+///
+/// `vcc_git_sync::process::add_standard_tool_dirs`（macOS で `PATH` に Homebrew などのフォルダを
+/// 足す）は呼ばない。`std::env::set_var` を使うので、スレッドが既に動いている切り替えの時点では
+/// 安全でなく、ここで呼ぶとオフのままの人の `PATH` まで変わる。そのため macOS で Finder やログイン
+/// から起動したときは、Homebrew の `git-lfs` が見つからず「環境の確認」で Git LFS が「なし」と
+/// 出ることがある。エンジンが子プロセスごとにツールの場所を渡せるようになったら、それを使う。
 pub fn process_start() {
     vcc_git_sync::process::hide_child_consoles();
-}
-
-static TOOL_DIRS: Once = Once::new();
-
-/// macOS だけ、Homebrew と cargo の既存のフォルダを `PATH` の末尾に足す（ほかの OS では何もしない）。
-/// `PATH` はプロセス全体のもので、このアプリも `agent_setup::find_on_path` で `PATH` から
-/// `claude` を探すので、オフのままの人の動きを変えないよう、オンにしたときに 1 回だけ行う。
-fn prepare_tool_dirs() {
-    TOOL_DIRS.call_once(|| {
-        let _ = vcc_git_sync::process::add_standard_tool_dirs();
-    });
 }
 
 pub(crate) fn enabled(connection: &Connection) -> Result<bool, String> {
@@ -107,7 +121,7 @@ pub(crate) fn save_enabled(connection: &Connection, on: bool) -> Result<(), Stri
     db::set_setting(connection, ENABLED_KEY, if on { "1" } else { "0" })
 }
 
-/// 保存された設定に合わせて作るか捨てる。
+/// 設定の値に合わせて作るか捨てる。
 fn apply(state: &ProjectSyncState, on: bool, make: impl FnOnce() -> AppService) {
     if on {
         state.turn_on(make);
@@ -116,30 +130,25 @@ fn apply(state: &ProjectSyncState, on: bool, make: impl FnOnce() -> AppService) 
     }
 }
 
-/// アプリの中での切り替え。オンのときだけ、先に `PATH` を整える。
-fn switch(state: &ProjectSyncState, on: bool) {
-    if on {
-        prepare_tool_dirs();
-    }
-    apply(state, on, new_service);
-}
-
 /// 起動時。設定がオンのときだけ `AppService` を作る（作るだけで、同期は始めない）。
+/// 設定の画面からの切り替えと同じ順番待ちを通る。
 pub(crate) fn setup(app: &tauri::App) {
     app.manage(ProjectSyncState::default());
-    let on = app
-        .try_state::<AppState>()
-        .and_then(|state| {
-            state
-                .db
-                .lock()
-                .ok()
-                .map(|connection| enabled(&connection).unwrap_or(false))
-        })
-        .unwrap_or(false);
-    if on {
-        switch(&app.state::<ProjectSyncState>(), true);
-    }
+    let _ = app.state::<ProjectSyncState>().transition(
+        || {
+            Ok(app
+                .try_state::<AppState>()
+                .and_then(|state| {
+                    state
+                        .db
+                        .lock()
+                        .ok()
+                        .map(|connection| enabled(&connection).unwrap_or(false))
+                })
+                .unwrap_or(false))
+        },
+        new_service,
+    );
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -191,11 +200,14 @@ pub fn project_sync_set_enabled(
     if view.label() != "main" {
         return Err(NOT_MAIN.into());
     }
-    {
-        let connection = database(&state)?;
-        save_enabled(&connection, enabled)?;
-    }
-    switch(&sync, enabled);
+    let enabled = sync.transition(
+        || {
+            let connection = database(&state)?;
+            save_enabled(&connection, enabled)?;
+            Ok(enabled)
+        },
+        new_service,
+    )?;
     Ok(ProjectSyncStatus { enabled })
 }
 
@@ -411,6 +423,73 @@ mod tests {
         assert!(state.current().is_some());
         apply(&state, false, || panic!("not built when switching off"));
         assert!(state.current().is_none());
+    }
+
+    #[test]
+    fn switches_saved_at_the_same_time_leave_the_service_matching_the_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(ProjectSyncState::default());
+        // Stands in for the `project_sync_enabled` row.
+        let saved = Arc::new(Mutex::new(false));
+        let (entered, wait_entered) = std::sync::mpsc::channel();
+        let on = {
+            let (state, saved) = (state.clone(), saved.clone());
+            let config = dir.path().to_path_buf();
+            std::thread::spawn(move || {
+                state.transition(
+                    || {
+                        *saved.lock().unwrap() = true;
+                        entered.send(()).unwrap();
+                        // A switch-off arriving now must wait until this one has built the service.
+                        std::thread::sleep(Duration::from_millis(200));
+                        Ok(true)
+                    },
+                    || isolated_service(&config),
+                )
+            })
+        };
+        wait_entered.recv().unwrap();
+        let off = state.transition(
+            || {
+                *saved.lock().unwrap() = false;
+                Ok(false)
+            },
+            || panic!("not built when switching off"),
+        );
+        assert_eq!(off, Ok(false));
+        assert_eq!(on.join().unwrap(), Ok(true));
+        assert!(
+            !*saved.lock().unwrap(),
+            "the later switch-off is saved last"
+        );
+        assert!(state.current().is_none(), "and the service follows it");
+    }
+
+    #[test]
+    fn a_failed_save_changes_nothing() {
+        let state = ProjectSyncState::default();
+        let result = state.transition(
+            || Err("データベースをロックできません".to_string()),
+            || panic!("not built when the setting was not saved"),
+        );
+        assert!(result.is_err());
+        assert!(state.current().is_none());
+    }
+
+    #[test]
+    fn the_shared_path_is_not_changed_after_threads_start() {
+        let source = include_str!("project_sync.rs").replace("\r\n", "\n");
+        let code = source[..source.find("#[cfg(test)]").unwrap()]
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        for needle in [
+            concat!("add_standard_", "tool_dirs"),
+            concat!("set_", "var("),
+        ] {
+            assert!(!code.contains(needle), "{needle} is not called");
+        }
     }
 
     #[test]

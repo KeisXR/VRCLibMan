@@ -14,7 +14,7 @@ export function ProjectSyncSettings({ onFail, onChanged }: { onFail: (message: s
 
   useEffect(() => {
     let live = true;
-    api.projectSyncStatus().then((next) => { if (live) setStatus(next); }, (err) => onFail(errorText(err)));
+    api.projectSyncStatus().then((next) => { if (live) setStatus(next); }, (err) => { if (live) onFail(errorText(err)); });
     return () => { live = false; };
   }, [onFail]);
 
