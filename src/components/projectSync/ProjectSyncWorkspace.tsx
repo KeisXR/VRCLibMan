@@ -4,6 +4,7 @@ import { confirmAction } from "../../confirm";
 import {
   LAUNCH_WAIT_TEXT,
   SWITCH_OFF_NOTE,
+  formatLocalTime,
   launchText,
   needsRelist,
   reportText,
@@ -24,7 +25,7 @@ import { ProjectSyncHistory } from "./ProjectSyncHistory";
 import { ProjectSyncNotices } from "./ProjectSyncNotices";
 import { ProjectSyncOnboardPanel, useOnboard } from "./ProjectSyncOnboard";
 import { ProjectSyncRecover } from "./ProjectSyncRecover";
-import { ProjectSyncRowItem, type ProjectSyncRowActions } from "./ProjectSyncRowItem";
+import { ProjectSyncRowItem, type BlockedPeerLock, type ProjectSyncRowActions } from "./ProjectSyncRowItem";
 import { ProjectSyncServer } from "./ProjectSyncServer";
 import { ProjectSyncSwitchOffPanel } from "./ProjectSyncSwitchOffPanel";
 
@@ -66,6 +67,7 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
   const [cloneResult, setCloneResult] = useState<ProjectSyncCloneOutcome | null>(null);
   const [settingsBusy, setSettingsBusy] = useState(false);
   const [panel, setPanel] = useState<ResolvePanel | null>(null);
+  const [blockedLocks, setBlockedLocks] = useState<Record<string, BlockedPeerLock>>({});
   // 競合・復帰・履歴の画面の確認のダイアログの間（取り込みの `confirming` と同じく、ほかの操作を止める）。
   const [panelConfirming, setPanelConfirming] = useState(false);
   const closePanel = useCallback(() => setPanel(null), []);
@@ -81,6 +83,7 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
   const registryRef = useRef(registry);
   registryRef.current = registry;
   const lastStates = useRef(new Map<string, string>());
+  const lastRuns = useRef(new Map<string, string | null>());
   const settled = useRef(new Map<string, string>());
   const relisting = useRef(false);
   // 一覧を読むたび・操作の結果で一覧を置くたびに進める。遅れて届いた古い一覧で新しい一覧を戻さない。
@@ -90,6 +93,14 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
   const mounted = useRef(true);
 
   const say = useCallback((text: string, ok = true) => setMessage(text ? { ok, text } : null), []);
+  const clearBlockedLock = useCallback((path: string) => {
+    setBlockedLocks((current) => {
+      if (!(path in current)) return current;
+      const copy = { ...current };
+      delete copy[path];
+      return copy;
+    });
+  }, []);
   const othersBusy = useCallback(
     () => busyRef.current || cloneRef.current || settingsRef.current || panelConfirmRef.current,
     [],
@@ -135,8 +146,33 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
           if (!mounted.current) return;
           setSnap(next);
           setSyncError(null);
+          setBlockedLocks((current) => {
+            if (!Object.keys(current).length) return current;
+            let changed = false;
+            const copy = { ...current };
+            for (const item of next.projects) {
+              const blocked = copy[item.path];
+              if (!blocked) continue;
+              const settledIdle = item.state === "idle" && item.last_run !== blocked.observed_last_run;
+              if (
+                Boolean(item.lock_owner) ||
+                settledIdle ||
+                item.state === "unity-running" ||
+                item.state === "waiting-launch" ||
+                item.state === "paused-conflict" ||
+                item.state === "paused-open-unsynced" ||
+                item.state === "paused-missing" ||
+                item.state === "unity-crash-suspected"
+              ) {
+                delete copy[item.path];
+                changed = true;
+              }
+            }
+            return changed ? copy : current;
+          });
           const need = needsRelist(lastStates.current, next.projects, registryRef.current?.projects ?? null, settled.current);
           lastStates.current = new Map(next.projects.map((status) => [status.path, status.state]));
+          lastRuns.current = new Map(next.projects.map((status) => [status.path, status.last_run]));
           if (need && !relisting.current) {
             relisting.current = true;
             try {
@@ -351,9 +387,94 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
     say("");
     try {
       const outcome = await api.projectSyncLaunchUnity(row.path);
+      if (!outcome.launched && outcome.lock_owner) {
+        const observedLastRun = lastRuns.current.get(row.path) ?? null;
+        setBlockedLocks((current) => ({
+          ...current,
+          [row.path]: {
+            lock_owner: outcome.lock_owner!,
+            lock_heartbeat_at: outcome.lock_heartbeat_at ?? null,
+            lock_stale: Boolean(outcome.lock_stale),
+            lock_oid: outcome.lock_oid ?? null,
+            observed_last_run: observedLastRun,
+          },
+        }));
+      } else {
+        clearBlockedLock(row.path);
+      }
       say(launchText(outcome), outcome.launched);
     } catch (err) {
       say(`Unity は起動していません。${errorText(err)}`, false);
+    } finally {
+      end();
+      void refreshSync();
+    }
+  }
+
+  async function startWaitLaunch(row: ProjectSyncRow) {
+    if (!begin(row.path, "起動待ちを始めています…")) return;
+    say("");
+    try {
+      await api.projectSyncStartWaitLaunch(row.path);
+      clearBlockedLock(row.path);
+      say("相手の PC の終了を待っています。終わり次第、自動で同期して Unity を開きます。");
+    } catch (err) {
+      say(errorText(err), false);
+    } finally {
+      end();
+      void refreshSync();
+    }
+  }
+
+  async function cancelWaitLaunch(row: ProjectSyncRow) {
+    if (!begin(row.path, "起動待ちをやめています…")) return;
+    say("");
+    try {
+      await api.projectSyncCancelWaitLaunch(row.path);
+      say("起動待ちをやめました。");
+    } catch (err) {
+      say(errorText(err), false);
+    } finally {
+      end();
+      void refreshSync();
+    }
+  }
+
+  async function takeoverLock(row: ProjectSyncRow, observedOid: string, owner: string, heartbeatAt: string | null) {
+    if (anyBusyNow()) return;
+    const timeText = heartbeatAt ? `（最後の応答：${formatLocalTime(heartbeatAt)}）` : "";
+    const confirmed = await confirmAction(
+      `「${row.name}」のロックを ${owner}${timeText} から引き継ぎます。\n${owner} で Unity が確実に閉じていることを確かめた場合だけ実行してください（自動では奪いません）。`,
+    );
+    if (!confirmed) return;
+    if (!begin(row.path, "ロックを引き継いでいます…")) return;
+    say("");
+    try {
+      const lock = await api.projectSyncTakeoverLock(row.path, observedOid);
+      clearBlockedLock(row.path);
+      say(lock.message || `${owner} のロックを引き継ぎました。`);
+    } catch (err) {
+      say(errorText(err), false);
+    } finally {
+      end();
+      void refreshSync();
+    }
+  }
+
+  async function acknowledgeLockLost(row: ProjectSyncRow) {
+    if (anyBusyNow()) return;
+    const confirmed = await confirmAction(
+      `「${row.name}」の同期を再開します。\nUnity を開いている間に別の PC にロックが移ったため、この PC の変更はローカルに保持しています。再開するとサーバーと比べ直し、同じファイルを両方が変えていた場合は競合の解決画面が出ます。`,
+    );
+    if (!confirmed) return;
+    if (!begin(row.path, "同期を再開しています…")) return;
+    say("");
+    try {
+      await api.projectSyncAcknowledgeLockLost(row.path);
+      clearBlockedLock(row.path);
+      say("確認を受け付けました。同期を再開します。");
+    } catch (err) {
+      say(errorText(err), false);
     } finally {
       end();
       void refreshSync();
@@ -420,6 +541,10 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
     onRemove: (row) => void remove(row),
     onOpenFolder: (row) => openFolder(row.path),
     onLaunch: (row) => void launch(row),
+    onWaitLaunch: (row) => void startWaitLaunch(row),
+    onCancelWaitLaunch: (row) => void cancelWaitLaunch(row),
+    onTakeoverLock: (row, observedOid, owner, heartbeatAt) => void takeoverLock(row, observedOid, owner, heartbeatAt),
+    onAcknowledgeLockLost: (row) => void acknowledgeLockLost(row),
     onConflict: (row) => openPanel("conflict", row),
     onRecover: (row) => openPanel("recover", row),
     onHistory: (row) => openPanel("history", row),
@@ -546,6 +671,7 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
               key={row.normalized_path || row.path}
               row={row}
               status={statusOf.get(row.path)}
+              blockedLock={blockedLocks[row.path]}
               index={index}
               busy={anyBusy}
               busyText={rowBusy?.path === row.path ? rowBusy.text : null}

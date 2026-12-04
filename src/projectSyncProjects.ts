@@ -62,6 +62,11 @@ export interface ProjectSyncLiveStatus {
   unity_process_check: string;
   last_run: string | null;
   last_ok: string | null;
+  lock_owner?: string | null;
+  lock_heartbeat_at?: string | null;
+  lock_stale?: boolean;
+  lock_oid?: string | null;
+  waiting_launch?: boolean;
 }
 
 /**
@@ -72,7 +77,8 @@ export interface ProjectSyncNotice {
   id: number;
   project: string;
   path: string;
-  kind: "conflict" | "lock" | "offline" | "error" | string;
+  kind: "conflict" | "lock" | "offline" | "error" | "peer-conflict" | string;
+  key?: string;
   title: string;
   message: string;
   at: string;
@@ -202,6 +208,19 @@ export interface ProjectSyncLaunchOutcome {
   launched: boolean;
   reason: string;
   editor: string;
+  lock_owner?: string | null;
+  lock_heartbeat_at?: string | null;
+  lock_stale?: boolean;
+  lock_oid?: string | null;
+}
+
+export interface ProjectSyncSessionLock {
+  state: string;
+  acquired: boolean;
+  oid: string;
+  owner_host: string | null;
+  heartbeat_at: string | null;
+  message: string;
 }
 
 /** エンジンの設定（`autosync::AutoSettings`）。サーバーとユーザー名は登録の欄が持つ。 */
@@ -221,6 +240,7 @@ export const NOTICE_KIND_LABEL: Record<string, string> = {
   lock: "ロック",
   offline: "オフライン",
   error: "エラー",
+  "peer-conflict": "相手の競合",
 };
 
 export const STATE_LABEL: Record<string, string> = {
@@ -234,6 +254,9 @@ export const STATE_LABEL: Record<string, string> = {
   "unity-crash-suspected": "要確認（Unity の異常終了の疑い）",
   offline: "オフライン",
   locked: "ロック待ち",
+  "waiting-launch": "相手の終了待ち",
+  "lock-lost": "一時停止（ロック喪失）",
+  "paused-lock-lost": "一時停止（ロック喪失）",
   error: "エラー",
 };
 
@@ -242,10 +265,33 @@ export function stateLabel(state: string): string {
 }
 
 /** 止まっていて利用者の操作が要る状態。表示は注意の色にする。 */
-export const ATTENTION_STATES = new Set(["paused-conflict", "paused-open-unsynced", "paused-missing", "unity-crash-suspected", "error"]);
+export const ATTENTION_STATES = new Set([
+  "paused-conflict",
+  "paused-open-unsynced",
+  "paused-missing",
+  "unity-crash-suspected",
+  "error",
+  "lock-lost",
+  "paused-lock-lost",
+]);
 
 /** 「同期してから Unity を開く」を出さない状態（代わりに何をするかを出す）。 */
-export const NO_LAUNCH = new Set(["paused-conflict", "paused-open-unsynced", "paused-missing", "unity-crash-suspected", "unity-running"]);
+export const NO_LAUNCH = new Set([
+  "paused-conflict",
+  "paused-open-unsynced",
+  "paused-missing",
+  "unity-crash-suspected",
+  "unity-running",
+  "waiting-launch",
+  "lock-lost",
+  "paused-lock-lost",
+]);
+
+/** Unity を閉じたあともロック喪失が確認待ちで止まっている状態か。 */
+export function isLockLostStatus(status: Pick<ProjectSyncLiveStatus, "state" | "phase"> | undefined): boolean {
+  if (!status || status.state === "unity-running") return false;
+  return status.state === "lock-lost" || status.state === "paused-lock-lost" || (status.state === "locked" && status.phase === "lock-lost");
+}
 
 /**
  * 止まっていて、利用者が選ぶまで止めたままの状態（競合と、同期の途中で Unity が開かれた状態）で、
@@ -258,7 +304,22 @@ export function pausedText(state: string): string | null {
   if (state === "paused-open-unsynced") {
     return "Unity を閉じてから「復帰の操作を選ぶ」で、「同期をやり直す」か「この状態を記録する」を選んでください。選ぶまで自動同期は止めたままです。";
   }
+  if (state === "lock-lost" || state === "paused-lock-lost") {
+    return "Unity を開いている間に別の PC にロックが移ったため、この PC の変更は送らずに残してあります。相手の PC の変更を確かめたあと「確認して同期を再開…」を押すと同期を再開します（同じファイルを両方が変えていた場合は競合の解決画面が出ます）。";
+  }
   return null;
+}
+
+/** ほかの PC がロックを持っているときの補助行。 */
+export function peerLockDetail(lock: {
+  lock_owner?: string | null;
+  lock_heartbeat_at?: string | null;
+  lock_stale?: boolean;
+}): string | null {
+  if (!lock.lock_owner) return null;
+  const time = lock.lock_heartbeat_at ? `（最終確認：${formatLocalTime(lock.lock_heartbeat_at)}）` : "";
+  const stale = lock.lock_stale ? "・応答が途絶えています" : "";
+  return `使用中：${lock.lock_owner}${time}${stale}`;
 }
 
 export const CRASH_TEXT =
@@ -348,7 +409,7 @@ export function isBusyRow(row: ProjectSyncRow): boolean {
 
 /** スイッチを使えるかが変わりうる状態。 */
 export function isSwitchBlockingState(state: string): boolean {
-  return state === "starting" || state === "unity-running" || state === "paused-missing";
+  return state === "starting" || state === "unity-running" || state === "paused-missing" || state === "waiting-launch";
 }
 
 /**

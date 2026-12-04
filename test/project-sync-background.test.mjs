@@ -47,6 +47,7 @@ function status(name, state = "idle") {
   return {
     path: `${ROOT}\\${name}`, name, state, phase: "", message: "", dirty: false, unity_running: false, unity_source: "",
     unity_process_check: "ok", last_run: null, last_ok: null,
+    lock_owner: null, lock_heartbeat_at: null, lock_stale: false, lock_oid: null, waiting_launch: false,
   };
 }
 

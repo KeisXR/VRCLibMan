@@ -57,11 +57,12 @@ const CLICK_LINE: &str = "クリックすると「プロジェクト同期」を
 
 /// OS の通知を出す知らせか。競合（選ぶまで止まる）とエラー（フォルダが無い・Unity の異常終了の疑い・
 /// 同期の途中で Unity が開かれた・サインインやリポジトリの問題・Git が無い など、手を入れるまで進まない）
-/// だけ。ロック（ほかの PC が使用中）とオフライン（サーバーに届かない）は、エンジンが再試行するので出さない。
+/// だけ。ロック（ほかの PC が使用中）・オフライン（サーバーに届かない）・相手の競合（相手の PC で解決を待つだけで、
+/// この PC では何もしなくてよい）は出さない。
 pub(crate) fn notifies(kind: NoticeKind) -> bool {
     match kind {
         NoticeKind::Conflict | NoticeKind::Error => true,
-        NoticeKind::Lock | NoticeKind::Offline => false,
+        NoticeKind::Lock | NoticeKind::Offline | NoticeKind::PeerConflict => false,
     }
 }
 
@@ -507,6 +508,7 @@ mod tests {
                 project: project.into(),
                 path: path.into(),
                 kind,
+                key: String::new(),
                 title: title.into(),
                 message: "両方が変更しました。".into(),
                 at: "2026-12-01T10:00:00+09:00".into(),
@@ -527,6 +529,11 @@ mod tests {
             unity_process_check: "ok".into(),
             last_run: None,
             last_ok: None,
+            lock_owner: None,
+            lock_heartbeat_at: None,
+            lock_stale: false,
+            lock_oid: None,
+            waiting_launch: false,
         }
     }
 
@@ -536,6 +543,10 @@ mod tests {
         assert!(notifies(NoticeKind::Error));
         assert!(!notifies(NoticeKind::Lock), "the engine retries a lock");
         assert!(!notifies(NoticeKind::Offline), "the engine retries offline");
+        assert!(
+            !notifies(NoticeKind::PeerConflict),
+            "peer conflict stays in the tab list only"
+        );
     }
 
     #[test]
@@ -555,6 +566,12 @@ mod tests {
             "MyAvatar",
             NoticeKind::Error,
             "同期できませんでした",
+        ));
+        more.push(notice(
+            5,
+            "MyWorld",
+            NoticeKind::PeerConflict,
+            "相手の PC で競合が起きました",
         ));
         let picked: Vec<u64> = ledger.take_new(&more).iter().map(|n| n.id).collect();
         assert_eq!(picked, [4]);

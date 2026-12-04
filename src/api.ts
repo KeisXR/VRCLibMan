@@ -98,6 +98,7 @@ import type {
   ProjectSyncPlanView,
   ProjectSyncRegistry,
   ProjectSyncServerView,
+  ProjectSyncSessionLock,
   ProjectSyncSnapshot,
   ProjectSyncSwitched,
   ProjectSyncSwitchOff,
@@ -498,6 +499,11 @@ export const api = {
   projectSyncSaveSettings: (settings: ProjectSyncEngineSettings) =>
     call<ProjectSyncEngineSettings>("project_sync_save_settings", { settings }),
   projectSyncLaunchUnity: (path: string) => call<ProjectSyncLaunchOutcome>("project_sync_launch_unity", { path }),
+  projectSyncStartWaitLaunch: (path: string) => call<void>("project_sync_start_wait_launch", { path }),
+  projectSyncCancelWaitLaunch: (path: string) => call<void>("project_sync_cancel_wait_launch", { path }),
+  projectSyncTakeoverLock: (path: string, observedOid: string) =>
+    call<ProjectSyncSessionLock>("project_sync_takeover_lock", { path, observedOid }),
+  projectSyncAcknowledgeLockLost: (path: string) => call<void>("project_sync_acknowledge_lock_lost", { path }),
   projectSyncOpenFolder: (path: string) => call<void>("project_sync_open_folder", { path }),
   // 競合の解決・復帰・履歴から戻す（src-tauri/src/project_sync/resolve.rs）。戻す範囲はプロジェクトの中の相対パス。
   projectSyncConflictView: (path: string) => call<ProjectSyncConflictView>("project_sync_conflict_view", { path }),

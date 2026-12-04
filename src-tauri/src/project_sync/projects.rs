@@ -21,6 +21,7 @@ use std::sync::{Arc, MutexGuard};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 use vcc_git_sync::autosync::{AutoSettings, ProjectStatus};
+use vcc_git_sync::engine::SessionLock;
 use vcc_git_sync::onboard::OnboardReport;
 use vcc_git_sync::pathsafe::{path_key, same_path};
 use vcc_git_sync::registry::{
@@ -39,6 +40,17 @@ const NO_PATH: &str = "フォルダのパスを入力してください。";
 const NOT_ABSOLUTE: &str = "フォルダは絶対パスで指定してください。";
 const NOT_FOLDER: &str = "フォルダではありません。";
 const LIST_BUSY: &str = "プロジェクトの一覧を読み書きできませんでした。もう一度試してください。";
+const BAD_LOCK_OID: &str =
+    "引き継ぐロックの ID が正しくありません。状態を更新してからやり直してください。";
+
+fn lock_oid(raw: &str) -> Result<String, String> {
+    let oid = raw.trim();
+    if matches!(oid.len(), 40 | 64) && oid.chars().all(|c| c.is_ascii_hexdigit()) {
+        Ok(oid.to_string())
+    } else {
+        Err(BAD_LOCK_OID.into())
+    }
+}
 
 /// 同期の状態（エンジンの画面の `sync_status` と同じ中身に、始められたかを足したもの）。
 #[derive(Debug, Clone, Serialize)]
@@ -514,6 +526,72 @@ pub async fn project_sync_launch_unity(
     .await
 }
 
+/// ほかの PC が使用中のとき、その PC が終わるのを待って自動で同期して Unity を開く。
+#[tauri::command]
+pub async fn project_sync_start_wait_launch(
+    view: tauri::Webview,
+    sync: State<'_, ProjectSyncState>,
+    path: String,
+) -> Result<(), String> {
+    main_only(&view)?;
+    let service = sync.require()?;
+    blocking(move || {
+        let path = listed(&service, &path)?;
+        service.start_wait_launch(&path).map_err(text)
+    })
+    .await
+}
+
+/// 「相手の終了を待って自動で開く」を取りやめる。
+#[tauri::command]
+pub async fn project_sync_cancel_wait_launch(
+    view: tauri::Webview,
+    sync: State<'_, ProjectSyncState>,
+    path: String,
+) -> Result<(), String> {
+    main_only(&view)?;
+    let service = sync.require()?;
+    blocking(move || {
+        let path = listed(&service, &path)?;
+        service.cancel_wait_launch(&path).map_err(text)
+    })
+    .await
+}
+
+/// 応答が途絶えている相手のロックを引き継ぐ（画面に表示された OID に対する条件付き更新）。
+#[tauri::command]
+pub async fn project_sync_takeover_lock(
+    view: tauri::Webview,
+    sync: State<'_, ProjectSyncState>,
+    path: String,
+    observed_oid: String,
+) -> Result<SessionLock, String> {
+    main_only(&view)?;
+    let observed_oid = lock_oid(&observed_oid)?;
+    let service = sync.require()?;
+    blocking(move || {
+        let path = listed(&service, &path)?;
+        service.takeover_lock(&path, &observed_oid).map_err(text)
+    })
+    .await
+}
+
+/// Unity を開いている間にロックを失ったことの利用者確認を伝え、自動送信を再開する。
+#[tauri::command]
+pub async fn project_sync_acknowledge_lock_lost(
+    view: tauri::Webview,
+    sync: State<'_, ProjectSyncState>,
+    path: String,
+) -> Result<(), String> {
+    main_only(&view)?;
+    let service = sync.require()?;
+    blocking(move || {
+        let path = listed(&service, &path)?;
+        service.acknowledge_lock_lost(&path).map_err(text)
+    })
+    .await
+}
+
 /// 一覧にあるプロジェクトのフォルダを、OS のファイル画面で開く。シンボリックリンクは開かない。
 #[tauri::command]
 pub async fn project_sync_open_folder(
@@ -816,6 +894,23 @@ mod tests {
             json.get("startError").is_some(),
             "camelCase for this app's own shape"
         );
+    }
+
+    #[test]
+    fn lock_oid_accepts_only_full_hex_oids() {
+        let sha1 = "a".repeat(40);
+        let sha256 = "0123456789abcdef".repeat(4);
+        assert_eq!(lock_oid(&format!("  {sha1}  ")).unwrap(), sha1);
+        assert_eq!(lock_oid(&sha256).unwrap(), sha256);
+        for bad in [
+            "",
+            "abcd",
+            &"g".repeat(40),
+            &"a".repeat(39),
+            "refs/heads/main",
+        ] {
+            assert_eq!(lock_oid(bad).unwrap_err(), BAD_LOCK_OID, "{bad}");
+        }
     }
 
     #[test]

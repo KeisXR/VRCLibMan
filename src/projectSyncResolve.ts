@@ -82,8 +82,9 @@ export interface ProjectSyncHistoryEntry {
   time: string;
   committed_utc: string;
   host: string;
-  /** `import`、`auto`、`restore`、`recover`、`conflict-save`、`other`。 */
+  /** `import`、`auto`、`auto-merge`、`restore`、`recover`、`conflict-save`、`other`。 */
   kind: string;
+  auto_merged?: boolean;
   restored_from: string | null;
   message: string;
   added: number;
@@ -273,6 +274,7 @@ export function historyMarks(entry: ProjectSyncHistoryEntry): string[] {
   if (entry.current) marks.push("いまの状態");
   if (!entry.sent) marks.push("未送信");
   if (entry.restored_from) marks.push(`${entry.restored_from.slice(0, 7)} に戻した`);
+  else if (entry.auto_merged || entry.kind === "auto-merge") marks.push("自動でまとめた");
   else if (entry.kind === "recover") marks.push("競合の解決");
   return marks;
 }

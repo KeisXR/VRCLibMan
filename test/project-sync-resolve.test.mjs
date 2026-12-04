@@ -47,7 +47,9 @@ function registry(projects) {
 function status(path, name, state, overrides = {}) {
   return {
     path, name, state, phase: "", message: "", dirty: false, unity_running: false, unity_source: "",
-    unity_process_check: "ok", last_run: null, last_ok: null, ...overrides,
+    unity_process_check: "ok", last_run: null, last_ok: null,
+    lock_owner: null, lock_heartbeat_at: null, lock_stale: false, lock_oid: null, waiting_launch: false,
+    ...overrides,
   };
 }
 
@@ -73,7 +75,7 @@ function conflictView(overrides = {}) {
 
 function entry(id, time, overrides = {}) {
   return {
-    id, short_id: id.slice(0, 7), committed_at: "", time, committed_utc: "", host: "pc-a", kind: "auto", restored_from: null,
+    id, short_id: id.slice(0, 7), committed_at: "", time, committed_utc: "", host: "pc-a", kind: "auto", auto_merged: false, restored_from: null,
     message: `auto: pc-a ${time}`, added: 0, modified: 1, deleted: 0, files: [{ path: "Assets/note.txt", kind: "変更" }],
     more_files: 0, sent: true, current: false, ...overrides,
   };
@@ -1179,9 +1181,37 @@ test("pure helpers: result and confirmation texts keep the engine's words", asyn
       assert.equal(m.relativePathProblem(good), null, good);
     }
     assert.deepEqual(m.historyMarks(entry(FIRST, "t", { kind: "recover" })), ["競合の解決"]);
+    assert.deepEqual(m.historyMarks(entry(FIRST, "t", { kind: "auto-merge", auto_merged: true })), ["自動でまとめた"]);
+    assert.deepEqual(m.historyMarks(entry(FIRST, "t", { auto_merged: true })), ["自動でまとめた"]);
   } finally {
     await server.close();
   }
+});
+
+test("history screen renders the auto-merged badge for auto-merge entries", async (t) => {
+  const on = row("MyWorld", ROOT);
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([on]),
+    projectSyncSyncStatus: () => snapshot([status(on.path, "MyWorld", "idle")]),
+    projectSyncHistory: () => ({
+      entries: [
+        entry(HEAD, "2026-12-04 10:00", { current: true, kind: "auto-merge", auto_merged: true }),
+        entry(FIRST, "2026-12-04 09:00", { auto_merged: true }),
+      ],
+      skip: 0,
+      limit: 20,
+      next_skip: null,
+      head: HEAD,
+      unsent: 0,
+      behind: 0,
+      messages: [],
+    }),
+  });
+  await a.wait(() => a.button(a.rowOf("MyWorld"), "履歴・過去に戻す…"), "for history button");
+  await a.click(a.button(a.rowOf("MyWorld"), "履歴・過去に戻す…"));
+  await a.wait(() => document.querySelector("#project-sync-history-list"), "for history list");
+  const badges = [...document.querySelectorAll("#project-sync-history-list .badge")].map((node) => node.textContent);
+  assert.ok(badges.includes("自動でまとめた"), `expected 自動でまとめた badge in ${JSON.stringify(badges)}`);
 });
 
 test("the preview shows a fictional conflict and history, and refuses to resolve or restore", async () => {
