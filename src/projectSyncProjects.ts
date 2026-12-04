@@ -322,6 +322,75 @@ export function peerLockDetail(lock: {
   return `使用中：${lock.lock_owner}${time}${stale}`;
 }
 
+/**
+ * 「同期してから Unity を開く」が相手のロックで止まったときに見たロックの補助行。そのときに見たもので、
+ * いまも持っているとは限らないので、そう書く。
+ */
+export function blockedLockDetail(lock: {
+  lock_owner?: string | null;
+  lock_heartbeat_at?: string | null;
+  lock_stale?: boolean;
+}): string | null {
+  if (!lock.lock_owner) return null;
+  const time = lock.lock_heartbeat_at ? `（最後の応答：${formatLocalTime(lock.lock_heartbeat_at)}）` : "";
+  const stale = lock.lock_stale ? "・応答が途絶えています" : "";
+  return `起動しようとしたとき、${lock.lock_owner} が使用中でした${time}${stale}`;
+}
+
+export interface PeerLock {
+  lock_owner: string;
+  lock_heartbeat_at: string | null;
+  lock_stale: boolean;
+  lock_oid: string | null;
+}
+
+/**
+ * 状態のロックの欄（`lock_owner` など）を、いまのほかの PC のロックとして使ってよいときだけ返す。
+ * エンジンがロックを読み直すのはロック待ち・起動待ち・Unity 起動中の間だけで、競合などで止まった行には
+ * 前に見た値が残ることがあるため、ほかの状態では使わない。
+ */
+export function liveStatusLock(status: ProjectSyncLiveStatus | undefined): PeerLock | null {
+  if (!status?.lock_owner || isLockLostStatus(status)) return null;
+  const live = status.state === "locked" || status.state === "waiting-launch" || Boolean(status.waiting_launch) || status.state === "unity-running";
+  if (!live) return null;
+  return {
+    lock_owner: status.lock_owner,
+    lock_heartbeat_at: status.lock_heartbeat_at ?? null,
+    lock_stale: Boolean(status.lock_stale),
+    lock_oid: status.lock_oid ?? null,
+  };
+}
+
+/** ロックではもう止まっていない行の状態（同期済み・保存待ち、または競合・復帰が要るで止まり、そちらの知らせが出ている）。 */
+const LOCK_SETTLED_STATES = new Set(["idle", "waiting", "paused-conflict", "paused-open-unsynced"]);
+
+/**
+ * ロックの知らせ（「ロックで送れません」など）のうち、その行がもうロックで止まっていないもの（消してよいもの）の id。
+ * 行が見つからない・確認中・オフライン・ロック待ち・Unity 起動中（相手のロックの知らせはこの間に出る）・起動待ちの間は残す。
+ * ロック以外の知らせ（競合・エラーなど）には触れない。
+ */
+export function settledLockNoticeIds(notices: ProjectSyncNotice[], statuses: ProjectSyncLiveStatus[]): number[] {
+  const byPath = new Map(statuses.map((status) => [status.path, status]));
+  return notices
+    .filter((notice) => {
+      if (notice.kind !== "lock" || !notice.path) return false;
+      const status = byPath.get(notice.path);
+      return Boolean(status) && LOCK_SETTLED_STATES.has(status!.state) && !status!.waiting_launch;
+    })
+    .map((notice) => notice.id);
+}
+
+// RFC 3339 の時刻（`2026-12-04T05:26:51.306Z`、`2026-12-04T14:26:51+09:00`）。
+const RFC3339_TIME = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})/g;
+
+/** エンジンの文に入っている RFC 3339 の時刻を、行と同じ地方時の書き方にする（読めない時刻はそのまま）。 */
+export function localTimesInText(text: string): string {
+  return text.replace(RFC3339_TIME, (match) => {
+    const local = formatLocalTime(match);
+    return local === "—" ? match : local;
+  });
+}
+
 export const CRASH_TEXT =
   "対処：Unity Hub か ALCOM でこのプロジェクトを一度開き、Unity を普通に閉じてください。Unity が Temp/UnityLockfile を片付けると、同期が自動で再開します（このアプリは lockfile を消しません）。";
 
@@ -332,7 +401,7 @@ export const LAUNCH_WAIT_TEXT =
 export function launchText(outcome: ProjectSyncLaunchOutcome): string {
   return outcome.launched
     ? `同期が終わったので Unity を起動しました（${outcome.editor}）。`
-    : `Unity は起動していません。${outcome.reason}`;
+    : `Unity は起動していません。${localTimesInText(outcome.reason)}`;
 }
 
 export function formatSize(size: number | null | undefined): string {

@@ -2,7 +2,10 @@ import {
   ATTENTION_STATES,
   CRASH_TEXT,
   NO_LAUNCH,
+  blockedLockDetail,
   isLockLostStatus,
+  liveStatusLock,
+  localTimesInText,
   pausedText,
   peerLockDetail,
   stateLabel,
@@ -10,12 +13,12 @@ import {
   type ProjectSyncRow,
 } from "../../projectSyncProjects";
 
+/** 「同期してから Unity を開く」が相手のロックで止まったときに見たロック（`LaunchOutcome` の欄）。 */
 export interface BlockedPeerLock {
   lock_owner: string;
   lock_heartbeat_at: string | null;
   lock_stale: boolean;
   lock_oid: string | null;
-  observed_last_run: string | null;
 }
 
 export interface ProjectSyncRowActions {
@@ -70,15 +73,14 @@ export function ProjectSyncRowItem({
   const switchLocked = busy || (row.enabled ? !row.can_disable : !row.switch_enabled);
   const paused = pausedText(badgeState);
   const canLaunch = Boolean(status) && !NO_LAUNCH.has(badgeState);
-  const peerLockOwner = isLockLost ? null : (status?.lock_owner ?? blockedLock?.lock_owner ?? null);
-  const peerLockHeartbeat = status?.lock_owner ? (status.lock_heartbeat_at ?? null) : (blockedLock?.lock_heartbeat_at ?? null);
-  const peerLockStale = status?.lock_owner ? Boolean(status.lock_stale) : Boolean(blockedLock?.lock_stale);
-  const peerLockOid = status?.lock_owner ? (status.lock_oid ?? null) : (blockedLock?.lock_oid ?? null);
-  const lockDetail = peerLockDetail({
-    lock_owner: peerLockOwner,
-    lock_heartbeat_at: peerLockHeartbeat,
-    lock_stale: peerLockStale,
-  });
+  // いまのロック（状態が読み直しているとき）を先に使い、無ければ起動が止まったときに見たロックを使う。
+  const liveLock = liveStatusLock(status);
+  const peerLock = isLockLost ? null : (liveLock ?? blockedLock ?? null);
+  const peerLockOwner = peerLock?.lock_owner ?? null;
+  const peerLockHeartbeat = peerLock?.lock_heartbeat_at ?? null;
+  const peerLockStale = Boolean(peerLock?.lock_stale);
+  const peerLockOid = peerLock?.lock_oid ?? null;
+  const lockDetail = peerLock ? (liveLock ? peerLockDetail(peerLock) : blockedLockDetail(peerLock)) : null;
   const titleId = `project-sync-row-${index}-name`;
 
   return (
@@ -119,7 +121,7 @@ export function ProjectSyncRowItem({
         <span>{row.path}</span>
       </p>
       {row.switch_reason && <p className="meta">{row.switch_reason}</p>}
-      {status?.message && <p className="note-strong project-sync-status-text">{status.message}</p>}
+      {status?.message && <p className="note-strong project-sync-status-text">{localTimesInText(status.message)}</p>}
       {lockDetail && <p className="meta project-sync-lock-detail">{lockDetail}</p>}
       {status?.unity_process_check === "unavailable" && <p className="meta">プロセス確認は使えません（lockfile で判定中）</p>}
       {paused && <p className="note-strong project-sync-paused-text">{paused}</p>}
@@ -174,7 +176,8 @@ export function ProjectSyncRowItem({
             起動待ちをやめる
           </button>
         )}
-        {!isWaitingLaunch && !isLockLost && peerLockOwner && (canLaunch || state === "locked") && (
+        {/* この行の操作が動いている間は出さない（押しても始まらないボタンを見せない）。 */}
+        {!isWaitingLaunch && !isLockLost && !busyText && peerLockOwner && (canLaunch || state === "locked") && (
           <>
             <button className="button primary" type="button" data-action="wait-launch" disabled={busy} onClick={() => actions.onWaitLaunch(row)}>
               相手の終了を待って自動で開く

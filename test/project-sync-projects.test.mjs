@@ -934,3 +934,177 @@ test("lock-lost pause requires confirmation before acknowledging and peer-confli
   await a.wait(() => a.count("projectSyncAcknowledgeLockLost") === 1, "for acknowledge call");
   assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncAcknowledgeLockLost"), ["projectSyncAcknowledgeLockLost", on.path]);
 });
+
+test("pure helpers: live and seen locks, settled lock notices, and engine times in local time", async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  try {
+    const m = await server.ssrLoadModule("/src/projectSyncProjects.ts");
+    const path = `${ROOT}\\MyWorld`;
+    const owner = { lock_owner: "pc-b", lock_heartbeat_at: "2026-12-04T05:26:51.306Z", lock_stale: false, lock_oid: "d".repeat(40) };
+    // The status's lock is used only where the engine reads it again.
+    assert.deepEqual(m.liveStatusLock(status(path, "MyWorld", "locked", owner)), owner);
+    assert.deepEqual(m.liveStatusLock(status(path, "MyWorld", "unity-running", owner)), owner);
+    assert.deepEqual(m.liveStatusLock(status(path, "MyWorld", "idle", { ...owner, waiting_launch: true })), owner);
+    assert.equal(m.liveStatusLock(status(path, "MyWorld", "paused-conflict", owner)), null, "a conflict keeps an old owner");
+    assert.equal(m.liveStatusLock(status(path, "MyWorld", "idle", owner)), null);
+    assert.equal(m.liveStatusLock(status(path, "MyWorld", "locked", { ...owner, phase: "lock-lost" })), null);
+    assert.equal(m.liveStatusLock(status(path, "MyWorld", "locked")), null);
+    assert.equal(m.liveStatusLock(undefined), null);
+    // A lock seen when the launch stopped says so, in local time.
+    const seen = m.blockedLockDetail({ ...owner, lock_stale: true });
+    assert.match(seen, /^起動しようとしたとき、pc-b が使用中でした（最後の応答：/);
+    assert.ok(seen.includes(m.formatLocalTime(owner.lock_heartbeat_at)));
+    assert.match(seen, /応答が途絶えています$/);
+    assert.equal(m.blockedLockDetail({ lock_owner: null }), null);
+    // Only lock notices of rows that went back to synced (or waiting to save) are settled.
+    const notice = (id, kind, at = path) => ({ id, project: "MyWorld", path: at, kind, title: "", message: "", at: "" });
+    const other = `${ROOT}\\OtherWorld`;
+    const notices = [notice(1, "lock"), notice(2, "conflict"), notice(3, "lock", other), notice(4, "lock", `${ROOT}\\Gone`), notice(5, "lock", "")];
+    assert.deepEqual(m.settledLockNoticeIds(notices, [status(path, "MyWorld", "idle"), status(other, "OtherWorld", "locked")]), [1]);
+    assert.deepEqual(m.settledLockNoticeIds(notices, [status(path, "MyWorld", "waiting"), status(other, "OtherWorld", "idle")]), [1, 3]);
+    assert.deepEqual(m.settledLockNoticeIds(notices, [status(path, "MyWorld", "paused-conflict")]), [1], "a conflict, not the lock, stops it now");
+    for (const state of ["locked", "starting", "offline", "unity-running", "waiting-launch", "error", "paused-missing"]) {
+      assert.deepEqual(m.settledLockNoticeIds(notices, [status(path, "MyWorld", state)]), [], state);
+    }
+    assert.deepEqual(m.settledLockNoticeIds(notices, [status(path, "MyWorld", "idle", { waiting_launch: true })]), []);
+    // Engine times in a text read like the rows; other text is left alone.
+    const local = m.formatLocalTime("2026-12-04T05:26:51.306Z");
+    assert.equal(
+      m.localTimesInText("pc-a が編集中（ロック、最後の応答 2026-12-04T05:26:51.306Z）のため、起動しませんでした。"),
+      `pc-a が編集中（ロック、最後の応答 ${local}）のため、起動しませんでした。`,
+    );
+    assert.equal(m.localTimesInText("最後の応答 2026-12-04T14:26:51+09:00）"), `最後の応答 ${m.formatLocalTime("2026-12-04T14:26:51+09:00")}）`);
+    assert.equal(m.localTimesInText("2026-12-03 16:01 の状態に戻しました（32f0838）"), "2026-12-03 16:01 の状態に戻しました（32f0838）");
+    assert.equal(m.localTimesInText("2026-13-45T99:99:99Z"), "2026-13-45T99:99:99Z", "an impossible time stays as it is");
+    assert.equal(
+      m.launchText({ launched: false, reason: "pc-a が編集中（ロック、最後の応答 2026-12-04T05:26:51.306Z）のため、起動しませんでした。", editor: "" }),
+      `Unity は起動していません。pc-a が編集中（ロック、最後の応答 ${local}）のため、起動しませんでした。`,
+    );
+  } finally {
+    await server.close();
+  }
+});
+
+test("a blocked launch keeps wait and takeover until the lock is seen free, and hides them while its row is busy", async (t) => {
+  const on = row("MyWorld", ROOT, { enabled: true, can_disable: true });
+  const peerOid = "c".repeat(40);
+  const heartbeat = "2026-12-04T05:26:51.306Z";
+  const refusal = {
+    launched: false,
+    reason: `pc-a が編集中（ロック、最後の応答 ${heartbeat}）のため、起動しませんでした。終わるのを待って起動することもできます。`,
+    editor: "2022.3.22f1",
+    lock_owner: "pc-a",
+    lock_heartbeat_at: heartbeat,
+    lock_stale: false,
+    lock_oid: peerOid,
+  };
+  let live = status(on.path, "MyWorld", "idle", { last_run: "2026-12-04T05:00:00Z" });
+  let gate = null;
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([on]),
+    projectSyncSyncStatus: () => snapshot([live]),
+    projectSyncLaunchUnity: async () => {
+      if (gate) await gate.promise;
+      return refusal;
+    },
+  });
+  const refresh = () => a.notice({});
+  const waitButton = () => a.button(a.rowOf("MyWorld"), "相手の終了を待って自動で開く");
+  await a.wait(() => a.button(a.rowOf("MyWorld"), "同期してから Unity を開く"), "for launch button");
+
+  // While the launch runs, a status that shows the peer's lock offers nothing that could not start.
+  gate = deferred();
+  await a.click(a.button(a.rowOf("MyWorld"), "同期してから Unity を開く"));
+  live = status(on.path, "MyWorld", "locked", { lock_owner: "pc-a", lock_heartbeat_at: heartbeat, lock_oid: peerOid });
+  await refresh();
+  await a.wait(() => a.rowOf("MyWorld").querySelector(".project-sync-state")?.dataset.state === "locked", "for the locked state");
+  assert.ok(a.rowOf("MyWorld").querySelector(".project-sync-row-busy"), "the launch is still running");
+  assert.equal(waitButton(), undefined, "no wait button while the row's own action runs");
+  gate.resolve();
+  gate = null;
+  await a.wait(() => waitButton() && !waitButton().disabled, "for the wait button after the refusal");
+  const text = document.getElementById("project-sync-message").textContent;
+  assert.ok(!text.includes("T05:26:51"), `the refusal shows no raw UTC time: ${text}`);
+  assert.ok(text.includes("最後の応答 2026/12/04"), text);
+
+  // Locked, then synced: this PC took the lock and sent, so the peer let go.
+  live = status(on.path, "MyWorld", "idle", { last_run: "2026-12-04T05:31:00Z" });
+  await refresh();
+  await a.wait(() => !waitButton(), "for the buttons to go after locked → synced");
+
+  // A refusal while the row stays synced: periodic pulls say nothing about the lock, so the buttons stay.
+  await a.click(a.button(a.rowOf("MyWorld"), "同期してから Unity を開く"));
+  await a.wait(() => waitButton(), "for the wait button");
+  assert.match(a.rowOf("MyWorld").textContent, /起動しようとしたとき、pc-a が使用中でした/);
+  for (const lastRun of ["2026-12-04T05:32:00Z", "2026-12-04T05:33:00Z"]) {
+    live = status(on.path, "MyWorld", "idle", { last_run: lastRun });
+    await refresh();
+  }
+  assert.ok(waitButton(), "wait-and-launch survives idle refreshes");
+  // A live read of the lock replaces what the launch saw; Unity opening here ends it.
+  live = status(on.path, "MyWorld", "locked", { lock_owner: "pc-a", lock_heartbeat_at: "2026-12-04T05:36:00Z", lock_stale: true, lock_oid: "e".repeat(40) });
+  await refresh();
+  await a.wait(() => a.button(a.rowOf("MyWorld"), "ロックを引き継ぐ…"), "for takeover from the live stale lock");
+  assert.match(a.rowOf("MyWorld").textContent, /使用中：pc-a/);
+  live = status(on.path, "MyWorld", "unity-running");
+  await refresh();
+  live = status(on.path, "MyWorld", "idle", { last_run: "2026-12-04T05:40:00Z" });
+  await refresh();
+  await a.wait(() => !waitButton(), "for the buttons to go once Unity opened here");
+});
+
+test("a takeover the engine refuses drops the old lock and says how to look again, in local time", async (t) => {
+  const on = row("MyWorld", ROOT, { enabled: true, can_disable: true });
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([on]),
+    projectSyncSyncStatus: () => snapshot([status(on.path, "MyWorld", "idle")]),
+    projectSyncLaunchUnity: () => ({
+      launched: false, reason: "pc-x のロックが古くなっている疑いがあります。", editor: "2022.3.22f1",
+      lock_owner: "pc-x", lock_heartbeat_at: "2026-12-04T01:00:00Z", lock_stale: true, lock_oid: "f".repeat(40),
+    }),
+    projectSyncTakeoverLock: () => { throw new Error("pc-x のロックはまだ応答があります（最後の応答 2026-12-04T05:26:51Z）。引き継ぎません。"); },
+  });
+  await a.wait(() => a.button(a.rowOf("MyWorld"), "同期してから Unity を開く"), "for launch button");
+  await a.click(a.button(a.rowOf("MyWorld"), "同期してから Unity を開く"));
+  await a.wait(() => a.button(a.rowOf("MyWorld"), "ロックを引き継ぐ…"), "for takeover");
+  await a.click(a.button(a.rowOf("MyWorld"), "ロックを引き継ぐ…"));
+  await a.wait(() => !a.button(a.rowOf("MyWorld"), "ロックを引き継ぐ…"), "for the old lock to be dropped");
+  const text = document.getElementById("project-sync-message").textContent;
+  assert.ok(!text.includes("T05:26:51Z"), text);
+  assert.match(text, /もう一度押すと、いまのロックを確かめ直します/);
+});
+
+test("a lock notice goes once the lock no longer stops its row; a conflict row shows no stale owner", async (t) => {
+  const on = row("MyWorld", ROOT, { enabled: true, can_disable: true });
+  const lockNotice = { id: 5, project: "MyWorld", path: on.path, kind: "lock", key: "locked", title: "ロックで送れません", message: "pc-b が編集中です。", at: "2026-12-04T05:00:00Z" };
+  const conflictNotice = { id: 6, project: "MyWorld", path: on.path, kind: "conflict", key: "paused-conflict", title: "競合しました", message: "選んでください。", at: "2026-12-04T05:01:00Z" };
+  const dismissed = new Set();
+  const owner = { lock_owner: "pc-b", lock_heartbeat_at: "2026-12-04T05:00:00Z", lock_oid: "a".repeat(40) };
+  let live = status(on.path, "MyWorld", "locked", owner);
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([on]),
+    projectSyncSyncStatus: () => snapshot([live], [lockNotice, conflictNotice].filter((item) => !dismissed.has(item.id))),
+    projectSyncDismiss: (id) => { dismissed.add(id); },
+  });
+  const noticeOf = (kind) => document.querySelector(`.project-sync-notice[data-kind="${kind}"]`);
+  await a.wait(() => noticeOf("lock"), "for the lock notice");
+  assert.match(a.rowOf("MyWorld").textContent, /使用中：pc-b/);
+  // Unity open here while pc-b holds the lock: the lock notice stays.
+  live = status(on.path, "MyWorld", "unity-running", owner);
+  await a.notice({});
+  await a.wait(() => a.rowOf("MyWorld").querySelector('[data-state="unity-running"]'), "for the unity-running row");
+  assert.ok(noticeOf("lock"));
+  assert.equal(a.count("projectSyncDismiss"), 0);
+  // The engine keeps the owner it saw before the conflict: not shown. The lock no longer stops the row,
+  // so its notice is dismissed once; the conflict notice is left alone.
+  live = status(on.path, "MyWorld", "paused-conflict", owner);
+  await a.notice({});
+  await a.wait(() => a.rowOf("MyWorld").querySelector('[data-state="paused-conflict"]'), "for the conflict row");
+  assert.doesNotMatch(a.rowOf("MyWorld").textContent, /使用中：pc-b/);
+  await a.wait(() => !noticeOf("lock"), "for the lock notice to go");
+  live = status(on.path, "MyWorld", "idle");
+  await a.notice({});
+  await a.notice({});
+  assert.deepEqual(a.calls.filter((call) => call[0] === "projectSyncDismiss"), [["projectSyncDismiss", 5]]);
+  assert.ok(noticeOf("conflict"), "the conflict notice stays");
+});
