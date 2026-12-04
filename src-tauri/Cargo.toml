@@ -62,7 +62,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # 2.8 reports a click on a desktop notification to Rust.
 tauri-plugin-notification = "2.8"
 # The off-by-default 「プロジェクト同期」 section (project_sync.rs). Same licence (MPL-2.0).
-vcc-git-sync = { git = "https://github.com/KeisXR/vcc-git-sync", rev = "b01935a99ffc31b42ed30de64fbd39a9dfc8d7b6" }
+vcc-git-sync = { git = "https://github.com/KeisXR/vcc-git-sync", rev = "92b79fe6ccde9904ccbabab8b3050c935c24e778" }
 
 # Removes the API key the retired cloud classifier saved in Windows Credential Manager /
 # macOS Keychain (retired_classifier.rs).
