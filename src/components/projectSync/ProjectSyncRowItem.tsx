@@ -2,11 +2,21 @@ import {
   ATTENTION_STATES,
   CRASH_TEXT,
   NO_LAUNCH,
+  isLockLostStatus,
   pausedText,
+  peerLockDetail,
   stateLabel,
   type ProjectSyncLiveStatus,
   type ProjectSyncRow,
 } from "../../projectSyncProjects";
+
+export interface BlockedPeerLock {
+  lock_owner: string;
+  lock_heartbeat_at: string | null;
+  lock_stale: boolean;
+  lock_oid: string | null;
+  observed_last_run: string | null;
+}
 
 export interface ProjectSyncRowActions {
   onSwitch: (row: ProjectSyncRow, on: boolean) => void;
@@ -16,6 +26,10 @@ export interface ProjectSyncRowActions {
   onRemove: (row: ProjectSyncRow) => void;
   onOpenFolder: (row: ProjectSyncRow) => void;
   onLaunch: (row: ProjectSyncRow) => void;
+  onWaitLaunch: (row: ProjectSyncRow) => void;
+  onCancelWaitLaunch: (row: ProjectSyncRow) => void;
+  onTakeoverLock: (row: ProjectSyncRow, observedOid: string, owner: string, heartbeatAt: string | null) => void;
+  onAcknowledgeLockLost: (row: ProjectSyncRow) => void;
   onConflict: (row: ProjectSyncRow) => void;
   onRecover: (row: ProjectSyncRow) => void;
   onHistory: (row: ProjectSyncRow) => void;
@@ -23,12 +37,13 @@ export interface ProjectSyncRowActions {
 
 /**
  * 一覧の 1 行。スイッチ・取り込み・移動・外す・フォルダを開く・同期してから Unity を開く・
- * 競合を解決する・復帰の操作を選ぶ・履歴（過去の状態に戻す）。
+ * 起動待ち・ロック引き継ぎ・ロック喪失の再開・競合を解決する・復帰の操作を選ぶ・履歴（過去の状態に戻す）。
  * 何をできるかはエンジンの行（`switch_enabled` / `can_disable` / `onboard` / `can_relocate` / `can_remove`）に従う。
  */
 export function ProjectSyncRowItem({
   row,
   status,
+  blockedLock,
   index,
   busy,
   busyText,
@@ -37,6 +52,7 @@ export function ProjectSyncRowItem({
 }: {
   row: ProjectSyncRow;
   status: ProjectSyncLiveStatus | undefined;
+  blockedLock?: BlockedPeerLock;
   index: number;
   /** ほかの操作が動いている間は、どの行の操作も押せない。 */
   busy: boolean;
@@ -46,11 +62,23 @@ export function ProjectSyncRowItem({
   actions: ProjectSyncRowActions;
 }) {
   const state = status?.state ?? "";
-  const attention = ATTENTION_STATES.has(state);
+  const isWaitingLaunch = state === "waiting-launch" || Boolean(status?.waiting_launch);
+  const isLockLost = isLockLostStatus(status);
+  const badgeState = isWaitingLaunch ? "waiting-launch" : isLockLost ? "lock-lost" : state;
+  const attention = ATTENTION_STATES.has(badgeState);
   const showSwitch = row.switch_enabled || row.can_disable || row.enabled;
   const switchLocked = busy || (row.enabled ? !row.can_disable : !row.switch_enabled);
-  const paused = pausedText(state);
-  const canLaunch = Boolean(status) && !NO_LAUNCH.has(state);
+  const paused = pausedText(badgeState);
+  const canLaunch = Boolean(status) && !NO_LAUNCH.has(badgeState);
+  const peerLockOwner = isLockLost ? null : (status?.lock_owner ?? blockedLock?.lock_owner ?? null);
+  const peerLockHeartbeat = status?.lock_owner ? (status.lock_heartbeat_at ?? null) : (blockedLock?.lock_heartbeat_at ?? null);
+  const peerLockStale = status?.lock_owner ? Boolean(status.lock_stale) : Boolean(blockedLock?.lock_stale);
+  const peerLockOid = status?.lock_owner ? (status.lock_oid ?? null) : (blockedLock?.lock_oid ?? null);
+  const lockDetail = peerLockDetail({
+    lock_owner: peerLockOwner,
+    lock_heartbeat_at: peerLockHeartbeat,
+    lock_stale: peerLockStale,
+  });
   const titleId = `project-sync-row-${index}-name`;
 
   return (
@@ -67,8 +95,8 @@ export function ProjectSyncRowItem({
           <strong id={titleId}>{row.name}</strong>
           {row.list_label && <span className="badge">{row.list_label}</span>}
           {status && (
-            <span className={attention ? "badge attention project-sync-state" : "badge project-sync-state"} data-state={state}>
-              {stateLabel(state)}
+            <span className={attention ? "badge attention project-sync-state" : "badge project-sync-state"} data-state={badgeState}>
+              {stateLabel(badgeState)}
             </span>
           )}
         </div>
@@ -92,6 +120,7 @@ export function ProjectSyncRowItem({
       </p>
       {row.switch_reason && <p className="meta">{row.switch_reason}</p>}
       {status?.message && <p className="note-strong project-sync-status-text">{status.message}</p>}
+      {lockDetail && <p className="meta project-sync-lock-detail">{lockDetail}</p>}
       {status?.unity_process_check === "unavailable" && <p className="meta">プロセス確認は使えません（lockfile で判定中）</p>}
       {paused && <p className="note-strong project-sync-paused-text">{paused}</p>}
       {state === "unity-crash-suspected" && <p className="note-strong">{CRASH_TEXT}</p>}
@@ -134,6 +163,34 @@ export function ProjectSyncRowItem({
           <button className="button primary" type="button" data-action="recover" disabled={busy} onClick={() => actions.onRecover(row)}>
             復帰の操作を選ぶ…
           </button>
+        )}
+        {isLockLost && (
+          <button className="button primary" type="button" data-action="acknowledge-lock-lost" disabled={busy} onClick={() => actions.onAcknowledgeLockLost(row)}>
+            確認して同期を再開…
+          </button>
+        )}
+        {isWaitingLaunch && (
+          <button className="button secondary" type="button" data-action="cancel-wait-launch" disabled={busy} onClick={() => actions.onCancelWaitLaunch(row)}>
+            起動待ちをやめる
+          </button>
+        )}
+        {!isWaitingLaunch && !isLockLost && peerLockOwner && (canLaunch || state === "locked") && (
+          <>
+            <button className="button primary" type="button" data-action="wait-launch" disabled={busy} onClick={() => actions.onWaitLaunch(row)}>
+              相手の終了を待って自動で開く
+            </button>
+            {peerLockStale && peerLockOid && (
+              <button
+                className="button secondary"
+                type="button"
+                data-action="takeover-lock"
+                disabled={busy}
+                onClick={() => actions.onTakeoverLock(row, peerLockOid, peerLockOwner, peerLockHeartbeat)}
+              >
+                ロックを引き継ぐ…
+              </button>
+            )}
+          </>
         )}
         {canLaunch && (
           <button className="button secondary" type="button" data-action="launch" disabled={busy} onClick={() => actions.onLaunch(row)}>

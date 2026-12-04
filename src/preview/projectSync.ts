@@ -124,7 +124,19 @@ function registry(): ProjectSyncRegistry {
 }
 
 function statuses(): ProjectSyncLiveStatus[] {
-  const base = { phase: "", dirty: false, unity_running: false, unity_source: "", unity_process_check: "ok", last_run: "2026-12-01T09:30:00Z" };
+  const base = {
+    phase: "",
+    dirty: false,
+    unity_running: false,
+    unity_source: "",
+    unity_process_check: "ok",
+    last_run: "2026-12-01T09:30:00Z",
+    lock_owner: null,
+    lock_heartbeat_at: null,
+    lock_stale: false,
+    lock_oid: null,
+    waiting_launch: false,
+  };
   return [
     { ...base, path: `${ROOT}\\MyWorld`, name: "MyWorld", state: "idle", message: "", last_ok: "2026-12-01T09:30:00Z" },
     {
@@ -202,7 +214,7 @@ function conflictView(): ProjectSyncConflictView {
 function historyEntry(id: string, time: string, overrides: Partial<ProjectSyncHistoryEntry>): ProjectSyncHistoryEntry {
   return {
     id, short_id: id.slice(0, 7), committed_at: `${time.replace(" ", "T")}:00+09:00`, time, committed_utc: "",
-    host: "pc-a", kind: "auto", restored_from: null, message: `auto: pc-a ${time}`, added: 0, modified: 1, deleted: 0,
+    host: "pc-a", kind: "auto", auto_merged: false, restored_from: null, message: `auto: pc-a ${time}`, added: 0, modified: 1, deleted: 0,
     files: [{ path: "Assets/note.txt", kind: "変更" }], more_files: 0, sent: true, current: false, ...overrides,
   };
 }
@@ -328,6 +340,10 @@ export function previewProjectSyncDispatch(command: string, args: Record<string,
     case "project_sync_clone":
     case "project_sync_save_settings":
     case "project_sync_launch_unity":
+    case "project_sync_start_wait_launch":
+    case "project_sync_cancel_wait_launch":
+    case "project_sync_takeover_lock":
+    case "project_sync_acknowledge_lock_lost":
     case "project_sync_open_folder":
     case "project_sync_conflict_apply":
     case "project_sync_recover_view":

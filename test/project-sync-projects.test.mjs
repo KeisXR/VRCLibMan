@@ -47,7 +47,9 @@ function registry(projects) {
 function status(path, name, state, overrides = {}) {
   return {
     path, name, state, phase: "", message: "", dirty: false, unity_running: false, unity_source: "",
-    unity_process_check: "ok", last_run: null, last_ok: null, ...overrides,
+    unity_process_check: "ok", last_run: null, last_ok: null,
+    lock_owner: null, lock_heartbeat_at: null, lock_stale: false, lock_oid: null, waiting_launch: false,
+    ...overrides,
   };
 }
 
@@ -818,4 +820,117 @@ test("the notice listener drops notices after it stops and swallows a failed lis
     delete window.__TAURI_INTERNALS__;
     delete window.__TAURI_EVENT_PLUGIN_INTERNALS__;
   }
+});
+
+test("locked-by-peer rows and blocked launches offer wait-and-launch and confirmed stale lock takeover", async (t) => {
+  const on = row("MyWorld", ROOT, { enabled: true, can_disable: true });
+  const peerOid = "a".repeat(40);
+  let live = status(on.path, "MyWorld", "locked", {
+    lock_owner: "pc-a",
+    lock_heartbeat_at: "2026-12-04T01:00:00Z",
+    lock_stale: false,
+    lock_oid: peerOid,
+    message: "pc-a が編集中です。",
+  });
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([on]),
+    projectSyncSyncStatus: () => snapshot([live]),
+    projectSyncStartWaitLaunch: () => {
+      live = status(on.path, "MyWorld", "waiting-launch", { waiting_launch: true, lock_owner: "pc-a", message: "pc-a の終了を待っています。" });
+    },
+    projectSyncCancelWaitLaunch: () => {
+      live = status(on.path, "MyWorld", "locked", { lock_owner: "pc-a", lock_oid: peerOid });
+    },
+    projectSyncLaunchUnity: () => ({
+      launched: false,
+      reason: "pc-a のロックが古くなっている疑いがあります。",
+      editor: "2022.3.22f1",
+      lock_owner: "pc-a",
+      lock_heartbeat_at: "2026-12-04T00:00:00Z",
+      lock_stale: true,
+      lock_oid: peerOid,
+    }),
+    projectSyncTakeoverLock: () => ({
+      state: "mine",
+      acquired: true,
+      oid: "b".repeat(40),
+      owner_host: null,
+      heartbeat_at: null,
+      message: "pc-a の応答が途絶えたロックを引き継ぎました。",
+    }),
+  });
+  await a.wait(() => a.button(a.rowOf("MyWorld"), "相手の終了を待って自動で開く"), "for wait-launch button");
+  assert.match(a.rowOf("MyWorld").textContent, /使用中：pc-a/);
+  assert.equal(a.button(a.rowOf("MyWorld"), "ロックを引き継ぐ…"), undefined, "fresh lock offers no takeover");
+
+  await a.click(a.button(a.rowOf("MyWorld"), "相手の終了を待って自動で開く"));
+  assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncStartWaitLaunch"), ["projectSyncStartWaitLaunch", on.path]);
+  await a.wait(() => a.button(a.rowOf("MyWorld"), "起動待ちをやめる"), "for cancel wait button");
+  assert.equal(a.button(a.rowOf("MyWorld"), "同期してから Unity を開く"), undefined, "launch button hidden while waiting");
+
+  await a.click(a.button(a.rowOf("MyWorld"), "起動待ちをやめる"));
+  assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncCancelWaitLaunch"), ["projectSyncCancelWaitLaunch", on.path]);
+
+  // Blocked launch with stale lock surfaces takeover immediately even before next status poll.
+  live = status(on.path, "MyWorld", "idle");
+  await a.wait(() => a.rowOf("MyWorld").querySelector('[data-state="idle"]'), "for idle state");
+  await a.click(a.button(a.rowOf("MyWorld"), "同期してから Unity を開く"));
+  await a.wait(() => a.button(a.rowOf("MyWorld"), "ロックを引き継ぐ…"), "for immediate takeover button");
+  assert.match(a.rowOf("MyWorld").textContent, /応答が途絶えています/);
+
+  a.window.confirm = () => false;
+  await a.click(a.button(a.rowOf("MyWorld"), "ロックを引き継ぐ…"));
+  assert.equal(a.count("projectSyncTakeoverLock"), 0, "cancel confirmation prevents takeover");
+
+  a.window.confirm = () => true;
+  await a.click(a.button(a.rowOf("MyWorld"), "ロックを引き継ぐ…"));
+  await a.wait(() => a.count("projectSyncTakeoverLock") === 1, "for takeover call");
+  assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncTakeoverLock"), ["projectSyncTakeoverLock", on.path, peerOid]);
+});
+
+test("lock-lost pause requires confirmation before acknowledging and peer-conflict stays neutral", async (t) => {
+  const on = row("MyWorld", ROOT, { enabled: true, can_disable: true });
+  const peer = {
+    id: 9,
+    project: "MyWorld",
+    path: on.path,
+    kind: "peer-conflict",
+    key: "vcc-git-sync/conflict/abcd1234/20261204",
+    title: "相手の PC で競合が起きました",
+    message: "相手の PC（pc-a）で競合が起き、変更は退避されています。",
+    at: "2026-12-04T01:10:00Z",
+  };
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([on]),
+    projectSyncSyncStatus: () => snapshot([
+      status(on.path, "MyWorld", "locked", {
+        phase: "lock-lost",
+        message: "Unity を開いている間にロックを失ったため、変更はこのPCに記録だけしました。",
+      }),
+    ], [peer]),
+    projectSyncAcknowledgeLockLost: () => {},
+  });
+  await a.wait(() => a.button(a.rowOf("MyWorld"), "確認して同期を再開…"), "for lock-lost resume button");
+  const stateBadge = a.rowOf("MyWorld").querySelector(".project-sync-state");
+  assert.equal(stateBadge.textContent, "一時停止（ロック喪失）");
+  assert.ok(stateBadge.classList.contains("attention"));
+  assert.equal(a.button(a.rowOf("MyWorld"), "同期してから Unity を開く"), undefined);
+
+  const noticeEl = document.querySelector('.project-sync-notice[data-kind="peer-conflict"]');
+  assert.ok(noticeEl, "peer-conflict notice renders");
+  const noticeBadge = noticeEl.querySelector(".badge");
+  assert.equal(noticeBadge.textContent, "相手の競合");
+  assert.ok(!noticeBadge.classList.contains("attention"), "peer-conflict badge is neutral");
+  const noticeLink = noticeEl.querySelector("a.button");
+  assert.equal(noticeLink.textContent, "この行を表示");
+  assert.equal(noticeLink.getAttribute("href"), `#/project-sync/item/${encodeURIComponent(on.path)}`);
+
+  a.window.confirm = () => false;
+  await a.click(a.button(a.rowOf("MyWorld"), "確認して同期を再開…"));
+  assert.equal(a.count("projectSyncAcknowledgeLockLost"), 0);
+
+  a.window.confirm = () => true;
+  await a.click(a.button(a.rowOf("MyWorld"), "確認して同期を再開…"));
+  await a.wait(() => a.count("projectSyncAcknowledgeLockLost") === 1, "for acknowledge call");
+  assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncAcknowledgeLockLost"), ["projectSyncAcknowledgeLockLost", on.path]);
 });
