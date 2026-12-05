@@ -94,6 +94,7 @@ import type {
   ProjectSyncLaunchOutcome,
   ProjectSyncMutation,
   ProjectSyncNotice,
+  ProjectSyncOnboardChoices,
   ProjectSyncOnboardReport,
   ProjectSyncPlanView,
   ProjectSyncRegistry,
@@ -481,14 +482,17 @@ export const api = {
     call<ProjectSyncSwitched<ProjectSyncSwitchOff>>("project_sync_switch_off", { path, mode }),
   projectSyncRelocate: (path: string, newPath: string) =>
     call<ProjectSyncSwitched<ProjectSyncMutation>>("project_sync_relocate", { path, newPath }),
-  projectSyncOnboardPlan: (path: string, repoName: string | null, inPlace: boolean) =>
-    call<ProjectSyncPlanView>("project_sync_onboard_plan", { path, repoName, inPlace }),
-  projectSyncOnboardRun: (path: string, repoName: string) =>
-    call<ProjectSyncOnboardReport>("project_sync_onboard_run", { path, repoName }),
-  projectSyncOnboardInPlace: (path: string, repoName: string) =>
-    call<ProjectSyncOnboardReport>("project_sync_onboard_in_place", { path, repoName }),
-  projectSyncOnboardCopy: (source: string, dest: string, repoName: string) =>
-    call<ProjectSyncOnboardReport>("project_sync_onboard_copy", { source, dest, repoName }),
+  projectSyncOnboardPlan: (path: string, repoName: string | null, inPlace: boolean, choices?: ProjectSyncOnboardChoices) =>
+    call<ProjectSyncPlanView>("project_sync_onboard_plan", { path, repoName, inPlace, choices }),
+  projectSyncOnboardRun: (path: string, repoName: string, choices?: ProjectSyncOnboardChoices) =>
+    call<ProjectSyncOnboardReport>("project_sync_onboard_run", { path, repoName, choices }),
+  projectSyncOnboardInPlace: (path: string, repoName: string, choices?: ProjectSyncOnboardChoices) =>
+    call<ProjectSyncOnboardReport>("project_sync_onboard_in_place", { path, repoName, choices }),
+  projectSyncOnboardCopy: (source: string, dest: string, repoName: string, choices?: ProjectSyncOnboardChoices) =>
+    call<ProjectSyncOnboardReport>("project_sync_onboard_copy", { source, dest, repoName, choices }),
+  /** 取り込みの確認の対象をフォルダの画面で見せる（`relativePath` はプロジェクトのフォルダからの相対）。 */
+  projectSyncRevealPath: (path: string, relativePath: string | null) =>
+    call<void>("project_sync_reveal_path", { path, relativePath }),
   projectSyncOnboardAbandon: (path: string) => call<ProjectSyncOnboardReport>("project_sync_onboard_abandon", { path }),
   projectSyncServerProjects: () => call<ProjectSyncServerView>("project_sync_server_projects"),
   projectSyncClone: (repoName: string, dest: string | null) =>

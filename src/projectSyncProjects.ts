@@ -155,6 +155,262 @@ export interface ProjectSyncPlan {
   leftovers: string[];
   in_place?: boolean;
   writes?: string[];
+  /** 止める理由と注意を、直し方と操作つきで並べたもの。無いとき（古いエンジン）は `stop_reasons` / `warnings` を出す。 */
+  issues?: ProjectSyncOnboardIssue[];
+}
+
+/**
+ * 取り込みの確認で利用者が選んだ「初回送信のときに書き足すもの」。確認（`onboard_plan`）は何も書かず、
+ * この選択を含めた結果を返すだけ。書くのは「初回送信」のときだけ。
+ */
+export interface ProjectSyncOnboardChoices {
+  /** LFS で送るように `.gitattributes` に足すパス（プロジェクトのフォルダからの相対）。 */
+  extra_lfs: string[];
+  /** 送らないように `.gitignore` に足すパス。 */
+  extra_ignore: string[];
+  append_gitignore_template: boolean;
+  append_gitattributes_template: boolean;
+}
+
+/** 止める理由・注意の 1 件に付く操作。 */
+export interface ProjectSyncOnboardAction {
+  kind:
+    | "add-lfs"
+    | "add-ignore"
+    | "append-gitignore-template"
+    | "append-gitattributes-template"
+    | "open-in-folder"
+    | "switch-to-copy"
+    | "use-alternative-name"
+    | "clone-instead"
+    | "recheck"
+    | "open-registration"
+    | string;
+  label: string;
+  target: string | null;
+  note: string | null;
+}
+
+/** 止める理由・注意の 1 件（直し方つき）。 */
+export interface ProjectSyncOnboardIssue {
+  id: string;
+  severity: "block" | "warn" | string;
+  code: string;
+  title: string;
+  detail: string;
+  guidance: string;
+  path: string | null;
+  size_bytes: number | null;
+  actions: ProjectSyncOnboardAction[];
+}
+
+export function emptyOnboardChoices(): ProjectSyncOnboardChoices {
+  return { extra_lfs: [], extra_ignore: [], append_gitignore_template: false, append_gitattributes_template: false };
+}
+
+/** 何か選んでいるか。 */
+export function hasOnboardChoices(choices: ProjectSyncOnboardChoices | null | undefined): boolean {
+  if (!choices) return false;
+  return choices.extra_lfs.length > 0 || choices.extra_ignore.length > 0 || choices.append_gitignore_template || choices.append_gitattributes_template;
+}
+
+/** 同じ選択か（並びも含めて）。 */
+export function sameOnboardChoices(a: ProjectSyncOnboardChoices, b: ProjectSyncOnboardChoices): boolean {
+  const same = (x: string[], y: string[]) => x.length === y.length && x.every((item, index) => item === y[index]);
+  return same(a.extra_lfs, b.extra_lfs)
+    && same(a.extra_ignore, b.extra_ignore)
+    && a.append_gitignore_template === b.append_gitignore_template
+    && a.append_gitattributes_template === b.append_gitattributes_template;
+}
+
+/** 選択を足す操作か。 */
+export const CHOICE_ACTIONS = new Set(["add-lfs", "add-ignore", "append-gitignore-template", "append-gitattributes-template"]);
+
+/**
+ * 操作を選択に足した結果。選択を足す操作でないとき・対象のパスが無いときは null。
+ * 同じパスは 2 度足さない。
+ */
+export function addOnboardChoice(
+  choices: ProjectSyncOnboardChoices,
+  action: Pick<ProjectSyncOnboardAction, "kind" | "target">,
+): ProjectSyncOnboardChoices | null {
+  const target = action.target?.trim() ?? "";
+  const push = (list: string[]) => (list.includes(target) ? list : [...list, target]);
+  switch (action.kind) {
+    case "add-lfs":
+      return target ? { ...choices, extra_lfs: push(choices.extra_lfs) } : null;
+    case "add-ignore":
+      return target ? { ...choices, extra_ignore: push(choices.extra_ignore) } : null;
+    case "append-gitignore-template":
+      return { ...choices, append_gitignore_template: true };
+    case "append-gitattributes-template":
+      return { ...choices, append_gitattributes_template: true };
+    default:
+      return null;
+  }
+}
+
+/** 選んだものの 1 件（「取り消す」の対象）。 */
+export interface OnboardChoiceItem {
+  kind: "add-lfs" | "add-ignore" | "append-gitignore-template" | "append-gitattributes-template";
+  target: string | null;
+  label: string;
+  meta?: string;
+}
+
+/** 選んだものを、画面に並べる順の 1 件ずつにする。 */
+export function onboardChoiceItems(choices: ProjectSyncOnboardChoices): OnboardChoiceItem[] {
+  return [
+    ...choices.extra_lfs.map((path) => ({ kind: "add-lfs" as const, target: path, label: `${path} を LFS で送る`, meta: ".gitattributes" })),
+    ...choices.extra_ignore.map((path) => ({ kind: "add-ignore" as const, target: path, label: `${path} を送らない`, meta: ".gitignore" })),
+    ...(choices.append_gitignore_template
+      ? [{ kind: "append-gitignore-template" as const, target: null, label: ".gitignore に Unity 用の雛形を足す" }]
+      : []),
+    ...(choices.append_gitattributes_template
+      ? [{ kind: "append-gitattributes-template" as const, target: null, label: ".gitattributes に LFS の雛形を足す" }]
+      : []),
+  ];
+}
+
+/** 選んだものから 1 件を外した結果。 */
+export function removeOnboardChoice(choices: ProjectSyncOnboardChoices, item: Pick<OnboardChoiceItem, "kind" | "target">): ProjectSyncOnboardChoices {
+  switch (item.kind) {
+    case "add-lfs":
+      return { ...choices, extra_lfs: choices.extra_lfs.filter((path) => path !== item.target) };
+    case "add-ignore":
+      return { ...choices, extra_ignore: choices.extra_ignore.filter((path) => path !== item.target) };
+    case "append-gitignore-template":
+      return { ...choices, append_gitignore_template: false };
+    case "append-gitattributes-template":
+      return { ...choices, append_gitattributes_template: false };
+    default:
+      return choices;
+  }
+}
+
+/** 数が多くなりがちで、まとめて畳んで出す注意（直し方の操作が無いものだけ）。 */
+const FOLDABLE_WARNINGS: Record<string, string> = {
+  "nfd-name": "NFD 形式のファイル名",
+  "handmade-package": "手作りのパッケージ",
+  "package-note": "パッケージの注意",
+};
+
+/** 畳まずに必ず見せる注意。 */
+const PROMINENT_WARNINGS = new Set(["large-file", "external-package-ref"]);
+
+export interface OnboardIssueGroup {
+  code: string;
+  label: string;
+  issues: ProjectSyncOnboardIssue[];
+}
+
+/**
+ * 止める理由・注意を、出し方ごとに分ける。止める理由と、操作のある注意・大事な注意は 1 件ずつ見せる。
+ * 同じ種類の数の多い注意（NFD の名前・手作りのパッケージなど）が 2 件以上あるときだけ、種類ごとに畳む。
+ */
+export function splitOnboardIssues(issues: ProjectSyncOnboardIssue[]): {
+  blocks: ProjectSyncOnboardIssue[];
+  warnings: ProjectSyncOnboardIssue[];
+  folded: OnboardIssueGroup[];
+} {
+  const blocks = issues.filter((issue) => issue.severity === "block");
+  const rest = issues.filter((issue) => issue.severity !== "block");
+  const foldable = (issue: ProjectSyncOnboardIssue) =>
+    issue.code in FOLDABLE_WARNINGS && !PROMINENT_WARNINGS.has(issue.code) && (issue.actions ?? []).length === 0;
+  const counts = new Map<string, number>();
+  for (const issue of rest) if (foldable(issue)) counts.set(issue.code, (counts.get(issue.code) ?? 0) + 1);
+  const warnings: ProjectSyncOnboardIssue[] = [];
+  const groups = new Map<string, OnboardIssueGroup>();
+  for (const issue of rest) {
+    if (foldable(issue) && (counts.get(issue.code) ?? 0) >= 2) {
+      const group = groups.get(issue.code) ?? { code: issue.code, label: FOLDABLE_WARNINGS[issue.code] ?? issue.title, issues: [] };
+      group.issues.push(issue);
+      groups.set(issue.code, group);
+    } else {
+      warnings.push(issue);
+    }
+  }
+  return { blocks, warnings, folded: [...groups.values()] };
+}
+
+/** 止める理由・注意の対象のパスと大きさの 1 行。 */
+export function issuePlace(issue: Pick<ProjectSyncOnboardIssue, "path" | "size_bytes">): string {
+  if (!issue.path) return issue.size_bytes === null || issue.size_bytes === undefined ? "" : formatSize(issue.size_bytes);
+  return issue.size_bytes === null || issue.size_bytes === undefined ? issue.path : `${issue.path}（${formatSize(issue.size_bytes)}）`;
+}
+
+/** 操作の補足を 1 行の文にする（無いときは null）。 */
+export function actionNoteText(action: Pick<ProjectSyncOnboardAction, "label" | "note">): string | null {
+  return action.note ? `${action.label}：${action.note}` : null;
+}
+
+/** 同じ種類の「止める理由」を 1 つにまとめたもの（共通の文を上にまとめ、行をスリムにする）。 */
+export interface OnboardBlockGroup {
+  code: string;
+  issues: ProjectSyncOnboardIssue[];
+  sharedTitle: string | null;
+  sharedDetail: string | null;
+  sharedGuidance: string | null;
+  sharedNotes: string[];
+}
+
+function sharedIssueField(
+  issues: ProjectSyncOnboardIssue[],
+  pick: (issue: ProjectSyncOnboardIssue) => string,
+): string | null {
+  const first = pick(issues[0]);
+  if (!first) return null;
+  return issues.every((issue) => pick(issue) === first) ? first : null;
+}
+
+/**
+ * 「止める理由」を種類（code）ごとにまとめ、2 件以上ある種類では共通する見出し・説明・直し方・操作の補足を
+ * 上下に 1 回だけ出せるように抜き出す。
+ */
+export function groupOnboardBlocks(blocks: ProjectSyncOnboardIssue[]): OnboardBlockGroup[] {
+  const grouped = new Map<string, ProjectSyncOnboardIssue[]>();
+  for (const issue of blocks) {
+    const list = grouped.get(issue.code);
+    if (list) list.push(issue);
+    else grouped.set(issue.code, [issue]);
+  }
+  const result: OnboardBlockGroup[] = [];
+  for (const [code, issues] of grouped) {
+    if (issues.length < 2) {
+      result.push({
+        code,
+        issues,
+        sharedTitle: null,
+        sharedDetail: null,
+        sharedGuidance: null,
+        sharedNotes: [],
+      });
+      continue;
+    }
+    const noteCounts = new Map<string, number>();
+    for (const issue of issues) {
+      const seen = new Set<string>();
+      for (const action of issue.actions ?? []) {
+        const text = actionNoteText(action);
+        if (text && !seen.has(text)) {
+          seen.add(text);
+          noteCounts.set(text, (noteCounts.get(text) ?? 0) + 1);
+        }
+      }
+    }
+    const sharedNotes = [...noteCounts.entries()]
+      .filter(([, count]) => count >= 2)
+      .map(([text]) => text);
+    result.push({
+      code,
+      issues,
+      sharedTitle: sharedIssueField(issues, (issue) => issue.title),
+      sharedDetail: sharedIssueField(issues, (issue) => issue.detail),
+      sharedGuidance: sharedIssueField(issues, (issue) => issue.guidance),
+      sharedNotes,
+    });
+  }
+  return result;
 }
 
 export interface ProjectSyncPlanView {

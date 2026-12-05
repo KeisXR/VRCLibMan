@@ -1,6 +1,6 @@
 [package]
 name = "tauri-app"
-version = "0.9.5"
+version = "0.9.6"
 description = "Local organizer for VRChat and Booth assets you already own"
 authors = ["VRCLibMan"]
 license = "MPL-2.0"
@@ -62,7 +62,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # 2.8 reports a click on a desktop notification to Rust.
 tauri-plugin-notification = "2.8"
 # The off-by-default 「プロジェクト同期」 section (project_sync.rs). Same licence (MPL-2.0).
-vcc-git-sync = { git = "https://github.com/KeisXR/vcc-git-sync", rev = "a63076ef49f9146aefe7196ef369631bdb1b6e1e" }
+vcc-git-sync = { git = "https://github.com/KeisXR/vcc-git-sync", rev = "e52fb707c4ee1fa2f9c1283fa480a7f8e7aef9cb" }
 
 # Removes the API key the retired cloud classifier saved in Windows Credential Manager /
 # macOS Keychain (retired_classifier.rs).

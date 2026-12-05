@@ -532,6 +532,25 @@ test("the preview lists believable fictional projects while on and refuses chang
     assert.equal((await dispatch("project_sync_server_projects", {})).projects[0].created_by, "pc-a");
     await assert.rejects(dispatch("project_sync_switch_on", { path: list.projects[0].path }), /見本/);
     await assert.rejects(dispatch("project_sync_clone", { repoName: "MyWorld", dest: null }), /見本/);
+    // The onboarding plan of TestWorld is stopped by big scenes and follows the chosen fixes.
+    const test = list.projects.find((entry) => entry.name === "TestWorld");
+    const blocked = await dispatch("project_sync_onboard_plan", { path: test.path, repoName: null, inPlace: true });
+    assert.equal(blocked.mode, "in-place");
+    assert.equal(blocked.plan.can_run, false);
+    assert.equal(blocked.plan.issues.filter((item) => item.severity === "block").length, 3);
+    assert.ok(blocked.plan.issues.filter((item) => item.code === "nfd-name").length >= 2);
+    assert.ok(blocked.plan.issues.some((item) => item.code === "external-package-ref"));
+    const fixed = await dispatch("project_sync_onboard_plan", {
+      path: test.path, repoName: "TestWorld", inPlace: true,
+      choices: { extra_lfs: ["Assets/Open Maisonette/Open Maisonette.unity"], extra_ignore: ["ClaudeHandoff/"], append_gitignore_template: false, append_gitattributes_template: false },
+    });
+    assert.equal(fixed.plan.can_run, true);
+    assert.equal(fixed.plan.issues.filter((item) => item.severity === "block").length, 0);
+    assert.equal(fixed.plan.lfs_files, blocked.plan.lfs_files + 1);
+    assert.ok(fixed.plan.ignored.some((item) => item.path === "ClaudeHandoff/"));
+    assert.ok(fixed.plan.writes.some((line) => line.includes("ClaudeHandoff/")));
+    assert.equal(await dispatch("project_sync_reveal_path", { path: test.path, relativePath: null }), undefined);
+    await assert.rejects(dispatch("project_sync_onboard_in_place", { path: test.path, repoName: "TestWorld" }), /見本/);
     await dispatch("project_sync_set_enabled", { enabled: false });
   } finally {
     await server.close();
@@ -1107,4 +1126,369 @@ test("a lock notice goes once the lock no longer stops its row; a conflict row s
   await a.notice({});
   assert.deepEqual(a.calls.filter((call) => call[0] === "projectSyncDismiss"), [["projectSyncDismiss", 5]]);
   assert.ok(noticeOf("conflict"), "the conflict notice stays");
+});
+
+// 取り込みの確認の直し方（止める理由・注意の操作と、「初回送信」で書き足すもの）。
+const MB = 1024 * 1024;
+const SCENE = "Assets/Open Maisonette/Open Maisonette.unity";
+const BACKUP = "ClaudeHandoff/Backup_1/Open Maisonette.unity";
+const HANDOFF = "ClaudeHandoff/";
+const noChoices = () => ({ extra_lfs: [], extra_ignore: [], append_gitignore_template: false, append_gitattributes_template: false });
+const issue = (id, severity, code, overrides = {}) => ({
+  id, severity, code, title: `title-${id}`, detail: `detail-${id}`, guidance: `guide-${id}`, path: null, size_bytes: null, actions: [], ...overrides,
+});
+
+/** TestWorld の確認。選んだもの（`choices`）に合わせて止める理由が消える。 */
+function guidedPlan(path, name, inPlace, choices) {
+  const c = choices ?? noChoices();
+  const issues = [];
+  if (!c.extra_lfs.includes(SCENE)) {
+    issues.push(issue("scene", "block", "too-large", {
+      title: "1 つのファイルが大きすぎます", path: SCENE, size_bytes: 56 * MB,
+      detail: "50 MB を超えるファイルは LFS でないと受け取れません", guidance: "シーンは LFS で送ってください",
+      actions: [
+        { kind: "add-lfs", label: "LFS で送る", target: SCENE, note: "LFS はサーバーの容量を使います" },
+        { kind: "open-in-folder", label: "フォルダで見る", target: SCENE, note: null },
+        { kind: "switch-to-copy", label: "コピーを作って取り込む", target: null, note: null },
+      ],
+    }));
+  }
+  if (!c.extra_ignore.includes(HANDOFF)) {
+    issues.push(issue("backup", "block", "too-large", {
+      title: "控えのシーンが大きすぎます", path: BACKUP, size_bytes: 54 * MB,
+      actions: [{ kind: "add-ignore", label: `${HANDOFF} を送らない`, target: HANDOFF, note: null }],
+    }));
+  }
+  for (const n of [1, 2, 3]) issues.push(issue(`nfd-${n}`, "warn", "nfd-name", { path: `Assets/ガラス${n}.png`, title: "NFD の名前" }));
+  issues.push(issue("ext", "warn", "external-package-ref", { title: "外のパッケージを参照しています", path: "Packages/manifest.json" }));
+  issues.push(issue("hand", "warn", "handmade-package", { title: "手作りのパッケージ" }));
+  const blocks = issues.filter((item) => item.severity === "block");
+  return {
+    mode: inPlace ? "in-place" : "copy", server_url: SERVER, suggested_dest: `${SANDBOX}\\${name || "TestWorld"}`,
+    plan: plan({
+      folder_name: "TestWorld", repo_name: name || "TestWorld", can_run: blocks.length === 0, issues,
+      stop_reasons: blocks.map((item) => `legacy-stop-${item.id}`), warnings: ["legacy-warning-text"],
+      writes: [".git/（新しく作ります）", ...c.extra_lfs.map((p) => `.gitattributes に追加：${p}`)],
+    }),
+  };
+}
+
+const planCalls = (a) => a.calls.filter((call) => call[0] === "projectSyncOnboardPlan");
+const card = (id) => document.querySelector(`[data-issue-id="${id}"]`);
+const actionIn = (node, kind) => node?.querySelector(`[data-action="${kind}"]`);
+const draftItem = (kind, target) => [...document.querySelectorAll("#project-sync-onboard-draft li")]
+  .find((node) => node.getAttribute("data-choice-kind") === kind && (target === null || node.getAttribute("data-choice-target") === target));
+
+test("blocking issues show what is wrong and how to fix it; chosen fixes re-plan, unlock the start, and are sent with it", async (t) => {
+  const real = row("TestWorld", ROOT, { onboard: "copy", in_place: true });
+  const work = deferred();
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([real]),
+    projectSyncOnboardPlan: guidedPlan,
+    projectSyncOnboardInPlace: () => work.promise,
+  });
+  await a.wait(() => a.rowOf("TestWorld"), "for the row");
+  await a.click(a.button(a.rowOf("TestWorld"), "この場所で同期を始める…"));
+  await a.wait(() => document.querySelector("#project-sync-onboard-issues"), "for the issues");
+  assert.deepEqual(planCalls(a)[0], ["projectSyncOnboardPlan", real.path, null, true], "nothing chosen yet: no choices are sent");
+  const scene = card("scene");
+  assert.equal(document.querySelectorAll("#project-sync-onboard-issues li[data-issue-id]").length, 2);
+  assert.match(scene.textContent, /1 つのファイルが大きすぎます/);
+  assert.match(scene.textContent, /Open Maisonette\.unity（56\.0 MB）/);
+  assert.match(scene.textContent, /50 MB を超えるファイル/);
+  assert.match(scene.textContent, /直し方.*シーンは LFS で送ってください/);
+  assert.match(scene.textContent, /LFS はサーバーの容量を使います/, "the action's note is shown");
+  assert.deepEqual([...scene.querySelectorAll("button")].map((node) => node.textContent), ["LFS で送る", "フォルダで見る", "コピーを作って取り込む"]);
+  assert.match(card("backup").textContent, /54\.0 MB/);
+  const body = document.querySelector("#project-sync-onboard-body").textContent;
+  assert.doesNotMatch(body, /legacy-stop|legacy-warning-text/, "structured issues replace the plain lines");
+  assert.ok(document.querySelector("#project-sync-onboard-run").disabled);
+  assert.equal(document.querySelector("#project-sync-onboard-draft"), null);
+
+  await a.click(actionIn(card("scene"), "add-lfs"));
+  await a.wait(() => planCalls(a).length === 2 && !card("scene"), "for the LFS re-plan");
+  assert.deepEqual(planCalls(a)[1], ["projectSyncOnboardPlan", real.path, "TestWorld", true, { ...noChoices(), extra_lfs: [SCENE] }]);
+  assert.match(draftItem("add-lfs", SCENE).textContent, /Open Maisonette\.unity を LFS で送る/);
+  assert.ok(document.querySelector("#project-sync-onboard-run").disabled, "the backup still stops it");
+
+  await a.click(actionIn(card("backup"), "add-ignore"));
+  await a.wait(() => planCalls(a).length === 3 && !document.querySelector("#project-sync-onboard-issues"), "for the ignore re-plan");
+  const both = { ...noChoices(), extra_lfs: [SCENE], extra_ignore: [HANDOFF] };
+  assert.deepEqual(planCalls(a)[2], ["projectSyncOnboardPlan", real.path, "TestWorld", true, both]);
+  assert.ok(!document.querySelector("#project-sync-onboard-run").disabled, "nothing stops it any more");
+  assert.ok(draftItem("add-ignore", HANDOFF));
+
+  // 取り消すと、外した選択で確かめ直す。
+  await a.click(a.button(draftItem("add-lfs", SCENE), "取り消す"));
+  await a.wait(() => planCalls(a).length === 4 && card("scene"), "for the undo re-plan");
+  assert.deepEqual(planCalls(a)[3], ["projectSyncOnboardPlan", real.path, "TestWorld", true, { ...noChoices(), extra_ignore: [HANDOFF] }]);
+  assert.equal(draftItem("add-lfs", SCENE), undefined);
+  assert.ok(document.querySelector("#project-sync-onboard-run").disabled);
+  // Re-checking the same name keeps what was chosen.
+  await a.click(document.querySelector("#project-sync-onboard-check"));
+  await a.wait(() => planCalls(a).length === 5, "for the re-check");
+  assert.deepEqual(planCalls(a)[4][4], { ...noChoices(), extra_ignore: [HANDOFF] });
+  await a.click(actionIn(card("scene"), "add-lfs"));
+  await a.wait(() => planCalls(a).length === 6 && !document.querySelector("#project-sync-onboard-run").disabled, "for the unlocked start");
+
+  await a.click(document.querySelector("#project-sync-onboard-run"));
+  await a.wait(() => a.count("projectSyncOnboardInPlace") === 1, "for the in-place start");
+  assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncOnboardInPlace"),
+    ["projectSyncOnboardInPlace", real.path, "TestWorld", { ...noChoices(), extra_ignore: [HANDOFF], extra_lfs: [SCENE] }]);
+  work.resolve(done(real.path));
+  await a.wait(() => !document.querySelector("#project-sync-onboard"), "for the panel to close");
+  // Choices do not survive closing.
+  await a.click(a.button(a.rowOf("TestWorld"), "この場所で同期を始める…"));
+  await a.wait(() => planCalls(a).length === 7, "for the fresh plan");
+  assert.deepEqual(planCalls(a)[6], ["projectSyncOnboardPlan", real.path, null, true]);
+});
+
+test("warnings: important ones stay visible with their actions, repeated noise folds; copy mode keeps the choices and opens the folder", async (t) => {
+  const real = row("TestWorld", ROOT, { onboard: "copy", in_place: true });
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([real]),
+    projectSyncOnboardPlan: guidedPlan,
+    projectSyncRevealPath: () => undefined,
+    projectSyncOnboardCopy: () => done(`${SANDBOX}\\TestWorld`),
+  });
+  await a.wait(() => a.rowOf("TestWorld"), "for the row");
+  await a.click(a.button(a.rowOf("TestWorld"), "この場所で同期を始める…"));
+  await a.wait(() => document.querySelector("#project-sync-onboard-warnings"), "for the warnings");
+  const folded = document.querySelector('#project-sync-onboard-warnings details[data-code="nfd-name"]');
+  assert.ok(folded, "three NFD names fold into one group");
+  assert.match(folded.querySelector("summary").textContent, /NFD 形式のファイル名 · 3 件/);
+  assert.equal(folded.querySelectorAll("li").length, 3);
+  const ext = document.querySelector('#project-sync-onboard-warnings li[data-code="external-package-ref"]');
+  assert.ok(ext && !ext.closest("details"), "an external package reference is never folded away");
+  assert.match(ext.textContent, /外のパッケージを参照しています.*Packages\/manifest\.json/);
+  assert.match(ext.textContent, /直し方/);
+  const hand = document.querySelector('#project-sync-onboard-warnings li[data-code="handmade-package"]');
+  assert.ok(hand && !hand.closest("details"), "a single handmade package is shown on its own");
+  assert.equal(document.querySelectorAll('#project-sync-onboard-warnings li[data-code="nfd-name"]').length, 0);
+
+  await a.click(actionIn(card("scene"), "open-in-folder"));
+  await a.wait(() => a.count("projectSyncRevealPath") === 1, "for the reveal");
+  assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncRevealPath"), ["projectSyncRevealPath", real.path, SCENE]);
+  assert.equal(planCalls(a).length, 1, "revealing does not re-plan");
+
+  await a.click(actionIn(card("backup"), "add-ignore"));
+  await a.wait(() => planCalls(a).length === 2 && !card("backup"), "for the ignore");
+  await a.click(actionIn(card("scene"), "switch-to-copy"));
+  await a.wait(() => document.querySelector("#project-sync-onboard-title").textContent.includes("コピーを作って取り込み"), "for copy mode");
+  assert.deepEqual(planCalls(a)[2], ["projectSyncOnboardPlan", real.path, "TestWorld", false, { ...noChoices(), extra_ignore: [HANDOFF] }]);
+  assert.ok(draftItem("add-ignore", HANDOFF), "the choices survive switching to copy");
+  assert.equal(document.querySelector("#project-sync-onboard-dest").value, `${SANDBOX}\\TestWorld`);
+  await a.click(actionIn(card("scene"), "add-lfs"));
+  await a.wait(() => !document.querySelector("#project-sync-onboard-run").disabled, "for the unlocked copy");
+  assert.equal(planCalls(a)[3][3], false, "copy mode stays after another fix");
+  await a.click(document.querySelector("#project-sync-onboard-run"));
+  await a.wait(() => a.count("projectSyncOnboardCopy") === 1, "for the copy");
+  assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncOnboardCopy"),
+    ["projectSyncOnboardCopy", real.path, `${SANDBOX}\\TestWorld`, "TestWorld", { ...noChoices(), extra_ignore: [HANDOFF], extra_lfs: [SCENE] }]);
+});
+
+test("template fixes, re-check and the registration link; fixes wait while confirming and the chosen ones are run", async (t) => {
+  const avatar = row("MyAvatar", SANDBOX, { onboard: "onboard" });
+  const answer = deferred();
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([avatar]),
+    projectSyncOnboardPlan: (_path, name, _inPlace, choices) => {
+      const c = choices ?? noChoices();
+      const issues = [
+        ...(c.append_gitignore_template ? [] : [issue("ignore", "warn", "gitignore-missing", {
+          title: ".gitignore に Unity 用の除外がありません",
+          actions: [{ kind: "append-gitignore-template", label: "雛形を足す", target: null, note: null }],
+        })]),
+        ...(c.append_gitattributes_template ? [] : [issue("attrs", "warn", "gitattributes-missing", {
+          actions: [{ kind: "append-gitattributes-template", label: "LFS の雛形を足す", target: null, note: null }],
+        })]),
+        issue("server", "warn", "not-registered", {
+          actions: [
+            { kind: "open-registration", label: "登録の欄を開く", target: null, note: null },
+            { kind: "recheck", label: "もう一度確かめる", target: null, note: null },
+          ],
+        }),
+      ];
+      return { mode: "onboard", server_url: SERVER, suggested_dest: "", plan: plan({ repo_name: name || "MyAvatar", issues }) };
+    },
+    projectSyncOnboardRun: () => done(avatar.path),
+  });
+  const section = document.createElement("section");
+  section.className = "settings-section";
+  section.innerHTML = '<header><h2 id="project-sync-register">サーバーに登録</h2></header><form><input type="text"></form>';
+  document.body.appendChild(section);
+  let scrolled = null;
+  let focused = false;
+  section.scrollIntoView = (options) => { scrolled = options; };
+  section.querySelector("input").focus = () => { focused = true; };
+
+  await a.wait(() => a.rowOf("MyAvatar"), "for the row");
+  await a.click(a.button(a.rowOf("MyAvatar"), "取り込む…"));
+  await a.wait(() => card("ignore"), "for the plan");
+  await a.click(actionIn(card("server"), "open-registration"));
+  assert.equal(scrolled?.block, "start", "the registration section is scrolled into view");
+  assert.ok(focused, "its first field takes the focus");
+
+  await a.click(actionIn(card("ignore"), "append-gitignore-template"));
+  await a.wait(() => planCalls(a).length === 2 && !card("ignore"), "for the template re-plan");
+  assert.deepEqual(planCalls(a)[1][4], { ...noChoices(), append_gitignore_template: true });
+  assert.match(draftItem("append-gitignore-template", null).textContent, /\.gitignore に Unity 用の雛形を足す/);
+  await a.click(actionIn(card("server"), "recheck"));
+  await a.wait(() => planCalls(a).length === 3, "for the re-check");
+  assert.deepEqual(planCalls(a)[2], ["projectSyncOnboardPlan", avatar.path, "MyAvatar", false, { ...noChoices(), append_gitignore_template: true }]);
+
+  // While the confirmation is open, no other fix can be chosen.
+  a.window.confirm = () => answer.promise;
+  await a.click(document.querySelector("#project-sync-onboard-run"));
+  assert.ok(actionIn(card("attrs"), "append-gitattributes-template").disabled, "fixes wait while the confirmation is open");
+  answer.resolve(true);
+  await a.wait(() => a.count("projectSyncOnboardRun") === 1, "for the run");
+  assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncOnboardRun"),
+    ["projectSyncOnboardRun", avatar.path, "MyAvatar", { ...noChoices(), append_gitignore_template: true }]);
+  section.remove();
+});
+
+test("groupOnboardBlocks hoists shared prose and notes while keeping distinct fields per item", async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  try {
+    const m = await server.ssrLoadModule("/src/projectSyncProjects.ts");
+    const lfsAction = (target) => ({ kind: "add-lfs", label: "LFS で送る", target, note: "LFS は容量を使います" });
+    const sharedTitle = "1 つのファイルが大きすぎます";
+    const sharedDetail = "50 MB 超です";
+    const groups = m.groupOnboardBlocks([
+      issue("b1", "block", "too-large", {
+        title: sharedTitle, detail: sharedDetail, guidance: "シーンは LFS で", path: "Assets/A.unity",
+        actions: [lfsAction("Assets/A.unity"), { kind: "open-in-folder", label: "開く", target: "Assets/A.unity", note: "A 固有の補足" }],
+      }),
+      issue("b2", "block", "too-large", {
+        title: sharedTitle, detail: sharedDetail, guidance: "控えなら除外", path: "ClaudeHandoff/B1.unity",
+        actions: [lfsAction("ClaudeHandoff/B1.unity")],
+      }),
+      issue("b3", "block", "too-large", {
+        title: sharedTitle, detail: sharedDetail, guidance: "控えなら除外", path: "ClaudeHandoff/B2.unity",
+        actions: [lfsAction("ClaudeHandoff/B2.unity"), lfsAction("ClaudeHandoff/B2.unity")],
+      }),
+      issue("solo", "block", "missing-meta", {
+        title: "meta がありません", detail: "meta 欠落", guidance: "Unity で開く",
+        actions: [{ kind: "recheck", label: "再確認", target: null, note: "単独の補足" }],
+      }),
+    ]);
+    assert.equal(groups.length, 2);
+    assert.equal(groups[0].code, "too-large");
+    assert.equal(groups[0].sharedTitle, sharedTitle);
+    assert.equal(groups[0].sharedDetail, sharedDetail);
+    assert.equal(groups[0].sharedGuidance, null, "distinct guidance stays per item");
+    assert.deepEqual(groups[0].sharedNotes, ["LFS で送る：LFS は容量を使います"]);
+    assert.equal(groups[1].code, "missing-meta");
+    assert.equal(groups[1].sharedTitle, null, "single-item group hoists nothing");
+    assert.deepEqual(groups[1].sharedNotes, []);
+  } finally {
+    await server.close();
+  }
+});
+
+test("same-code blocking issues dedupe shared copy, fold writes/ignored details, and hoist shared detail in folded groups", async (t) => {
+  const real = row("TestWorld", ROOT, { onboard: "copy", in_place: true });
+  const backupGuide = "控えならフォルダごと送らないのがおすすめです。";
+  const sharedDetail = "50 MB を超えるファイルは LFS に入れないとサーバーが受け取りません。";
+  const lfsNote = "LFS はサーバーの容量を使います。";
+  const BACKUP_1 = "ClaudeHandoff/Backup_1/Scene.unity";
+  const BACKUP_2 = "ClaudeHandoff/Backup_2/Scene.unity";
+  const makeBlocks = (choices) => {
+    const c = choices ?? noChoices();
+    const list = [];
+    if (!c.extra_lfs.includes(SCENE)) {
+      list.push(issue("b-main", "block", "too-large", {
+        title: "1 つのファイルが大きすぎます", detail: sharedDetail, guidance: "シーンは LFS で送ってください。",
+        path: SCENE, size_bytes: 56 * MB,
+        actions: [{ kind: "add-lfs", label: "LFS で送る", target: SCENE, note: lfsNote }],
+      }));
+    }
+    if (!c.extra_ignore.includes(BACKUP_1)) {
+      list.push(issue("b-bak1", "block", "too-large", {
+        title: "1 つのファイルが大きすぎます", detail: sharedDetail, guidance: backupGuide,
+        path: BACKUP_1, size_bytes: 54 * MB,
+        actions: [
+          { kind: "add-ignore", label: `${BACKUP_1} を送らない`, target: BACKUP_1, note: null },
+          { kind: "add-lfs", label: "LFS で送る", target: BACKUP_1, note: lfsNote },
+        ],
+      }));
+    }
+    if (!c.extra_ignore.includes(BACKUP_2)) {
+      list.push(issue("b-bak2", "block", "too-large", {
+        title: "1 つのファイルが大きすぎます", detail: sharedDetail, guidance: backupGuide,
+        path: BACKUP_2, size_bytes: 55 * MB,
+        actions: [
+          { kind: "add-ignore", label: `${BACKUP_2} を送らない`, target: BACKUP_2, note: null },
+          { kind: "add-lfs", label: "LFS で送る", target: BACKUP_2, note: lfsNote },
+        ],
+      }));
+    }
+    return list;
+  };
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([real]),
+    projectSyncOnboardPlan: (_path, name, inPlace, choices) => {
+      const blocks = makeBlocks(choices);
+      const issues = [
+        ...blocks,
+        ...[1, 2].map((n) => issue(`nfd-${n}`, "warn", "nfd-name", {
+          title: "NFD", detail: "Mac の濁点形式です", guidance: "必要ならリネームしてください", path: `Assets/img${n}.png`, size_bytes: 1024,
+        })),
+      ];
+      return {
+        mode: inPlace ? "in-place" : "copy", server_url: SERVER, suggested_dest: `${SANDBOX}\\TestWorld`,
+        plan: plan({
+          folder_name: "TestWorld", repo_name: name || "TestWorld", can_run: blocks.length === 0, issues,
+          writes: [".git/（新しく作ります）", ".gitignore"],
+          ignored: [{ path: "Library/", kind: "unity" }],
+        }),
+      };
+    },
+  });
+  await a.wait(() => a.rowOf("TestWorld"), "for the row");
+  await a.click(a.button(a.rowOf("TestWorld"), "この場所で同期を始める…"));
+  await a.wait(() => document.querySelector("#project-sync-onboard-issues"), "for grouped blocks");
+
+  const blockGroup = document.querySelector('#project-sync-onboard-issues .project-sync-block-group[data-code="too-large"]');
+  assert.ok(blockGroup);
+  const blockTitle = blockGroup.querySelector(".project-sync-block-group-title");
+  assert.ok(blockTitle);
+  assert.equal(blockTitle.querySelector(".project-sync-issue-title").textContent, "1 つのファイルが大きすぎます");
+  assert.equal(blockTitle.querySelector(".meta").textContent, "3 件");
+  assert.doesNotMatch(blockTitle.textContent, /（3 件）/);
+  const countMatches = (text, re) => (text.match(re) ?? []).length;
+  assert.equal(countMatches(blockGroup.textContent, /1 つのファイルが大きすぎます/g), 1);
+  assert.equal(countMatches(blockGroup.textContent, /50 MB を超えるファイルは LFS に入れないとサーバーが受け取りません。/g), 1);
+  assert.equal(countMatches(blockGroup.textContent, /LFS はサーバーの容量を使います。/g), 1);
+  // Adjacent identical backup guidance is rendered on b-bak1, omitted on b-bak2.
+  assert.equal(countMatches(blockGroup.textContent, /控えならフォルダごと送らないのがおすすめです。/g), 1);
+  assert.match(card("b-bak1").textContent, /直し方/);
+  assert.doesNotMatch(card("b-bak2").textContent, /直し方/);
+
+  // Removing b-bak1 makes b-bak2 the first backup row so it regains the backup guidance.
+  await a.click(actionIn(card("b-bak1"), "add-ignore"));
+  await a.wait(() => !card("b-bak1"), "for first backup removal");
+  assert.match(card("b-bak2").textContent, /直し方.*控えならフォルダごと送らないのがおすすめです/);
+
+  // Unified top overview note replaces scattered parenthetical notes on headings and buttons.
+  const note = document.querySelector("#project-sync-onboard-body .project-sync-onboard-note").textContent;
+  assert.match(note, /確認中はファイルを書き換えません/);
+  assert.match(note, /確認事項はそのままでも送信できます/);
+  assert.equal(document.querySelector("#project-sync-onboard-draft h4").textContent, "初回送信で書き足す設定");
+  assert.equal(document.querySelector("#project-sync-onboard-warnings h4").textContent, "確認事項");
+  assert.equal(document.querySelector("#project-sync-onboard-run").textContent, "この場所で始める");
+
+  // Folded nfd-name shows shared detail once above list, not repeated per bullet.
+  const nfdGroup = document.querySelector('#project-sync-onboard-warnings details[data-code="nfd-name"]');
+  assert.ok(nfdGroup);
+  assert.equal(countMatches(nfdGroup.textContent, /Mac の濁点形式です/g), 1);
+  assert.equal(nfdGroup.querySelectorAll("li").length, 2);
+
+  // Writes and ignored lists are folded into #project-sync-onboard-details by default.
+  const details = document.querySelector("#project-sync-onboard-details");
+  assert.ok(details);
+  assert.equal(details.hasAttribute("open"), false);
+  assert.equal(details.querySelector("summary").textContent, "詳細：このフォルダに書くもの 2 件・送らないもの 1 件");
+  assert.match(details.textContent, /Library\/（Unity が作り直すもの）/);
 });

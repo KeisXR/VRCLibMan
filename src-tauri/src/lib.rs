@@ -465,6 +465,7 @@ pub fn run() {
             project_sync::projects::project_sync_takeover_lock,
             project_sync::projects::project_sync_acknowledge_lock_lost,
             project_sync::projects::project_sync_open_folder,
+            project_sync::projects::project_sync_reveal_path,
             project_sync::resolve::project_sync_conflict_view,
             project_sync::resolve::project_sync_conflict_apply,
             project_sync::resolve::project_sync_recover_view,
