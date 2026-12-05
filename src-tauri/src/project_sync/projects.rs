@@ -22,7 +22,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 use vcc_git_sync::autosync::{AutoSettings, ProjectStatus};
 use vcc_git_sync::engine::SessionLock;
-use vcc_git_sync::onboard::OnboardReport;
+use vcc_git_sync::onboard::{OnboardChoices, OnboardReport};
 use vcc_git_sync::pathsafe::{path_key, same_path};
 use vcc_git_sync::registry::{
     MutationReport, RegistryReport, add_manual, list_registry, remove_config,
@@ -40,6 +40,7 @@ const NO_PATH: &str = "フォルダのパスを入力してください。";
 const NOT_ABSOLUTE: &str = "フォルダは絶対パスで指定してください。";
 const NOT_FOLDER: &str = "フォルダではありません。";
 const LIST_BUSY: &str = "プロジェクトの一覧を読み書きできませんでした。もう一度試してください。";
+const BAD_REVEAL_PATH: &str = "プロジェクトの中の正しい相対パスを指定してください。";
 const BAD_LOCK_OID: &str =
     "引き継ぐロックの ID が正しくありません。状態を更新してからやり直してください。";
 
@@ -332,13 +333,15 @@ pub async fn project_sync_onboard_plan(
     path: String,
     repo_name: Option<String>,
     in_place: Option<bool>,
+    choices: Option<OnboardChoices>,
 ) -> Result<PlanView, String> {
     let service = sync.require()?;
     blocking(move || {
         let path = listed(&service, &path)?;
         let name = repo_name.filter(|name| !name.trim().is_empty());
+        let choices = choices.unwrap_or_default();
         service
-            .onboard_plan_for(&path, name.as_deref(), in_place.unwrap_or(false))
+            .onboard_plan_with_choices(&path, name.as_deref(), in_place.unwrap_or(false), &choices)
             .map_err(text)
     })
     .await
@@ -351,12 +354,16 @@ pub async fn project_sync_onboard_run(
     sync: State<'_, ProjectSyncState>,
     path: String,
     repo_name: String,
+    choices: Option<OnboardChoices>,
 ) -> Result<OnboardReport, String> {
     main_only(&view)?;
     let service = sync.require()?;
     blocking(move || {
         let path = listed(&service, &path)?;
-        service.onboard_run(&path, &repo_name).map_err(text)
+        let choices = choices.unwrap_or_default();
+        service
+            .onboard_run_with_choices(&path, &repo_name, &choices)
+            .map_err(text)
     })
     .await
 }
@@ -368,12 +375,16 @@ pub async fn project_sync_onboard_in_place(
     sync: State<'_, ProjectSyncState>,
     path: String,
     repo_name: String,
+    choices: Option<OnboardChoices>,
 ) -> Result<OnboardReport, String> {
     main_only(&view)?;
     let service = sync.require()?;
     blocking(move || {
         let path = listed(&service, &path)?;
-        service.onboard_in_place(&path, &repo_name).map_err(text)
+        let choices = choices.unwrap_or_default();
+        service
+            .onboard_in_place_with_choices(&path, &repo_name, &choices)
+            .map_err(text)
     })
     .await
 }
@@ -386,14 +397,16 @@ pub async fn project_sync_onboard_copy(
     source: String,
     dest: String,
     repo_name: String,
+    choices: Option<OnboardChoices>,
 ) -> Result<OnboardReport, String> {
     main_only(&view)?;
     let service = sync.require()?;
     blocking(move || {
         let source = listed(&service, &source)?;
         let dest = picked(&dest)?;
+        let choices = choices.unwrap_or_default();
         service
-            .onboard_copy(&source, &dest, &repo_name)
+            .onboard_copy_with_choices(&source, &dest, &repo_name, &choices)
             .map_err(text)
     })
     .await
@@ -606,6 +619,102 @@ pub async fn project_sync_open_folder(
         open_folder(&path)
     })
     .await
+}
+
+/// 一覧にあるプロジェクトのフォルダ、またはその中の項目（相対パス）を OS のファイル画面で開く。
+/// ファイルやシンボリックリンクは起動せず、保存先のフォルダ内で表示する。
+#[tauri::command]
+pub async fn project_sync_reveal_path(
+    view: tauri::Webview,
+    sync: State<'_, ProjectSyncState>,
+    path: String,
+    relative_path: Option<String>,
+) -> Result<(), String> {
+    main_only(&view)?;
+    let service = sync.require()?;
+    blocking(move || {
+        let path = listed(&service, &path)?;
+        reveal_path(&path, relative_path.as_deref())
+    })
+    .await
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RevealTarget {
+    OpenFolder(PathBuf),
+    RevealItem(PathBuf),
+}
+
+fn resolve_reveal_target(
+    project: &Path,
+    relative_path: Option<&str>,
+) -> Result<RevealTarget, String> {
+    let root = openable_folder(project)?;
+    let raw = match relative_path {
+        Some(value) => value.trim(),
+        None => "",
+    };
+    if raw.is_empty() {
+        return Ok(RevealTarget::OpenFolder(root));
+    }
+    if raw.contains('\0') || raw.contains(':') || raw.starts_with('/') || raw.starts_with('\\') {
+        return Err(BAD_REVEAL_PATH.into());
+    }
+    let trimmed = if let Some(rest) = raw.strip_suffix('/') {
+        rest
+    } else if let Some(rest) = raw.strip_suffix('\\') {
+        rest
+    } else {
+        raw
+    };
+    if trimmed.is_empty() {
+        return Err(BAD_REVEAL_PATH.into());
+    }
+    let segments: Vec<&str> = trimmed.split(['/', '\\']).collect();
+    if segments.iter().any(|seg| {
+        seg.is_empty()
+            || *seg == "."
+            || *seg == ".."
+            || !matches!(
+                Path::new(seg).components().collect::<Vec<_>>().as_slice(),
+                [Component::Normal(_)]
+            )
+    }) {
+        return Err(BAD_REVEAL_PATH.into());
+    }
+    let mut cur = root;
+    for (idx, seg) in segments.iter().enumerate() {
+        cur.push(seg);
+        let meta = std::fs::symlink_metadata(&cur)
+            .map_err(|_| "ファイルまたはフォルダが見つかりません。".to_string())?;
+        let is_last = idx + 1 == segments.len();
+        if !is_last {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(NOT_FOLDER.into());
+            }
+        } else if meta.is_dir() && !meta.file_type().is_symlink() {
+            return Ok(RevealTarget::OpenFolder(cur));
+        } else {
+            return Ok(RevealTarget::RevealItem(cur));
+        }
+    }
+    Err(BAD_REVEAL_PATH.into())
+}
+
+fn reveal_path(project: &Path, relative_path: Option<&str>) -> Result<(), String> {
+    match resolve_reveal_target(project, relative_path)? {
+        RevealTarget::OpenFolder(dir) => tauri_plugin_opener::open_path(&dir, None::<&str>)
+            .map_err(|_| "フォルダを開けませんでした。".to_string()),
+        RevealTarget::RevealItem(item) => {
+            if tauri_plugin_opener::reveal_item_in_dir(&item).is_ok() {
+                return Ok(());
+            }
+            if let Some(parent) = item.parent() {
+                return open_folder(parent);
+            }
+            Err("フォルダを開けませんでした。".to_string())
+        }
+    }
 }
 
 fn open_folder(path: &Path) -> Result<(), String> {
@@ -974,5 +1083,90 @@ mod tests {
             }
         }
         assert!(commands >= 20, "{commands}");
+    }
+
+    #[test]
+    fn reveal_target_allows_files_and_folders_inside_project_and_refuses_escape_and_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("MyWorld");
+        let sub = project.join("Assets").join("Scenes");
+        std::fs::create_dir_all(&sub).unwrap();
+        let file = sub.join("Main.unity");
+        std::fs::write(&file, b"%YAML 1.1\n").unwrap();
+
+        assert_eq!(
+            resolve_reveal_target(&project, None).unwrap(),
+            RevealTarget::OpenFolder(project.clone())
+        );
+        assert_eq!(
+            resolve_reveal_target(&project, Some("   ")).unwrap(),
+            RevealTarget::OpenFolder(project.clone())
+        );
+        assert_eq!(
+            resolve_reveal_target(&project, Some("Assets/Scenes/")).unwrap(),
+            RevealTarget::OpenFolder(sub.clone())
+        );
+        assert_eq!(
+            resolve_reveal_target(&project, Some("Assets/Scenes/Main.unity")).unwrap(),
+            RevealTarget::RevealItem(file.clone())
+        );
+
+        for bad in [
+            "/",
+            "\\",
+            "/Assets",
+            "\\Assets",
+            "C:\\Windows",
+            "D:Assets",
+            "..",
+            "../other",
+            "Assets/../Main",
+            ".",
+            "./Assets",
+            "Assets//Scenes",
+            "Assets/Main\0.unity",
+        ] {
+            assert_eq!(
+                resolve_reveal_target(&project, Some(bad)).unwrap_err(),
+                BAD_REVEAL_PATH,
+                "{bad}"
+            );
+        }
+        assert!(resolve_reveal_target(&project, Some("Assets/Missing.unity")).is_err());
+
+        #[cfg(windows)]
+        {
+            let outside = dir.path().join("Outside");
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::write(outside.join("secret.txt"), b"hi").unwrap();
+            let link_dir = project.join("LinkDir");
+            if std::os::windows::fs::symlink_dir(&outside, &link_dir).is_ok() {
+                assert_eq!(
+                    resolve_reveal_target(&project, Some("LinkDir")).unwrap(),
+                    RevealTarget::RevealItem(link_dir.clone())
+                );
+                assert_eq!(
+                    resolve_reveal_target(&project, Some("LinkDir/secret.txt")).unwrap_err(),
+                    NOT_FOLDER
+                );
+            }
+        }
+        #[cfg(unix)]
+        {
+            let outside = dir.path().join("Outside");
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::write(outside.join("secret.txt"), b"hi").unwrap();
+            let link_dir = project.join("LinkDir");
+            if std::os::unix::fs::symlink(&outside, &link_dir).is_ok() {
+                assert_eq!(
+                    resolve_reveal_target(&project, Some("LinkDir")).unwrap(),
+                    RevealTarget::RevealItem(link_dir.clone())
+                );
+                assert_eq!(
+                    resolve_reveal_target(&project, Some("LinkDir/secret.txt")).unwrap_err(),
+                    NOT_FOLDER
+                );
+            }
+        }
     }
 }

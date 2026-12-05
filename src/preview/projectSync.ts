@@ -4,12 +4,18 @@
  * 一覧・状態・知らせ・サーバーの一覧・競合の画面・履歴と戻したときの差分は、架空の決まった値を返す。
  * 競合の確定・復帰・戻す操作はできない（戻す操作は、本物と同じく確認の履歴の先頭 `expectedHead` の形を
  * 確かめてから断る）。
+ * 取り込みの確認（`project_sync_onboard_plan`）は、TestWorld で大きなシーンに止められる例を返し、選んだもの
+ * （`choices`）に合わせて結果を変える（直し方の流れを見本で試せる）。「初回送信」はできない。
  */
 import type { ProjectSyncEnvironment, ProjectSyncStatus, ProjectSyncTokenState } from "../projectSync";
 import type {
   ProjectSyncEngineSettings,
   ProjectSyncLiveStatus,
   ProjectSyncNotice,
+  ProjectSyncOnboardChoices,
+  ProjectSyncOnboardIssue,
+  ProjectSyncPlan,
+  ProjectSyncPlanView,
   ProjectSyncRegistry,
   ProjectSyncRow,
   ProjectSyncServerView,
@@ -270,6 +276,166 @@ function restorePlan(target: string, paths: string[]): ProjectSyncRestorePlan {
   };
 }
 
+const MB = 1024 * 1024;
+const MAIN_SCENE = "Assets/Open Maisonette/Open Maisonette.unity";
+const HANDOFF = "ClaudeHandoff/";
+const BACKUPS = [
+  { path: "ClaudeHandoff/Backup_1/Open Maisonette.unity", size: 54 * MB },
+  { path: "ClaudeHandoff/Backup_2/Open Maisonette.unity", size: 56 * MB },
+];
+const LFS_NOTE = "LFS はサーバーの容量を使います。サーバーの LFS の上限を確かめてください。";
+
+/** 見本の選択（本物と同じ形でなければ空とみなす）。 */
+function previewChoices(value: unknown): ProjectSyncOnboardChoices {
+  const raw = (value ?? {}) as Partial<ProjectSyncOnboardChoices>;
+  const list = (items: unknown) => (Array.isArray(items) ? items.map(String) : []);
+  return {
+    extra_lfs: list(raw.extra_lfs),
+    extra_ignore: list(raw.extra_ignore),
+    append_gitignore_template: Boolean(raw.append_gitignore_template),
+    append_gitattributes_template: Boolean(raw.append_gitattributes_template),
+  };
+}
+
+function tooLarge(id: string, path: string, size: number, handoff: boolean): ProjectSyncOnboardIssue {
+  return {
+    id,
+    severity: "block",
+    code: "too-large",
+    title: "1 つのファイルが大きすぎます",
+    detail: "50 MB を超えるファイルは、LFS に入れないとサーバーが受け取りません。",
+    guidance: handoff
+      ? "作業用の控え（バックアップ）なら、フォルダごと送らないのがおすすめです。同期したいときは LFS で送ってください。"
+      : "シーンなど同期したいファイルは LFS で送ってください。",
+    path,
+    size_bytes: size,
+    actions: [
+      ...(handoff ? [{ kind: "add-ignore", label: `${HANDOFF} を送らない`, target: HANDOFF, note: null }] : []),
+      { kind: "add-lfs", label: "LFS で送る", target: path, note: LFS_NOTE },
+      { kind: "open-in-folder", label: "フォルダで見る", target: path, note: null },
+    ],
+  };
+}
+
+/** TestWorld の取り込みの確認。選んだものに合わせて、送るもの・止める理由・書くものを変える。 */
+function testWorldPlan(repoName: string, inPlace: boolean, choices: ProjectSyncOnboardChoices): ProjectSyncPlanView {
+  const lfs = new Set(choices.extra_lfs);
+  const ignoreHandoff = choices.extra_ignore.some((path) => path.replace(/\\/g, "/").replace(/\/?$/, "/") === HANDOFF);
+  let files = 1_240;
+  let bytes = 820 * MB;
+  let lfsFiles = 180;
+  let lfsBytes = 600 * MB;
+  const issues: ProjectSyncOnboardIssue[] = [];
+  if (lfs.has(MAIN_SCENE)) {
+    files += 1; bytes += 56 * MB; lfsFiles += 1; lfsBytes += 56 * MB;
+  } else {
+    issues.push(tooLarge("block-main-scene", MAIN_SCENE, 56 * MB, false));
+  }
+  BACKUPS.forEach((backup, index) => {
+    if (ignoreHandoff) return;
+    if (lfs.has(backup.path)) {
+      files += 1; bytes += backup.size; lfsFiles += 1; lfsBytes += backup.size;
+    } else {
+      issues.push(tooLarge(`block-backup-${index + 1}`, backup.path, backup.size, true));
+    }
+  });
+  if (!ignoreHandoff) { files += 3; bytes += 40_000; }
+  issues.push({
+    id: "warn-external-ref",
+    severity: "warn",
+    code: "external-package-ref",
+    title: "プロジェクトの外のパッケージを参照しています",
+    detail: "Packages/manifest.json が file:../SharedPackages/com.example.tools を参照しています。ほかの PC には届きません。",
+    guidance: "ほかの PC でも同じ場所にパッケージを置くか、VPM のパッケージとして入れ直してください。",
+    path: "Packages/manifest.json",
+    size_bytes: null,
+    actions: [{ kind: "open-in-folder", label: "フォルダで見る", target: "Packages/manifest.json", note: null }],
+  });
+  if (!choices.append_gitignore_template) {
+    issues.push({
+      id: "warn-gitignore",
+      severity: "warn",
+      code: "gitignore-missing",
+      title: ".gitignore に Unity 用の除外がありません",
+      detail: "Library/ や Temp/ は送りませんが、ほかの道具で commit したときに入ってしまいます。",
+      guidance: "Unity 用の雛形を足しておくと安全です（今ある行は消しません）。",
+      path: ".gitignore",
+      size_bytes: null,
+      actions: [{ kind: "append-gitignore-template", label: "雛形を足す", target: null, note: null }],
+    });
+  }
+  ["Assets/テクスチャ/ガラス.png", "Assets/テクスチャ/ドア.png", "Assets/モデル/ベッド.fbx"].forEach((path, index) => {
+    issues.push({
+      id: `warn-nfd-${index + 1}`,
+      severity: "warn",
+      code: "nfd-name",
+      title: "ファイル名の文字の形が違います（NFD）",
+      detail: "Mac で作った名前です。Windows では別の名前として扱われることがあります。",
+      guidance: "そのままでも送れます。気になるときは Unity の外で名前を付け直してください。",
+      path,
+      size_bytes: 120_000,
+      actions: [],
+    });
+  });
+  const blocks = issues.filter((issue) => issue.severity === "block");
+  const writes = [
+    ...(inPlace ? [".git/（新しく作ります）"] : []),
+    ".gitattributes（LFS の設定）",
+    ".gitignore（Unity 用の除外）",
+    ...choices.extra_lfs.map((path) => `.gitattributes に追加：${path}`),
+    ...choices.extra_ignore.map((path) => `.gitignore に追加：${path}`),
+    ...(choices.append_gitignore_template ? [".gitignore に Unity 用の雛形を追加"] : []),
+    ...(choices.append_gitattributes_template ? [".gitattributes に LFS の雛形を追加"] : []),
+  ];
+  const plan: ProjectSyncPlan = {
+    path: `${ROOT}\\TestWorld`,
+    folder_name: "TestWorld",
+    repo_name: repoName,
+    owner: "alice",
+    can_run: blocks.length === 0,
+    name_taken: null,
+    alternative_name: null,
+    integrity: { blocking: false, findings: [] },
+    stop_reasons: blocks.map((issue) => `${issue.title}：${issue.path}`),
+    files,
+    bytes,
+    lfs_files: lfsFiles,
+    lfs_bytes: lfsBytes,
+    ignored: [
+      { path: "Library/", kind: "unity" },
+      { path: "Packages/（vpm のもの）", kind: "packages" },
+      ...choices.extra_ignore.map((path) => ({ path, kind: "user" })),
+    ],
+    warnings: issues.filter((issue) => issue.severity === "warn").map((issue) => issue.title),
+    unity_version: "2022.3.22f1",
+    leftovers: [],
+    in_place: inPlace,
+    writes,
+    issues,
+  };
+  return { mode: inPlace ? "in-place" : "copy", plan, suggested_dest: `${SANDBOX}\\${repoName}`, server_url: "http://forgejo.example.test:3000/" };
+}
+
+/** 見本の取り込みの確認。TestWorld は止められる例、ほかは送れる例。 */
+function onboardPlan(args: Record<string, unknown>): ProjectSyncPlanView {
+  const path = String(args.path ?? "");
+  const folder = path.split(/[\\/]/).pop() || "Project";
+  const repoName = typeof args.repoName === "string" && args.repoName ? args.repoName : folder;
+  const choices = previewChoices(args.choices);
+  if (folder === "TestWorld") return testWorldPlan(repoName, Boolean(args.inPlace), choices);
+  return {
+    mode: args.inPlace ? "in-place" : "onboard",
+    suggested_dest: `${SANDBOX}\\${repoName}`,
+    server_url: "http://forgejo.example.test:3000/",
+    plan: {
+      path, folder_name: folder, repo_name: repoName, owner: "alice", can_run: true, name_taken: null, alternative_name: null,
+      integrity: { blocking: false, findings: [] }, stop_reasons: [], files: 320, bytes: 180 * MB, lfs_files: 40, lfs_bytes: 150 * MB,
+      ignored: [{ path: "Library/", kind: "unity" }], warnings: [], unity_version: "2022.3.22f1", leftovers: [],
+      writes: [".gitattributes（LFS の設定）", ".gitignore（Unity 用の除外）"], issues: [],
+    },
+  };
+}
+
 function resetNotices() {
   preview.notices = [
     {
@@ -327,12 +493,16 @@ export function previewProjectSyncDispatch(command: string, args: Record<string,
       preview.notices = typeof id === "number" ? preview.notices.filter((notice) => notice.id !== id) : [];
       return { value: undefined };
     }
+    case "project_sync_onboard_plan":
+      return { value: onboardPlan(args) };
+    case "project_sync_reveal_path":
+      // 見本にはフォルダの画面が無いので、何もしない。
+      return { value: undefined };
     case "project_sync_add":
     case "project_sync_remove":
     case "project_sync_switch_on":
     case "project_sync_switch_off":
     case "project_sync_relocate":
-    case "project_sync_onboard_plan":
     case "project_sync_onboard_run":
     case "project_sync_onboard_in_place":
     case "project_sync_onboard_copy":

@@ -4108,8 +4108,56 @@ a.chip:hover { color: var(--text); }
 .project-sync-inline > input { flex: 1 1 220px; min-width: 0; }
 .project-sync-section-actions { margin: var(--space-3) 0; }
 .project-sync-message:not(:empty) { margin: var(--space-2) 0; }
-.project-sync-plan h4 { margin: 6px 0 0; font-size: 13px; font-weight: 650; }
+.project-sync-plan { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.project-sync-plan > .field { margin-bottom: 0; }
+.project-sync-field-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+.project-sync-field-head .meta { font-size: 12px; }
+.project-sync-onboard-name-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.project-sync-onboard-name-row input { flex: 1 1 200px; max-width: 340px; min-width: 0; }
+.project-sync-onboard-dest > input { max-width: 560px; width: 100%; }
+.project-sync-onboard-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.project-sync-plan h4 { margin: 0; font-size: 13px; font-weight: 650; }
 .project-sync-lines { margin: 2px 0 4px; padding-left: 1.3em; display: grid; gap: 2px; font-size: 13px; overflow-wrap: anywhere; }
+/* 取り込みの確認の止める理由・注意（直し方と操作つき）と、「初回送信」で書き足すもの。狭い窓では操作が折り返す。 */
+.project-sync-onboard-block-section { display: flex; flex-direction: column; gap: var(--space-2); padding: 12px 14px; border-radius: var(--radius-sm); background: var(--surface-secondary); min-width: 0; }
+.project-sync-issue-groups { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.project-sync-block-group { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.project-sync-block-group + .project-sync-block-group { padding-top: var(--space-2); border-top: 1px solid var(--line); }
+.project-sync-block-group-head { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.project-sync-block-group-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.project-sync-issues { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; min-width: 0; }
+.project-sync-issue { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 13px; overflow-wrap: anywhere; }
+.project-sync-block-group > .project-sync-issues > .project-sync-issue { border-bottom: 0; border-top: 1px solid var(--line); }
+.project-sync-block-group.no-head > .project-sync-issues > .project-sync-issue:first-child { border-top: 0; padding-top: 0; }
+.project-sync-issue-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px var(--space-3); min-width: 0; }
+.project-sync-issue-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
+.project-sync-issue-title { font-weight: 650; }
+.project-sync-issue-path { font-weight: 550; overflow-wrap: anywhere; }
+.project-sync-issue-detail { color: var(--text-secondary); font-size: 12.5px; }
+.project-sync-issue-guidance { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; min-width: 0; font-size: 12.5px; color: var(--text-secondary); }
+.project-sync-issue-label { flex: 0 0 auto; font-size: 12px; font-weight: 650; color: var(--text-secondary); }
+.project-sync-issue-guidance > span:last-child { flex: 1 1 200px; min-width: 0; }
+.project-sync-issue-actions { margin-top: 0; }
+.project-sync-issue-note { font-size: 12px; }
+.project-sync-issue .button,
+.project-sync-draft .button { padding: 3px 10px; font-size: 12px; line-height: 1.5; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.project-sync-onboard-warnings { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.project-sync-issue-group { margin: 2px 0 0; font-size: 13px; min-width: 0; }
+.project-sync-issue-group > summary,
+.project-sync-onboard-details > summary { cursor: pointer; color: var(--text-secondary); overflow-wrap: anywhere; }
+.project-sync-issue-group > summary:hover,
+.project-sync-onboard-details > summary:hover { color: var(--text); }
+.project-sync-issue-group > .project-sync-issue-detail,
+.project-sync-issue-group > .project-sync-issue-guidance { margin: 4px 0 0; }
+.project-sync-draft { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.project-sync-draft-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.project-sync-draft-list > li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px var(--space-2); min-width: 0; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+.project-sync-draft-label { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.project-sync-onboard-details { font-size: 13px; min-width: 0; }
+.project-sync-onboard-details-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: var(--space-2) var(--space-4); padding: 6px 0 2px; min-width: 0; }
+.project-sync-onboard-details-grid > div { min-width: 0; }
+.project-sync-onboard-details-grid h4 { margin: 0 0 4px; }
+#project-sync-onboard-progress:empty { display: none; }
 /* プロジェクト同期の競合の解決・履歴（段階 4）。表にせず、狭い窓では両方の側が縦に並ぶ。 */
 .project-sync-conflict-files { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .project-sync-conflict-file,

@@ -20,6 +20,7 @@ import {
   type ProjectSyncSwitchOff,
 } from "../../projectSyncProjects";
 import { CLOSE_STOPS_SYNC_NOTE, closeStopsSync } from "../../projectSyncBackground";
+import { anchorTarget } from "../../anchorScroll";
 import { errorText } from "../../ui";
 import { SettingsLink } from "../SettingsLink";
 import { ProjectSyncConflict, type ProjectSyncResolveDeps } from "./ProjectSyncConflict";
@@ -224,6 +225,20 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
   }, [loadList]);
 
   const onboard = useOnboard({ say, reload, refreshSync: () => void refreshSync(), blocked: othersBusy });
+
+  // 取り込みの確認の「登録の欄を開く」。同じタブの上にある「サーバーに登録」の欄へ移り、最初の入力欄に合わせる。
+  const openRegistration = useCallback(() => {
+    const heading = document.getElementById("project-sync-register");
+    if (!heading) {
+      say("「サーバーに登録」の欄が見つかりません。プロジェクト同期のタブの上のほうを確かめてください。", false);
+      return;
+    }
+    const section = anchorTarget(heading);
+    const reduced = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    section.scrollIntoView?.({ behavior: reduced ? "auto" : "smooth", block: "start" });
+    const field = section.querySelector<HTMLElement>("input:not([disabled]), button:not([disabled])");
+    field?.focus?.({ preventScroll: true });
+  }, [say]);
 
   // 画面を開いている間だけ、数秒ごとに状態を読む。知らせが届いたらすぐ読む。
   useEffect(() => {
@@ -700,6 +715,7 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
           onboard={onboard}
           cloneBusy={Boolean(cloneBusy)}
           disabled={othersBusyNow}
+          onOpenRegistration={openRegistration}
           onClone={() => {
             const taken = onboard.view?.plan.name_taken;
             if (!taken || !onboard.view) return;
