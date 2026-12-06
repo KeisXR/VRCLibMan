@@ -142,7 +142,10 @@ pub(crate) fn spawn_tray_loop(
                 let Some(label) = label else {
                     break;
                 };
-                if let Some(tray) = app.tray_by_id(crate::presence::TRAY_ID) {
+                let foreground_busy = app
+                    .try_state::<ProjectSyncState>()
+                    .is_some_and(|state| state.has_active_foreground_progress());
+                if !foreground_busy && let Some(tray) = app.tray_by_id(crate::presence::TRAY_ID) {
                     let _ = tray.set_tooltip(Some(tray_tooltip(Some(&label))));
                 }
                 match stopped.recv_timeout(TRAY_EVERY) {
@@ -172,6 +175,7 @@ pub(crate) fn spawn_tray_loop(
 /// [`EXIT_WAIT`] を過ぎたら待たずに終了へ進む（そのときはプロセスの終わりで 1 周が打ち切られる。
 /// 段階 4 までの、何も止めずに終了していたときと同じで、エンジンは次の起動でやり直す）。
 pub(crate) fn shutdown<R: Runtime>(app: &AppHandle<R>) {
+    super::progress::clear_all(app);
     let Some(state) = app.try_state::<ProjectSyncState>() else {
         return;
     };

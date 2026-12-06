@@ -23,6 +23,7 @@ import {
   type ProjectSyncHistoryEntry,
   type ProjectSyncRestorePlan,
 } from "../../projectSyncResolve";
+import { progressTrackProps, type ProjectSyncProgressEvent } from "../../projectSyncProgress";
 import { ProgressTrack, errorText } from "../../ui";
 import type { ProjectSyncResolveDeps } from "./ProjectSyncConflict";
 import { ProjectSyncDialog } from "./ProjectSyncDialog";
@@ -68,6 +69,7 @@ export function ProjectSyncHistory({
   state,
   busy,
   deps,
+  liveProgress = null,
   onClose,
 }: {
   path: string;
@@ -76,6 +78,7 @@ export function ProjectSyncHistory({
   state: string;
   busy: boolean;
   deps: ProjectSyncResolveDeps;
+  liveProgress?: ProjectSyncProgressEvent | null;
   onClose: () => void;
 }) {
   const [page, setPage] = useState<HistoryPage | null>(null);
@@ -277,7 +280,10 @@ export function ProjectSyncHistory({
             {running && (
               <>
                 <p className="note-strong">{RESTORING}</p>
-                <ProgressTrack current={0} total={0} label={RESTORING} />
+                <ProgressTrack {...progressTrackProps(liveProgress, RESTORING)} />
+                {liveProgress?.detail && (
+                  <p className="meta project-sync-progress-detail">{liveProgress.detail}</p>
+                )}
               </>
             )}
             {result?.text.split("\n").map((line, index) => (

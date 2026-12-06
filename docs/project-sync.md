@@ -175,7 +175,10 @@ Unity プロジェクトを、利用者が自分で用意したサーバー（Fo
 | `project_sync_restore_apply` | `path`, `target`, `paths`, `expectedHead`（確認の `head`。16 進の 40 か 64 文字） | エンジンの `RestoreReport` のまま（確認と違う状態なら `outcome: refused`） |
 | `project_sync_take_route` | なし | 押された OS の通知の行き先（`#/project-sync` かその行）。無いとき・オフの間・メイン画面以外は null。1 回だけ返す |
 | `project_sync_close_window` | なし | なし（初めて閉じたときの案内の「このまま閉じる」。メイン画面を閉じ直す） |
+| `project_sync_progress` | なし | いま動いている詳細進捗の一覧（`project-sync-progress` と同じ型）。メイン画面以外は空 |
 
-イベント: `project-sync-notice`（エンジンの `SyncNotice`。`project`（表示する名前）・`path`（行を探すフォルダ）・`kind`・`title`・`message`・`at`）、`project-sync-open-route`（行き先を取りに来させる。中身なし）、`project-sync-close-notice`（初めて閉じたときの案内を出させる。中身なし）。`project_sync_sync_status` の返す値には `backgroundMode`（バックグラウンド動作が効いているか）も入る。
+イベント: `project-sync-notice`（エンジンの `SyncNotice`。`project`（表示する名前）・`path`（行を探すフォルダ）・`kind`・`title`・`message`・`at`）、`project-sync-progress`（`ProjectSyncProgressEvent`。段階・割合・転送バイト数・`label`・`detail`）、`project-sync-open-route`（行き先を取りに来させる。中身なし）、`project-sync-close-notice`（初めて閉じたときの案内を出させる。中身なし）。`project_sync_sync_status` の返す値には `backgroundMode`（バックグラウンド動作が効いているか）も入る。
+
+重い手動操作（取り込み・clone・過去の時点への復元）とその他の操作は、画面上部の進捗帯・各ダイアログ/行の進捗バー・タスクバー / Dock に進捗を出す（背景の自動同期は上部の帯・タスクバー・OS 通知には出さず、行の小さな進捗バーだけに出す）。Windows で重い手動操作が 800ms 以上かかるかアプリが前面に無いときは、進行中トースト（`<progress>`）を同じタグで完了・失敗トーストへ差し替え、macOS / Linux ではアプリが前面に無いときだけ完了・失敗を OS 通知する。通知や全体進捗にはフォルダ名だけを出し、フルパスやトークンを含めない。
 
 `npm run dev` の見本（`src/preview/projectSync.ts`）は切り替えと表示だけを再現する（バックグラウンド動作はオフとして返すので、タブに閉じたときの注意が出る。OS の通知と閉じたときの案内は無い）。一覧・状態・知らせ・サーバーの一覧・競合の画面（1 件）・履歴と戻したときの差分は架空の決まった値（MyWorld、pc-a など）を返し、登録・同期・取り込み・clone・競合の確定・復帰・戻す操作はできない（戻す操作は、本物と同じく `expectedHead` の形を確かめてから断る）。

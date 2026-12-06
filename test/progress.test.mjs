@@ -231,3 +231,12 @@ test("progress bars glide instead of stepping", () => {
   const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
   assert.match(css, /\.track span \{[^}]*transition: width var\(--motion-rail\) var\(--ease-out\);/);
 });
+
+test("project-sync jobs point top strip links to the project sync tab", async () => {
+  await withModule("/src/progress.ts", (p) => {
+    assert.deepEqual(p.progressJobMeta("project-sync:fg:onboard:c:/proj/a"), {
+      href: "#/project-sync",
+      linkLabel: "プロジェクト同期を開く",
+    });
+  });
+});

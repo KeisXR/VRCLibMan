@@ -12,6 +12,7 @@ import {
   type ProjectSyncLiveStatus,
   type ProjectSyncRow,
 } from "../../projectSyncProjects";
+import { progressTrackProps, type ProjectSyncProgressEvent } from "../../projectSyncProgress";
 import { ProgressTrack } from "../../ui";
 
 /** 「同期してから Unity を開く」が相手のロックで止まったときに見たロック（`LaunchOutcome` の欄）。 */
@@ -51,6 +52,8 @@ export function ProjectSyncRowItem({
   index,
   busy,
   busyText,
+  liveProgress = null,
+  bgProgress = null,
   focused,
   actions,
 }: {
@@ -62,6 +65,8 @@ export function ProjectSyncRowItem({
   busy: boolean;
   /** この行で動いている操作の説明。 */
   busyText: string | null;
+  liveProgress?: ProjectSyncProgressEvent | null;
+  bgProgress?: ProjectSyncProgressEvent | null;
   focused: boolean;
   actions: ProjectSyncRowActions;
 }) {
@@ -137,7 +142,16 @@ export function ProjectSyncRowItem({
       {busyText && (
         <div className="project-sync-row-busy" role="status" aria-live="polite">
           <p className="note-strong">{busyText}</p>
-          <ProgressTrack current={0} total={0} label={busyText} />
+          <ProgressTrack {...progressTrackProps(liveProgress, busyText)} />
+          {liveProgress?.detail && (
+            <p className="meta project-sync-progress-detail">{liveProgress.detail}</p>
+          )}
+        </div>
+      )}
+      {!busyText && bgProgress && (
+        <div className="project-sync-row-bg-progress" role="status" aria-live="polite">
+          <ProgressTrack {...progressTrackProps(bgProgress, bgProgress.label)} />
+          <p className="meta project-sync-progress-detail">{bgProgress.detail || bgProgress.label}</p>
         </div>
       )}
       <div className="row-actions">

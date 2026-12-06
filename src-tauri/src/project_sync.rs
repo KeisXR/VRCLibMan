@@ -19,6 +19,7 @@
 
 pub(crate) mod background;
 pub(crate) mod notify;
+pub(crate) mod progress;
 pub(crate) mod projects;
 pub(crate) mod resolve;
 
@@ -57,7 +58,7 @@ const TOOL_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 pub struct ProjectSyncState {
     service: Mutex<Option<Arc<AppService>>>,
     /// いまの `AppService` の、オフにしたプロジェクトのロック解放をやり直すループ。送り手を捨てると止まる。
-    /// ロックの順は `toggle` → `service` → `retry` → `start_error` → `tray` → `notify`。
+    /// ロックの順は `toggle` → `service` → `retry` → `start_error` → `tray` → `notify` → `progress`。
     retry: Mutex<Option<mpsc::Sender<()>>>,
     /// 同期を始められなかったときのエンジンの文。画面にそのまま出す。
     start_error: Mutex<Option<String>>,
@@ -72,6 +73,8 @@ pub struct ProjectSyncState {
     tray: Mutex<Option<mpsc::Sender<()>>>,
     /// OS の通知を出した知らせと、押したときの行き先（`notify.rs`）。オフにすると空に戻す。
     notify: Mutex<notify::Ledger>,
+    /// 進捗と Windows トーストの追跡（`progress.rs`）。オフや終了時に空に戻す。
+    progress: Mutex<progress::ProgressHub>,
     /// 初めて閉じたときの案内を出したか（`background.rs`）。オンにしたときに設定から読む。
     close_told: AtomicBool,
 }
@@ -104,6 +107,14 @@ impl ProjectSyncState {
     /// 切り替えの順番待ち。
     fn order(&self) -> MutexGuard<'_, ()> {
         unpoisoned(&self.toggle)
+    }
+
+    pub(crate) fn progress_snapshot(&self) -> Vec<progress::ProjectSyncProgressEvent> {
+        unpoisoned(&self.progress).snapshot()
+    }
+
+    pub(crate) fn has_active_foreground_progress(&self) -> bool {
+        unpoisoned(&self.progress).has_active_foreground()
     }
 
     /// 同期を始められなかった理由（始められたか、オフなら None）。
@@ -189,6 +200,7 @@ impl ProjectSyncState {
             // トレイのヒントのループも同じく（元のヒントに戻して抜ける）。
             unpoisoned(&self.tray).take();
             unpoisoned(&self.notify).reset();
+            unpoisoned(&self.progress).reset_for_off();
             slot.take()
         };
         if let Some(service) = taken {
@@ -208,6 +220,7 @@ impl ProjectSyncState {
             let mut slot = self.slot();
             unpoisoned(&self.retry).take();
             unpoisoned(&self.tray).take();
+            unpoisoned(&self.progress).reset_for_off();
             slot.take()
         };
         let Some(service) = taken else {
@@ -249,6 +262,7 @@ fn new_service(app: &AppHandle) -> AppService {
     // 呼ばれないので、何も変わらない。
     vcc_git_sync::process::use_standard_tool_dirs();
     let hook_app = app.clone();
+    let progress_app = app.clone();
     AppService::new(
         registry_options(None, None),
         std::env::current_exe().unwrap_or_default(),
@@ -257,6 +271,9 @@ fn new_service(app: &AppHandle) -> AppService {
         // 窓が無い（常駐中・ログイン時の起動）ときは届く先が無いだけで、害は無い。
         let _ = hook_app.emit_to("main", NOTICE_EVENT, &notice);
         notify::queue(&hook_app, &notice);
+    }))
+    .with_progress_hook(Arc::new(move |raw| {
+        progress::handle_event(&progress_app, raw);
     }))
 }
 
@@ -407,6 +424,8 @@ pub async fn project_sync_set_enabled(
         )?;
         if on {
             attach_tray(&app, &sync);
+        } else {
+            progress::clear_all(&app);
         }
         Ok(on)
     })

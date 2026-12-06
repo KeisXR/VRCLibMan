@@ -1,4 +1,5 @@
 import { SWITCH_OFF_NOTE, switchOffText, type ProjectSyncSwitchOff } from "../../projectSyncProjects";
+import { progressTrackProps, type ProjectSyncProgressEvent } from "../../projectSyncProgress";
 import { ProgressTrack } from "../../ui";
 import { ProjectSyncDialog } from "./ProjectSyncDialog";
 
@@ -11,6 +12,7 @@ export function ProjectSyncSwitchOffPanel({
   name,
   busyText,
   disabled = false,
+  liveProgress = null,
   onPush,
   onKeep,
   onCancel,
@@ -20,6 +22,7 @@ export function ProjectSyncSwitchOffPanel({
   busyText: string;
   /** ほかの操作が動いている間は押せない。 */
   disabled?: boolean;
+  liveProgress?: ProjectSyncProgressEvent | null;
   onPush: () => void;
   onKeep: () => void;
   onCancel: () => void;
@@ -41,7 +44,10 @@ export function ProjectSyncSwitchOffPanel({
         <div className="project-sync-dialog-foot-stack">
           <div className="project-sync-dialog-progress">
             <p className="note-strong" role="status" aria-live="polite">{busyText}</p>
-            {busyText && <ProgressTrack current={0} total={0} label={busyText} />}
+            {busyText && <ProgressTrack {...progressTrackProps(liveProgress, busyText)} />}
+            {busyText && liveProgress?.detail && (
+              <p className="meta project-sync-progress-detail">{liveProgress.detail}</p>
+            )}
           </div>
           <div className="row-actions">
             <button className="button primary" type="button" id="project-sync-switch-off-push" disabled={busy || result.conflict} onClick={onPush}>

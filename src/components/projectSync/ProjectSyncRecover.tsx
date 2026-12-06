@@ -11,6 +11,7 @@ import {
   recoverResultText,
   type ProjectSyncRecoverView,
 } from "../../projectSyncResolve";
+import { progressTrackProps, type ProjectSyncProgressEvent } from "../../projectSyncProgress";
 import { ProgressTrack, errorText } from "../../ui";
 import type { ProjectSyncResolveDeps } from "./ProjectSyncConflict";
 import { ProjectSyncDialog } from "./ProjectSyncDialog";
@@ -26,12 +27,14 @@ export function ProjectSyncRecover({
   name,
   busy,
   deps,
+  liveProgress = null,
   onClose,
 }: {
   path: string;
   name: string;
   busy: boolean;
   deps: ProjectSyncResolveDeps;
+  liveProgress?: ProjectSyncProgressEvent | null;
   onClose: () => void;
 }) {
   const [view, setView] = useState<ProjectSyncRecoverView | null>(null);
@@ -109,7 +112,10 @@ export function ProjectSyncRecover({
         <div className="project-sync-dialog-foot-stack">
           <div className="project-sync-dialog-progress">
             <p className="note-strong" id="project-sync-recover-progress" role="status" aria-live="polite">{progress}</p>
-            {progress && <ProgressTrack current={0} total={0} label={progress} />}
+            {progress && <ProgressTrack {...progressTrackProps(running ? liveProgress : null, progress)} />}
+            {running && liveProgress?.detail && (
+              <p className="meta project-sync-progress-detail">{liveProgress.detail}</p>
+            )}
           </div>
           <div className="row-actions">
             <button className="button primary" type="button" id="project-sync-recover-retry" disabled={locked} onClick={() => void run("retry")}>

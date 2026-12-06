@@ -478,6 +478,8 @@ export function previewProjectSyncDispatch(command: string, args: Record<string,
       return { value: registry() };
     case "project_sync_sync_status":
       return { value: snapshot() };
+    case "project_sync_progress":
+      return { value: [] };
     case "project_sync_server_projects":
       return { value: serverView() };
     case "project_sync_settings":

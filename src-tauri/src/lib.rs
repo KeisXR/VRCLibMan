@@ -475,6 +475,7 @@ pub fn run() {
             project_sync::resolve::project_sync_restore_apply,
             project_sync::notify::project_sync_take_route,
             project_sync::background::project_sync_close_window,
+            project_sync::progress::project_sync_progress,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

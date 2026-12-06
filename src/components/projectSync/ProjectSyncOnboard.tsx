@@ -23,6 +23,7 @@ import {
   type ProjectSyncOnboardIssue,
   type ProjectSyncPlanView,
 } from "../../projectSyncProjects";
+import { progressTrackProps, type ProjectSyncProgressEvent } from "../../projectSyncProgress";
 import { ProgressTrack, errorText } from "../../ui";
 import { ProjectSyncDialog } from "./ProjectSyncDialog";
 
@@ -434,7 +435,7 @@ function detailsSummary(writesCount: number, ignoredCount: number): string {
 }
 
 /** 取り込みの確認の画面。 */
-export function ProjectSyncOnboardPanel({ onboard, onClone, onOpenRegistration, cloneBusy, disabled = false }: {
+export function ProjectSyncOnboardPanel({ onboard, onClone, onOpenRegistration, cloneBusy, disabled = false, liveProgress = null }: {
   onboard: OnboardState;
   onClone: () => void;
   /** 「サーバーに登録」の欄へ移る（止める理由の「登録の欄を開く」）。 */
@@ -442,6 +443,7 @@ export function ProjectSyncOnboardPanel({ onboard, onClone, onOpenRegistration, 
   cloneBusy: boolean;
   /** ほかの操作（行の操作・clone・設定の保存）が動いている間は、確認も送信も押せない。 */
   disabled?: boolean;
+  liveProgress?: ProjectSyncProgressEvent | null;
 }) {
   const { view, busy, loading } = onboard;
   const locked = busy || cloneBusy || disabled;
@@ -529,7 +531,10 @@ export function ProjectSyncOnboardPanel({ onboard, onClone, onOpenRegistration, 
         <div className="project-sync-dialog-foot-stack">
           <div className="project-sync-dialog-progress">
             <p className="note-strong" id="project-sync-onboard-progress" role="status" aria-live="polite">{onboard.progress}</p>
-            {onboard.progress && <ProgressTrack current={0} total={0} label={onboard.progress} />}
+            {onboard.progress && <ProgressTrack {...progressTrackProps(busy ? liveProgress : null, onboard.progress)} />}
+            {busy && liveProgress?.detail && (
+              <p className="meta project-sync-progress-detail">{liveProgress.detail}</p>
+            )}
           </div>
           {legacyNameChoices && (
             <div className="row-actions" id="project-sync-onboard-choices">

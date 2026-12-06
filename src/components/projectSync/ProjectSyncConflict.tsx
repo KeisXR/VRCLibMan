@@ -13,6 +13,7 @@ import {
   type ProjectSyncConflictView,
   type ProjectSyncTake,
 } from "../../projectSyncResolve";
+import { progressTrackProps, type ProjectSyncProgressEvent } from "../../projectSyncProgress";
 import { ProgressTrack, errorText } from "../../ui";
 import { ProjectSyncDialog } from "./ProjectSyncDialog";
 
@@ -39,6 +40,7 @@ export function ProjectSyncConflict({
   name,
   busy,
   deps,
+  liveProgress = null,
   onClose,
 }: {
   path: string;
@@ -46,6 +48,7 @@ export function ProjectSyncConflict({
   /** ほかの操作が動いている。 */
   busy: boolean;
   deps: ProjectSyncResolveDeps;
+  liveProgress?: ProjectSyncProgressEvent | null;
   onClose: () => void;
 }) {
   const [view, setView] = useState<ProjectSyncConflictView | null>(null);
@@ -143,7 +146,10 @@ export function ProjectSyncConflict({
         <div className="project-sync-dialog-foot-stack">
           <div className="project-sync-dialog-progress">
             <p className="note-strong" id="project-sync-conflict-progress" role="status" aria-live="polite">{progress}</p>
-            {progress && <ProgressTrack current={0} total={0} label={progress} />}
+            {progress && <ProgressTrack {...progressTrackProps(applying ? liveProgress : null, progress)} />}
+            {applying && liveProgress?.detail && (
+              <p className="meta project-sync-progress-detail">{liveProgress.detail}</p>
+            )}
           </div>
           <div className="row-actions">
             <button className="button secondary" type="button" id="project-sync-conflict-all-local" disabled={locked || !conflicts.length} onClick={() => chooseAll("local")}>
