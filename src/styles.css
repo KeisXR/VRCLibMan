@@ -4195,6 +4195,8 @@ a.chip:hover { color: var(--text); }
 .project-sync-notice .button { padding: 6px 12px; font-size: 13px; line-height: 1.4; }
 .project-sync-row-busy { display: flex; flex-direction: column; gap: 6px; padding-top: 4px; }
 .project-sync-row-busy > p { margin: 0; }
+.project-sync-row-bg-progress { display: flex; flex-direction: column; gap: 4px; padding-top: 2px; }
+.project-sync-progress-detail { margin: 0; font-variant-numeric: tabular-nums; }
 .project-sync-inline > input { flex: 1 1 220px; min-width: 0; }
 .project-sync-section-actions { margin: var(--space-3) 0; }
 .project-sync-section-head .project-sync-section-actions { margin: 0; }

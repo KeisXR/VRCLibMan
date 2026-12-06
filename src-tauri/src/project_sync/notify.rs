@@ -440,6 +440,51 @@ pub(crate) fn secret_of(url: &str) -> Option<String> {
     ok.then(|| rest.to_string())
 }
 
+/// パスからクリック時の行き先ルートを組み立てる。空のときはタブ全体を開く。
+pub(crate) fn project_route(path: Option<&str>) -> String {
+    match path.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(p) => format!("{TAB_ROUTE}/item/{}", encode_component(p)),
+        None => TAB_ROUTE.to_string(),
+    }
+}
+
+/// 任意の行き先を帳面に覚え、通知プラグイン用の番号と Windows URL 用の乱数鍵を返す。
+#[cfg_attr(all(windows, not(test)), allow(dead_code))]
+pub(crate) fn remember_route(app: &AppHandle, route: String) -> (u32, Option<String>) {
+    let Some(state) = app.try_state::<ProjectSyncState>() else {
+        return (0, None);
+    };
+    if state.slot().is_none() {
+        return (0, None);
+    }
+    let secret = new_secret();
+    let id = unpoisoned(&state.notify).remember(route, secret.clone());
+    (id, secret)
+}
+
+/// 乱数鍵があるときは通知専用のクリック先 URL を、無いときは通常のウィンドウ復帰 URL を返す。
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn launch_url(secret: Option<&str>) -> String {
+    match secret {
+        Some(secret) => format!("{NOTICE_URL_PREFIX}{secret}"),
+        None => "vrclibman://open".to_string(),
+    }
+}
+
+/// ほかの OS 向けに、`tauri-plugin-notification` 経由で直接 1 件の通知を出す。
+#[cfg(not(windows))]
+pub(crate) fn show_direct(app: &AppHandle, id: u32, title: &str, body: &str) -> Result<(), String> {
+    use tauri_plugin_notification::NotificationExt;
+    listen_actions(app);
+    app.notification()
+        .builder()
+        .id(id as i32)
+        .title(title)
+        .body(body)
+        .show()
+        .map_err(|error| error.to_string())
+}
+
 /// `lib.rs` の `on_open_url` から。プロジェクト同期の通知の URL で、覚えている鍵のときだけ、
 /// 行き先を置いて画面に知らせる（`vrclibman:` の URL でメイン窓を前に出すのは `lib.rs` の既存の
 /// 処理で、ここでは変えない）。知らない鍵とオフの間は何もしない。

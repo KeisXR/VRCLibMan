@@ -62,7 +62,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # 2.8 reports a click on a desktop notification to Rust.
 tauri-plugin-notification = "2.8"
 # The off-by-default 「プロジェクト同期」 section (project_sync.rs). Same licence (MPL-2.0).
-vcc-git-sync = { git = "https://github.com/KeisXR/vcc-git-sync", rev = "e52fb707c4ee1fa2f9c1283fa480a7f8e7aef9cb" }
+vcc-git-sync = { git = "https://github.com/KeisXR/vcc-git-sync", rev = "4f16774338a3e413266824028b28bf670f569f2b" }
 
 # Removes the API key the retired cloud classifier saved in Windows Credential Manager /
 # macOS Keychain (retired_classifier.rs).
@@ -72,7 +72,7 @@ keyring = { version = "3.6", features = ["apple-native", "windows-native"] }
 # Windows toasts that open vrclibman://open when clicked, also from the Action Center
 # (arrival_notice.rs). The same version tauri-winrt-notification already brings in.
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["UI_Notifications", "Data_Xml_Dom"] }
+windows = { version = "0.62", features = ["UI_Notifications", "Data_Xml_Dom", "Foundation_Collections"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

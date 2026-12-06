@@ -20,6 +20,13 @@ import {
   type ProjectSyncSwitchOff,
 } from "../../projectSyncProjects";
 import { CLOSE_STOPS_SYNC_NOTE, closeStopsSync } from "../../projectSyncBackground";
+import {
+  applyProjectSyncProgress,
+  progressForOperation,
+  progressForRow,
+  seedProjectSyncProgress,
+  type ProjectSyncProgressMap,
+} from "../../projectSyncProgress";
 import { anchorTarget } from "../../anchorScroll";
 import { errorText } from "../../ui";
 import { SettingsLink } from "../SettingsLink";
@@ -78,6 +85,7 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
   const [settingsBusy, setSettingsBusy] = useState(false);
   const [panel, setPanel] = useState<ResolvePanel | null>(null);
   const [blockedLocks, setBlockedLocks] = useState<Record<string, BlockedPeerLock>>({});
+  const [progressMap, setProgressMap] = useState<ProjectSyncProgressMap>({});
   // 競合・復帰・履歴の画面の確認のダイアログの間（取り込みの `confirming` と同じく、ほかの操作を止める）。
   const [panelConfirming, setPanelConfirming] = useState(false);
   const closePanel = useCallback(() => setPanel(null), []);
@@ -249,20 +257,33 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
     field?.focus?.({ preventScroll: true });
   }, [closeOnboard, say]);
 
-  // 画面を開いている間だけ、数秒ごとに状態を読む。知らせが届いたらすぐ読む。
+  // 画面を開いている間だけ、数秒ごとに状態を読む。知らせ・詳細進捗が届いたらすぐ反映する。
   useEffect(() => {
     mounted.current = true;
     void loadList();
     void refreshSync();
+    void api.projectSyncProgress()
+      .then((items) => {
+        if (mounted.current && items.length > 0) {
+          setProgressMap(seedProjectSyncProgress(items));
+        }
+      })
+      .catch(() => {});
     const timer = window.setInterval(() => {
       if (typeof document !== "undefined" && document.hidden) return;
       void refreshSync();
     }, PROJECT_SYNC_POLL_MS);
     const stop = api.onProjectSyncNotice(() => { void refreshSync(); });
+    const stopProgress = api.onProjectSyncProgress((ev) => {
+      if (mounted.current) {
+        setProgressMap((current) => applyProjectSyncProgress(current, ev));
+      }
+    });
     return () => {
       mounted.current = false;
       window.clearInterval(timer);
       stop();
+      stopProgress();
     };
   }, [loadList, refreshSync]);
 
@@ -652,9 +673,13 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
     const name = rows.find((row) => row.path === open.path)?.name ?? open.path;
     const key = `${open.kind}:${open.path}`;
     const props = { path: open.path, name, busy: anyBusy, deps: resolveDeps, onClose: closePanel };
-    if (open.kind === "conflict") return <ProjectSyncConflict key={key} {...props} />;
-    if (open.kind === "recover") return <ProjectSyncRecover key={key} {...props} />;
-    return <ProjectSyncHistory key={key} {...props} state={statusOf.get(open.path)?.state ?? ""} />;
+    if (open.kind === "conflict") {
+      return <ProjectSyncConflict key={key} {...props} liveProgress={progressForOperation(progressMap, "conflict_apply", open.path)} />;
+    }
+    if (open.kind === "recover") {
+      return <ProjectSyncRecover key={key} {...props} liveProgress={progressForOperation(progressMap, "recover", open.path)} />;
+    }
+    return <ProjectSyncHistory key={key} {...props} state={statusOf.get(open.path)?.state ?? ""} liveProgress={progressForOperation(progressMap, "restore", open.path)} />;
   }
   const switchOffRow = switchOff ? rows.find((row) => row.path === switchOff.path) : undefined;
   const summary = snap ? `${snap.label}。${snap.detail}` : "読み込み中…";
@@ -701,6 +726,7 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
             name={switchOffRow?.name ?? switchOff.path}
             busyText={switchOffBusy}
             disabled={anyBusy}
+            liveProgress={progressForOperation(progressMap, "switch_off", switchOff.path)}
             onPush={() => void runSwitchOff(switchOff.path, "push")}
             onKeep={() => void runSwitchOff(switchOff.path, "keep")}
             onCancel={() => {
@@ -714,6 +740,10 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
           onboard={onboard}
           cloneBusy={Boolean(cloneBusy)}
           disabled={othersBusyNow}
+          liveProgress={
+            progressForOperation(progressMap, "onboard", onboard.path)
+            ?? progressForOperation(progressMap, "clone", onboard.dest.trim() || onboard.view?.suggested_dest)
+          }
           onOpenRegistration={openRegistration}
           onClone={() => {
             const taken = onboard.view?.plan.name_taken;
@@ -726,19 +756,24 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
           {registry && rows.length === 0 && (
             <li className="meta">プロジェクトはありません。フォルダを追加するか、ALCOM の一覧を確かめてください。</li>
           )}
-          {rows.map((row, index) => (
-            <ProjectSyncRowItem
-              key={row.normalized_path || row.path}
-              row={row}
-              status={statusOf.get(row.path)}
-              blockedLock={blockedLocks[row.path]}
-              index={index}
-              busy={anyBusy}
-              busyText={rowBusy?.path === row.path ? rowBusy.text : null}
-              focused={index === focusedIndex}
-              actions={actions}
-            />
-          ))}
+          {rows.map((row, index) => {
+            const rowProgress = progressForRow(progressMap, row.path, row.normalized_path);
+            return (
+              <ProjectSyncRowItem
+                key={row.normalized_path || row.path}
+                row={row}
+                status={statusOf.get(row.path)}
+                blockedLock={blockedLocks[row.path]}
+                index={index}
+                busy={anyBusy}
+                busyText={rowBusy?.path === row.path ? rowBusy.text : null}
+                liveProgress={rowProgress.foreground}
+                bgProgress={rowProgress.background}
+                focused={index === focusedIndex}
+                actions={actions}
+              />
+            );
+          })}
         </ul>
         <p className="meta project-sync-list-footnote">追加してもスイッチはオフです。外してもフォルダと .git は残ります。</p>
       </section>
@@ -752,6 +787,7 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
         cloneBusy={cloneBusy}
         cloneResult={cloneResult}
         disabled={anyBusy}
+        liveProgress={cloneBusy ? progressForOperation(progressMap, "clone") : null}
         onLoad={() => void loadServer(false)}
         onClone={(repoName, dest) => void clone(repoName, dest)}
         onOpenFolder={openFolder}

@@ -7,6 +7,7 @@ import {
   type ProjectSyncCloneOutcome,
   type ProjectSyncServerView,
 } from "../../projectSyncProjects";
+import { progressTrackProps, type ProjectSyncProgressEvent } from "../../projectSyncProgress";
 import { ProgressTrack, errorText } from "../../ui";
 
 /**
@@ -20,6 +21,7 @@ export function ProjectSyncServer({
   cloneBusy,
   cloneResult,
   disabled = false,
+  liveProgress = null,
   onLoad,
   onClone,
   onOpenFolder,
@@ -33,6 +35,7 @@ export function ProjectSyncServer({
   cloneResult: ProjectSyncCloneOutcome | null;
   /** ほかの操作（行の操作・取り込み・設定の保存）が動いている間は、読み込みも clone も押せない。 */
   disabled?: boolean;
+  liveProgress?: ProjectSyncProgressEvent | null;
   onLoad: () => void;
   onClone: (repoName: string, dest: string) => void;
   onOpenFolder: (path: string) => void;
@@ -68,7 +71,10 @@ export function ProjectSyncServer({
       {cloneBusy && (
         <div className="project-sync-row-busy" role="status" aria-live="polite">
           <p className="note-strong">{cloneBusy}</p>
-          <ProgressTrack current={0} total={0} label={cloneBusy} />
+          <ProgressTrack {...progressTrackProps(liveProgress, cloneBusy)} />
+          {liveProgress?.detail && (
+            <p className="meta project-sync-progress-detail">{liveProgress.detail}</p>
+          )}
         </div>
       )}
       {view && (

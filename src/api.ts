@@ -114,6 +114,7 @@ import type {
   ProjectSyncRestorePlan,
   ProjectSyncRestoreReport,
 } from "./projectSyncResolve";
+import type { ProjectSyncProgressEvent } from "./projectSyncProgress";
 
 export type ClassificationFeedbackScope = "other" | "unclassified" | "both";
 
@@ -292,6 +293,26 @@ export function onProjectSyncNotice(onNotice: (notice: Omit<ProjectSyncNotice, "
       else unlisten = stop;
     })
     // 聞けなかったときは知らせが届かないだけ（画面は数秒ごとに状態を読む）。
+    .catch(() => {});
+  return () => {
+    stopped = true;
+    unlisten?.();
+  };
+}
+
+/** 「プロジェクト同期」の詳細進捗（`project_sync::progress::PROGRESS_EVENT`）。見本では届かない。 */
+export function onProjectSyncProgress(onProgress: (progress: ProjectSyncProgressEvent) => void): () => void {
+  if (!isTauri()) return () => {};
+  let stopped = false;
+  let unlisten: (() => void) | null = null;
+  void import("@tauri-apps/api/event")
+    .then(({ listen }) => listen<ProjectSyncProgressEvent>("project-sync-progress", (event) => {
+      if (!stopped) onProgress(event.payload);
+    }))
+    .then((stop) => {
+      if (stopped) stop();
+      else unlisten = stop;
+    })
     .catch(() => {});
   return () => {
     stopped = true;
@@ -528,6 +549,8 @@ export const api = {
   projectSyncChooseUnity: () => chooseUnityEditor(),
   /** 同期の知らせを聞く。返す関数でやめる（テストで差し替えられるよう、ここからも呼べる）。 */
   onProjectSyncNotice: (onNotice: (notice: Omit<ProjectSyncNotice, "id">) => void) => onProjectSyncNotice(onNotice),
+  onProjectSyncProgress: (onProgress: (progress: ProjectSyncProgressEvent) => void) => onProjectSyncProgress(onProgress),
+  projectSyncProgress: () => call<ProjectSyncProgressEvent[]>("project_sync_progress"),
   // OS の通知を押したときの行き先と、初めて閉じたときの案内（src-tauri/src/project_sync/notify.rs・background.rs）。
   projectSyncTakeRoute: () => call<string | null>("project_sync_take_route"),
   projectSyncCloseWindow: () => call<void>("project_sync_close_window"),

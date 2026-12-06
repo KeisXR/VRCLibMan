@@ -115,6 +115,9 @@ export interface ProgressJobMeta {
 
 /** 上部の進捗帯から実行元の画面へ飛ぶ導線と、中止可能かどうか。 */
 export function progressJobMeta(job: string | undefined): ProgressJobMeta {
+  if (job?.startsWith("project-sync:")) {
+    return { href: "#/project-sync", linkLabel: "プロジェクト同期を開く" };
+  }
   switch (job) {
     case "browser-library":
       return { href: "#/import", linkLabel: "インポートを開く", cancellable: true };

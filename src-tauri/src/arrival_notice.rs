@@ -185,6 +185,19 @@ fn show(app: &AppHandle, title: &str, body: &str) -> Result<(), String> {
     show_toast(app, &toast_xml(title, body))
 }
 
+#[cfg(windows)]
+fn resolve_app_id<R: Runtime>(app: &AppHandle<R>) -> String {
+    let installed = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.to_path_buf()))
+        .is_some_and(|dir| !(dir.ends_with("target\\debug") || dir.ends_with("target\\release")));
+    if installed {
+        app.config().identifier.clone()
+    } else {
+        POWERSHELL_APP_ID.to_string()
+    }
+}
+
 /// Shows a prepared toast under the app's identity. Also used by the 「プロジェクト同期」
 /// notifications (`project_sync/notify.rs`), whose toasts open their own URL.
 #[cfg(windows)]
@@ -193,15 +206,7 @@ pub(crate) fn show_toast(app: &AppHandle, xml: &str) -> Result<(), String> {
     use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
     use windows::core::HSTRING;
 
-    let installed = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.to_path_buf()))
-        .is_some_and(|dir| !(dir.ends_with("target\\debug") || dir.ends_with("target\\release")));
-    let app_id = if installed {
-        app.config().identifier.clone()
-    } else {
-        POWERSHELL_APP_ID.to_string()
-    };
+    let app_id = resolve_app_id(app);
     let failed = |error: windows::core::Error| error.message().to_string();
     let document = XmlDocument::new().map_err(failed)?;
     document.LoadXml(&HSTRING::from(xml)).map_err(failed)?;
@@ -209,6 +214,94 @@ pub(crate) fn show_toast(app: &AppHandle, xml: &str) -> Result<(), String> {
     ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id))
         .and_then(|notifier| notifier.Show(&toast))
         .map_err(failed)
+}
+
+#[cfg(windows)]
+fn build_notification_data(
+    seq: u32,
+    pairs: &[(&str, &str)],
+) -> Result<windows::UI::Notifications::NotificationData, String> {
+    use windows::UI::Notifications::NotificationData;
+    use windows::core::HSTRING;
+
+    let failed = |error: windows::core::Error| error.message().to_string();
+    let data = NotificationData::new().map_err(failed)?;
+    data.SetSequenceNumber(seq).map_err(failed)?;
+    let values = data.Values().map_err(failed)?;
+    for (key, value) in pairs {
+        values
+            .Insert(&HSTRING::from(*key), &HSTRING::from(*value))
+            .map_err(failed)?;
+    }
+    Ok(data)
+}
+
+/// Shows or replaces a tagged Windows toast with optional initial data-binding values.
+#[cfg(windows)]
+pub(crate) fn show_tagged_toast(
+    app: &AppHandle,
+    tag: &str,
+    group: &str,
+    xml: &str,
+    data: Option<(u32, &[(&str, &str)])>,
+) -> Result<(), String> {
+    use windows::Data::Xml::Dom::XmlDocument;
+    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+    use windows::core::HSTRING;
+
+    let app_id = resolve_app_id(app);
+    let failed = |error: windows::core::Error| error.message().to_string();
+    let document = XmlDocument::new().map_err(failed)?;
+    document.LoadXml(&HSTRING::from(xml)).map_err(failed)?;
+    let toast = ToastNotification::CreateToastNotification(&document).map_err(failed)?;
+    toast.SetTag(&HSTRING::from(tag)).map_err(failed)?;
+    toast.SetGroup(&HSTRING::from(group)).map_err(failed)?;
+    if let Some((seq, pairs)) = data {
+        let nd = build_notification_data(seq, pairs)?;
+        toast.SetData(&nd).map_err(failed)?;
+    }
+    ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id))
+        .and_then(|notifier| notifier.Show(&toast))
+        .map_err(failed)
+}
+
+/// Updates an active tagged Windows toast's `<progress>` values in-place.
+#[cfg(windows)]
+pub(crate) fn update_tagged_toast(
+    app: &AppHandle,
+    tag: &str,
+    group: &str,
+    seq: u32,
+    pairs: &[(&str, &str)],
+) -> Result<bool, String> {
+    use windows::UI::Notifications::{NotificationUpdateResult, ToastNotificationManager};
+    use windows::core::HSTRING;
+
+    let app_id = resolve_app_id(app);
+    let failed = |error: windows::core::Error| error.message().to_string();
+    let data = build_notification_data(seq, pairs)?;
+    let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id))
+        .map_err(failed)?;
+    let res = notifier
+        .UpdateWithTagAndGroup(&data, &HSTRING::from(tag), &HSTRING::from(group))
+        .map_err(failed)?;
+    Ok(res == NotificationUpdateResult::Succeeded)
+}
+
+/// Removes an active tagged Windows toast from screen and Action Center.
+#[cfg(windows)]
+pub(crate) fn remove_tagged_toast<R: Runtime>(app: &AppHandle<R>, tag: &str, group: &str) {
+    use windows::UI::Notifications::ToastNotificationManager;
+    use windows::core::HSTRING;
+
+    let app_id = resolve_app_id(app);
+    if let Ok(history) = ToastNotificationManager::History() {
+        let _ = history.RemoveGroupedTagWithId(
+            &HSTRING::from(tag),
+            &HSTRING::from(group),
+            &HSTRING::from(app_id),
+        );
+    }
 }
 
 /// A Windows toast that opens `OPEN_URL` when clicked, on screen or in the Action Center.
@@ -220,13 +313,44 @@ pub(crate) fn toast_xml(title: &str, body: &str) -> String {
 /// A Windows toast that opens `launch` when clicked.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn toast_xml_launching(title: &str, body: &str, launch: &str) -> String {
+    toast_xml_launching_opts(title, body, launch, false)
+}
+
+/// A Windows toast that opens `launch` when clicked, with optional silent audio.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn toast_xml_launching_opts(
+    title: &str,
+    body: &str,
+    launch: &str,
+    silent: bool,
+) -> String {
     let launch = escape(launch);
     let lines = std::iter::once(title)
         .chain(body.lines())
         .map(|line| format!("<text>{}</text>", escape(line)))
         .collect::<String>();
+    let audio = if silent {
+        r#"<audio silent="true"/>"#
+    } else {
+        ""
+    };
     format!(
-        r#"<toast activationType="protocol" launch="{launch}"><visual><binding template="ToastGeneric">{lines}</binding></visual></toast>"#
+        r#"<toast activationType="protocol" launch="{launch}"><visual><binding template="ToastGeneric">{lines}</binding></visual>{audio}</toast>"#
+    )
+}
+
+/// A Windows data-bound `<progress>` toast that opens `launch` when clicked.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn toast_xml_progress(title: &str, launch: &str, silent: bool) -> String {
+    let launch = escape(launch);
+    let title = escape(title);
+    let audio = if silent {
+        r#"<audio silent="true"/>"#
+    } else {
+        ""
+    };
+    format!(
+        r#"<toast activationType="protocol" launch="{launch}"><visual><binding template="ToastGeneric"><text>{title}</text><progress title="{{progressTitle}}" value="{{progressValue}}" valueStringOverride="{{progressValueString}}" status="{{progressStatus}}"/></binding></visual>{audio}</toast>"#
     )
 }
 
@@ -368,5 +492,24 @@ mod tests {
         assert!(xml.contains("<text>ファイルを追加しました</text>"));
         assert!(xml.contains("<text>「A&amp;B &lt;髪&gt;」をライブラリに追加しました</text>"));
         assert!(xml.contains("<text>2 件の商品を追加しました</text>"));
+    }
+
+    #[test]
+    fn windows_progress_and_silent_toast_xml_escape_and_include_bindings() {
+        let silent =
+            toast_xml_launching_opts("完了", "A&B", "vrclibman://project-sync/notice/abcd", true);
+        assert!(silent.contains(r#"<audio silent="true"/>"#));
+        assert!(silent.contains("<text>A&amp;B</text>"));
+
+        let prog = toast_xml_progress(
+            "プロジェクト同期 <進行>",
+            "vrclibman://project-sync/notice/1234",
+            true,
+        );
+        assert!(prog.contains(r#"<text>プロジェクト同期 &lt;進行&gt;</text>"#));
+        assert!(prog.contains(
+            r#"<progress title="{progressTitle}" value="{progressValue}" valueStringOverride="{progressValueString}" status="{progressStatus}"/>"#
+        ));
+        assert!(prog.contains(r#"<audio silent="true"/>"#));
     }
 }
