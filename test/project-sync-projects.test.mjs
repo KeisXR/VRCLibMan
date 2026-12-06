@@ -15,9 +15,11 @@ function setupDom(url = "http://127.0.0.1:1420/#/project-sync") {
   window.location = new URL(url);
   window.history = { replaceState: (_state, _title, next) => { if (next) window.location.hash = next; } };
   window.confirm = () => true;
-  for (const name of ["window", "document", "location", "HTMLElement", "HTMLInputElement", "Event", "CustomEvent", "EventTarget"]) {
-    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: window[name] });
+  for (const name of ["window", "document", "location", "HTMLElement", "Element", "Node", "HTMLInputElement", "HTMLTextAreaElement", "Event", "CustomEvent", "EventTarget", "FocusEvent", "MouseEvent", "KeyboardEvent"]) {
+    if (window[name] !== undefined) Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: window[name] });
   }
+  window.document.hasFocus = () => true;
+  Object.defineProperty(window.document, "visibilityState", { configurable: true, get: () => "visible" });
   Object.defineProperty(globalThis, "navigator", { configurable: true, value: { userAgent: "test" } });
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   return window;
@@ -78,10 +80,12 @@ function deferred() {
 async function mount(t, stubs, focus = null) {
   const window = setupDom();
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
-  const { act } = await import("react");
-  const { createElement } = await import("react");
+  const { act, createElement, Fragment } = await import("react");
   const { createRoot } = await import("react-dom/client");
   const { api } = await server.ssrLoadModule("/src/api.ts");
+  const { ShellProvider } = await server.ssrLoadModule("/src/App.tsx");
+  const { useBanners } = await server.ssrLoadModule("/src/useBanners.ts");
+  const { ErrorBanner, NoticeBanner } = await server.ssrLoadModule("/src/components/NoticeBanner.tsx");
   const { ProjectSyncWorkspace } = await server.ssrLoadModule("/src/components/projectSync/ProjectSyncWorkspace.tsx");
   const calls = [];
   const log = (name, fn) => async (...args) => { calls.push([name, ...args]); return fn(...args); };
@@ -93,12 +97,27 @@ async function mount(t, stubs, focus = null) {
   };
   for (const [name, fn] of Object.entries({ ...defaults, ...stubs })) api[name] = log(name, fn);
   api.onProjectSyncNotice = (hook) => { noticeHook = hook; return () => { noticeHook = null; }; };
+  function ShellHarness() {
+    const b = useBanners();
+    const shell = { revision: 0, refresh: () => {}, notify: b.notify, fail: b.fail, resolveFailure: b.resolveFailure };
+    return createElement(
+      ShellProvider,
+      { value: shell },
+      createElement(
+        Fragment,
+        null,
+        b.error && createElement(ErrorBanner, { key: b.error.id, error: b.error, queuedCount: b.errorQueueCount, onDismiss: b.dismissError, onRemoved: b.removeError }),
+        b.notice && createElement(NoticeBanner, { key: b.notice.id, notice: b.notice, queuedCount: b.noticeQueueCount, onDismiss: b.dismissNotice, onAction: b.runNoticeAction, onRemoved: b.removeNotice }),
+        createElement(ProjectSyncWorkspace, { focus }),
+      ),
+    );
+  }
   const root = createRoot(document.getElementById("root"));
   t.after(async () => {
     await act(async () => { root.render(null); });
     await server.close();
   });
-  await act(async () => root.render(createElement(ProjectSyncWorkspace, { focus })));
+  await act(async () => root.render(createElement(ShellHarness)));
   const wait = async (check, what = "") => {
     for (let i = 0; i < 300; i++) {
       if (await check()) return;
@@ -126,7 +145,8 @@ async function mount(t, stubs, focus = null) {
   const rowOf = (name) => [...document.querySelectorAll(".project-sync-row")].find((node) => node.querySelector("strong")?.textContent === name);
   const button = (scope, label) => [...scope.querySelectorAll("button")].find((node) => node.textContent.trim() === label);
   const count = (name) => calls.filter((call) => call[0] === name).length;
-  return { window, act, api, calls, wait, click, typeInto, rowOf, button, count, notice: (payload) => act(async () => { noticeHook?.(payload); await delay(); }) };
+  const banner = (kind = "notice") => document.querySelector(`.banner.${kind} .banner-message`)?.textContent ?? "";
+  return { window, act, api, calls, wait, click, typeInto, rowOf, button, count, banner, notice: (payload) => act(async () => { noticeHook?.(payload); await delay(); }) };
 }
 
 test("the list shows rows, live states, and what each row can do; a conflict offers its resolve screen", async (t) => {
@@ -212,13 +232,15 @@ test("the sync switch turns on and off through the service with the row's path, 
   assert.equal(offSwitch.getAttribute("aria-label"), "SharedWorld の同期");
   offSwitch.checked = true;
   await a.click(offSwitch);
-  await a.wait(() => document.querySelector("#project-sync-message").textContent.includes("同期をオンにしました。"), "for switch on");
+  await a.wait(() => a.banner("notice").includes("同期をオンにしました。"), "for switch on");
   assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncSwitchOn"), ["projectSyncSwitchOn", off.path]);
 
   const onSwitch = a.rowOf("MyWorld").querySelector(".project-sync-switch");
   onSwitch.checked = false;
   await a.click(onSwitch);
   await a.wait(() => document.querySelector("#project-sync-switch-off"), "for the unsent question");
+  assert.equal(document.querySelector("#project-sync-switch-off")?.getAttribute("role"), "dialog");
+  assert.equal(document.querySelector("#project-sync-switch-off")?.getAttribute("aria-modal"), "true");
   assert.match(asked, /「MyWorld」の同期をオフにします。.*消しません/);
   assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncSwitchOff"), ["projectSyncSwitchOff", on.path, "ask"]);
   assert.match(document.querySelector("#project-sync-switch-off").textContent, /未送信の変更が 2 件あります（最終：/);
@@ -226,9 +248,10 @@ test("the sync switch turns on and off through the service with the row's path, 
 
   await a.click(document.querySelector("#project-sync-switch-off-push"));
   await a.wait(() => document.querySelector("#project-sync-switch-off")?.textContent.includes("オンのまま"), "for the failed send");
+  assert.ok(document.querySelector("#project-sync-switch-off .error-text"), "failed switch-off shows error tone inside modal");
   await a.click(document.querySelector("#project-sync-switch-off-keep"));
   await a.wait(() => !document.querySelector("#project-sync-switch-off"), "for the panel to close");
-  assert.match(document.querySelector("#project-sync-message").textContent, /未送信 2 件はこのPCの main に残しています/);
+  assert.match(a.banner("notice"), /未送信 2 件はこのPCの main に残しています/);
   assert.deepEqual(a.calls.filter((call) => call[0] === "projectSyncSwitchOff").map((call) => call[2]), ["ask", "push", "keep"]);
 });
 
@@ -274,13 +297,16 @@ test("the onboarding plan shows what is sent; one confirmation runs the import o
   await a.wait(() => a.count("projectSyncOnboardRun") === 1, "for the run");
   assert.match(asked, /初回送信.*非公開リポジトリの作成/);
   assert.equal(document.querySelector("#project-sync-onboard").getAttribute("aria-busy"), "true");
+  assert.equal(document.querySelector("#project-sync-onboard").getAttribute("role"), "dialog");
+  assert.equal(document.querySelector("#project-sync-onboard").getAttribute("aria-modal"), "true");
   assert.match(document.querySelector("#project-sync-onboard-progress").textContent, /取り込んでいます/);
+  assert.ok(document.querySelector('#project-sync-onboard [role="progressbar"]'));
   assert.ok([...document.querySelectorAll("#project-sync-onboard button, #project-sync-onboard input")].every((node) => node.disabled));
   assert.ok(a.button(a.rowOf("MyAvatar"), "取り込む…").disabled, "rows wait while it runs");
   assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncOnboardRun"), ["projectSyncOnboardRun", avatar.path, "MyAvatar"]);
   work.resolve({ status: "done", message: "取り込みが終わりました。", path: avatar.path, plan: null, leftovers: [], warnings: [] });
   await a.wait(() => !document.querySelector("#project-sync-onboard"), "for the panel to close");
-  assert.match(document.querySelector("#project-sync-message").textContent, /取り込みが終わりました/);
+  assert.match(a.banner("notice"), /取り込みが終わりました/);
   assert.equal(a.count("projectSyncOnboardRun"), 1);
 });
 
@@ -321,13 +347,14 @@ test("a stop or a taken name cannot be sent; another name re-plans; copy mode se
   await a.click(document.querySelector("#project-sync-onboard-run"));
   await a.act(delay);
   assert.equal(a.count("projectSyncOnboardCopy"), 0);
-  assert.match(document.querySelector("#project-sync-message").textContent, /もう一度確認/);
+  assert.match(document.querySelector("#project-sync-onboard-error").textContent, /もう一度確認/);
   await a.typeInto(document.querySelector("#project-sync-onboard-name"), "TestWorld-2");
   await a.click(document.querySelector("#project-sync-onboard-run"));
   await a.wait(() => a.count("projectSyncOnboardCopy") === 1, "for the copy");
   assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncOnboardCopy"),
     ["projectSyncOnboardCopy", real.path, `${SANDBOX}\\TestWorld-2`, "TestWorld-2"]);
-  await a.wait(() => document.querySelector("#project-sync-message").textContent.includes("残っているもの：.git"), "for the partial result");
+  await a.wait(() => a.banner("error").includes("残っているもの：.git"), "for the partial result");
+  assert.match(document.querySelector("#project-sync-onboard-error").textContent, /残っているもの：\.git/);
 });
 
 test("the in-place start sends the in-place command, and stopping an import waits while one runs", async (t) => {
@@ -365,10 +392,10 @@ test("the in-place start sends the in-place command, and stopping an import wait
   let asked = "";
   a.window.confirm = (text) => { asked = text; return true; };
   await a.click(a.button(a.rowOf("HalfWorld"), "取り込みをやめる"));
-  await a.wait(() => document.querySelector("#project-sync-message").textContent.includes("やめました"), "for the abandon");
+  await a.wait(() => a.banner("notice").includes("やめました"), "for the abandon");
   assert.match(asked, /消さずに残します/);
   assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncOnboardAbandon"), ["projectSyncOnboardAbandon", half.path]);
-  assert.match(document.querySelector("#project-sync-message").textContent, /残っているもの：\.git/);
+  assert.match(a.banner("notice"), /残っているもの：\.git/);
 });
 
 test("the server list clones into the default folder and shows the ALCOM step", async (t) => {
@@ -391,7 +418,7 @@ test("the server list clones into the default folder and shows the ALCOM step", 
   assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncClone"), ["projectSyncClone", "MyWorld", `${SANDBOX}\\MyWorld`]);
   assert.match(document.querySelector("#project-sync-clone-result").textContent, /同期をオンにしました/);
   assert.match(document.querySelector("#project-sync-clone-result").textContent, /既存のプロジェクトを追加/);
-  assert.match(document.querySelector("#project-sync-message").textContent, /復元まで終わりました/);
+  assert.match(a.banner("notice"), /復元まで終わりました/);
   assert.equal(a.count("projectSyncServerProjects"), 2, "the list is read again after the clone");
 });
 
@@ -453,11 +480,12 @@ test("the launch runs once, says that it waits, and reports why Unity did not st
   await a.wait(() => a.rowOf("MyWorld") && a.button(a.rowOf("MyWorld"), "同期してから Unity を開く"), "for the rows");
   await a.click(a.button(a.rowOf("MyWorld"), "同期してから Unity を開く"));
   assert.match(a.rowOf("MyWorld").querySelector(".project-sync-row-busy").textContent, /取得と送信が終わるまでお待ちください/);
+  assert.ok(a.rowOf("MyWorld").querySelector('.project-sync-row-busy [role="progressbar"]'));
   assert.equal(a.rowOf("SharedWorld").querySelector(".project-sync-row-busy"), null);
   assert.ok([...document.querySelectorAll(".project-sync-row button")].every((node) => node.disabled));
   assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncLaunchUnity"), ["projectSyncLaunchUnity", one.path]);
   work.resolve({ launched: false, reason: "サーバーに届かないため、最新にできませんでした。（offline）", editor: "C:\\Example\\Unity.exe" });
-  await a.wait(() => document.querySelector("#project-sync-message").textContent.includes("Unity は起動していません。サーバーに届かない"), "for the reason");
+  await a.wait(() => a.banner("error").includes("Unity は起動していません。サーバーに届かない"), "for the reason");
   assert.equal(a.count("projectSyncLaunchUnity"), 1);
   assert.ok([...document.querySelectorAll(".project-sync-row button")].every((node) => !node.disabled));
 });
@@ -473,7 +501,7 @@ test("a start error is shown, not swallowed; a folder is added only from the pic
   await a.click(document.querySelector("#project-sync-add"));
   await a.wait(() => a.rowOf("MyWorld"), "for the added row");
   assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncAdd"), ["projectSyncAdd", `${SANDBOX}\\MyWorld`]);
-  assert.match(document.querySelector("#project-sync-message").textContent, /手動で追加しました/);
+  assert.match(a.banner("notice"), /手動で追加しました/);
 });
 
 test("pure helpers: busy rows re-list once they settle, times, paths and the paused-row text", async () => {
@@ -595,6 +623,9 @@ test("a slower plan for an earlier row never replaces the one on screen, and the
   await a.wait(() => a.rowOf("TestWorld"), "for the rows");
   await a.click(a.button(a.rowOf("MyWorld"), "この場所で同期を始める…"));
   assert.match(document.querySelector("#project-sync-onboard-loading").textContent, /確認しています/);
+  assert.equal(document.querySelector("#project-sync-onboard-loading-dialog")?.getAttribute("role"), "dialog");
+  assert.equal(document.querySelector("#project-sync-onboard-loading-dialog")?.getAttribute("aria-modal"), "true");
+  assert.ok(document.querySelector('#project-sync-onboard-loading-dialog [role="progressbar"]'));
   await a.click(a.button(a.rowOf("TestWorld"), "コピーを作って取り込む…"));
   await a.wait(() => document.querySelector("#project-sync-onboard-title")?.textContent.includes("TestWorld"), "for the second plan");
   await a.click(document.querySelector("#project-sync-onboard-run"));
@@ -654,7 +685,7 @@ test("stopping an import holds every other action until it is done and runs once
   assert.ok(document.querySelector("#project-sync-settings-save").disabled);
   assert.ok(document.querySelector("#project-sync-server-load").disabled);
   work.resolve({ status: "abandoned", message: "やめました", path: half.path, plan: null, leftovers: [], warnings: [] });
-  await a.wait(() => document.querySelector("#project-sync-message").textContent.includes("やめました"), "for the result");
+  await a.wait(() => a.banner("notice").includes("やめました"), "for the result");
   assert.ok(!a.button(a.rowOf("MyAvatar"), "取り込む…").disabled);
   assert.equal(a.count("projectSyncOnboardAbandon"), 1);
 });
@@ -708,7 +739,7 @@ test("one busy state reaches the switch-off panel, the onboarding panel, the ser
   assert.ok(panels().every((node) => node.disabled), "panels wait for the save");
   assert.ok([...document.querySelectorAll(".project-sync-row button")].every((node) => node.disabled), "rows wait for the save");
   saving.resolve();
-  await a.wait(() => document.querySelector("#project-sync-settings").parentNode.textContent.includes("設定を保存しました"), "for the saved settings");
+  await a.wait(() => a.banner("notice").includes("設定を保存しました"), "for the saved settings");
   assert.ok(panels().every((node) => !node.disabled));
 
   // Turning a project off (the engine holds its worker): the settings cannot restart the hub meanwhile.
@@ -762,13 +793,12 @@ test("the engine settings refuse empty or non-integer seconds in Japanese and sa
     form.dispatchEvent(new a.window.Event("submit", { bubbles: true, cancelable: true }));
     await delay();
   });
-  const said = () => form.parentNode.querySelector('[role="status"]').textContent;
   await a.typeInto(debounce, "");
   await submit();
-  assert.match(said(), /「変更を待つ時間」を秒数（整数）で入力してください/);
+  assert.match(a.banner("error"), /「変更を待つ時間」を秒数（整数）で入力してください/);
   await a.typeInto(debounce, "1.5");
   await submit();
-  assert.match(said(), /「変更を待つ時間」は 0 以上の整数/);
+  assert.match(a.banner("error"), /「変更を待つ時間」は 0 以上の整数/);
   assert.equal(a.count("projectSyncSaveSettings"), 0, "nothing is sent");
 
   await a.typeInto(debounce, "30");
@@ -778,7 +808,7 @@ test("the engine settings refuse empty or non-integer seconds in Japanese and sa
     await delay();
   });
   saving.resolve();
-  await a.wait(() => said().includes("設定を保存しました"), "for the save");
+  await a.wait(() => a.banner("notice").includes("設定を保存しました"), "for the save");
   assert.equal(a.count("projectSyncSaveSettings"), 1);
   assert.equal(a.calls.find((call) => call[0] === "projectSyncSaveSettings")[1].debounce_seconds, 30);
 });
@@ -1042,7 +1072,7 @@ test("a blocked launch keeps wait and takeover until the lock is seen free, and 
   gate.resolve();
   gate = null;
   await a.wait(() => waitButton() && !waitButton().disabled, "for the wait button after the refusal");
-  const text = document.getElementById("project-sync-message").textContent;
+  const text = a.banner("error");
   assert.ok(!text.includes("T05:26:51"), `the refusal shows no raw UTC time: ${text}`);
   assert.ok(text.includes("最後の応答 2026/12/04"), text);
 
@@ -1088,7 +1118,7 @@ test("a takeover the engine refuses drops the old lock and says how to look agai
   await a.wait(() => a.button(a.rowOf("MyWorld"), "ロックを引き継ぐ…"), "for takeover");
   await a.click(a.button(a.rowOf("MyWorld"), "ロックを引き継ぐ…"));
   await a.wait(() => !a.button(a.rowOf("MyWorld"), "ロックを引き継ぐ…"), "for the old lock to be dropped");
-  const text = document.getElementById("project-sync-message").textContent;
+  const text = a.banner("error");
   assert.ok(!text.includes("T05:26:51Z"), text);
   assert.match(text, /もう一度押すと、いまのロックを確かめ直します/);
 });
@@ -1326,16 +1356,19 @@ test("template fixes, re-check and the registration link; fixes wait while confi
   await a.click(a.button(a.rowOf("MyAvatar"), "取り込む…"));
   await a.wait(() => card("ignore"), "for the plan");
   await a.click(actionIn(card("server"), "open-registration"));
+  assert.equal(document.querySelector("#project-sync-onboard"), null, "the onboard modal closes before scrolling to registration");
   assert.equal(scrolled?.block, "start", "the registration section is scrolled into view");
   assert.ok(focused, "its first field takes the focus");
 
+  await a.click(a.button(a.rowOf("MyAvatar"), "取り込む…"));
+  await a.wait(() => card("ignore"), "for the plan to reopen");
   await a.click(actionIn(card("ignore"), "append-gitignore-template"));
-  await a.wait(() => planCalls(a).length === 2 && !card("ignore"), "for the template re-plan");
-  assert.deepEqual(planCalls(a)[1][4], { ...noChoices(), append_gitignore_template: true });
+  await a.wait(() => planCalls(a).length === 3 && !card("ignore"), "for the template re-plan");
+  assert.deepEqual(planCalls(a)[2][4], { ...noChoices(), append_gitignore_template: true });
   assert.match(draftItem("append-gitignore-template", null).textContent, /\.gitignore に Unity 用の雛形を足す/);
   await a.click(actionIn(card("server"), "recheck"));
-  await a.wait(() => planCalls(a).length === 3, "for the re-check");
-  assert.deepEqual(planCalls(a)[2], ["projectSyncOnboardPlan", avatar.path, "MyAvatar", false, { ...noChoices(), append_gitignore_template: true }]);
+  await a.wait(() => planCalls(a).length === 4, "for the re-check");
+  assert.deepEqual(planCalls(a)[3], ["projectSyncOnboardPlan", avatar.path, "MyAvatar", false, { ...noChoices(), append_gitignore_template: true }]);
 
   // While the confirmation is open, no other fix can be chosen.
   a.window.confirm = () => answer.promise;

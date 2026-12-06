@@ -23,8 +23,9 @@ import {
   type ProjectSyncHistoryEntry,
   type ProjectSyncRestorePlan,
 } from "../../projectSyncResolve";
-import { errorText } from "../../ui";
+import { ProgressTrack, errorText } from "../../ui";
 import type { ProjectSyncResolveDeps } from "./ProjectSyncConflict";
+import { ProjectSyncDialog } from "./ProjectSyncDialog";
 
 /** 変わるファイルの一覧に出す数。残りは件数だけ出す（CLI は 40 件）。 */
 const SHOWN_CHANGES = 300;
@@ -221,7 +222,6 @@ export function ProjectSyncHistory({
     live.current.running = true;
     setRunning(true);
     setResult(null);
-    deps.say("");
     try {
       // 確認のあとに履歴の先頭が動いていたら（別の PC の変更を取り込んだ、このPCで記録した）、送らない。
       const now = await api.projectSyncHistory(path, 0, 1);
@@ -258,10 +258,43 @@ export function ProjectSyncHistory({
   // 確認を待っている間は、選ぶことも戻すこともできない。
   const frozen = locked || Boolean(viewing);
   const canRestore = Boolean(plan?.head) && !frozen && !loading && pending.length === 0 && plan!.blocking.length === 0 && plan!.changes.length > 0;
+  const resultClassName = running || result
+    ? "project-sync-message project-sync-dialog-alert"
+    : "project-sync-message";
 
   return (
-    <section className="import-subpanel project-sync-panel" id="project-sync-history" aria-labelledby="project-sync-history-title" aria-busy={running || loading || Boolean(viewing) || undefined}>
-      <h3 id="project-sync-history-title">{`履歴・過去の状態に戻す：${name}`}</h3>
+    <ProjectSyncDialog
+      id="project-sync-history"
+      titleId="project-sync-history-title"
+      title={`履歴・過去の状態に戻す：${name}`}
+      size="wide"
+      busy={running || loading || Boolean(viewing)}
+      canClose={!running}
+      onClose={onClose}
+      footer={(
+        <div className="project-sync-dialog-foot-stack">
+          <div className={resultClassName} id="project-sync-restore-result" role="status" aria-live="polite">
+            {running && (
+              <>
+                <p className="note-strong">{RESTORING}</p>
+                <ProgressTrack current={0} total={0} label={RESTORING} />
+              </>
+            )}
+            {result?.text.split("\n").map((line, index) => (
+              <p key={`${index}-${line}`} className={result.ok ? "note-strong" : "note-strong error-text"}>{line}</p>
+            ))}
+          </div>
+          {!running && (loading || viewing) && (
+            <ProgressTrack current={0} total={0} label={viewing ? "変更点を確かめています" : "履歴を読み込んでいます"} />
+          )}
+          <div className="row-actions">
+            <button className="button secondary" type="button" id="project-sync-history-close" disabled={running} onClick={onClose}>
+              閉じる
+            </button>
+          </div>
+        </div>
+      )}
+    >
       <ul className="project-sync-lines" id="project-sync-history-notes">
         {HISTORY_NOTES.map((line) => <li key={line}>{line}</li>)}
       </ul>
@@ -306,9 +339,6 @@ export function ProjectSyncHistory({
         )}
         <button className="button secondary" type="button" id="project-sync-history-reload" disabled={loading || frozen} onClick={() => void loadPage(0)}>
           履歴を読み直す
-        </button>
-        <button className="button secondary" type="button" id="project-sync-history-close" disabled={running} onClick={onClose}>
-          閉じる
         </button>
       </div>
 
@@ -395,12 +425,6 @@ export function ProjectSyncHistory({
           )}
         </div>
       )}
-      <div className="project-sync-message" id="project-sync-restore-result" role="status" aria-live="polite">
-        {running && <p className="note-strong">{RESTORING}</p>}
-        {result?.text.split("\n").map((line, index) => (
-          <p key={`${index}-${line}`} className={result.ok ? "note-strong" : "note-strong error-text"}>{line}</p>
-        ))}
-      </div>
-    </section>
+    </ProjectSyncDialog>
   );
 }

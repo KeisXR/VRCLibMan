@@ -120,6 +120,11 @@ export function useShell(): ShellValue {
   return value;
 }
 
+/** ShellProvider が無い単体テストでも落ちずに通知・エラー帯へ連携するためのフック。 */
+export function useOptionalShell(): ShellValue | null {
+  return useContext(ShellContext);
+}
+
 function parseRoute(hash: string): Route {
   const raw = hash.replace(/^#/, "") || "/";
   const qIndex = raw.indexOf("?");

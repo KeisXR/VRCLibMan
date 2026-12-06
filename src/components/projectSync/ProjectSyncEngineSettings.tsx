@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useOptionalShell } from "../../App";
 import { api } from "../../api";
 import type { ProjectSyncEngineSettings as Settings } from "../../projectSyncProjects";
 import { errorText } from "../../ui";
@@ -52,18 +53,20 @@ export function ProjectSyncEngineSettings({ disabled = false, begin, end }: {
   /** 保存が終わった。 */
   end?: () => void;
 } = {}) {
+  const shell = useOptionalShell();
   const [settings, setSettings] = useState<Settings | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
   // Enter を続けて押しても 1 回だけ保存する。
   const saving = useRef(false);
+  const shellRef = useRef(shell);
+  shellRef.current = shell;
 
   useEffect(() => {
     let live = true;
     api.projectSyncSettings().then(
       (next) => { if (live) { setSettings(next); setDraft(draftOf(next)); } },
-      (err: unknown) => { if (live) setResult({ ok: false, text: errorText(err) }); },
+      (err: unknown) => { if (live) shellRef.current?.fail(errorText(err)); },
     );
     return () => { live = false; };
   }, []);
@@ -77,7 +80,7 @@ export function ProjectSyncEngineSettings({ disabled = false, begin, end }: {
         : await api.projectSyncChooseUnity();
       if (picked) update(key, picked);
     } catch (err) {
-      setResult({ ok: false, text: errorText(err) });
+      shell?.fail(errorText(err));
     }
   }
 
@@ -86,13 +89,12 @@ export function ProjectSyncEngineSettings({ disabled = false, begin, end }: {
     if (!settings || !draft || saving.current || disabled) return;
     const seconds = settingsSeconds(draft);
     if ("error" in seconds) {
-      setResult({ ok: false, text: seconds.error });
+      shell?.fail(seconds.error);
       return;
     }
     if (begin && !begin()) return;
     saving.current = true;
     setBusy(true);
-    setResult(null);
     try {
       const saved = await api.projectSyncSaveSettings({
         ...settings,
@@ -104,9 +106,9 @@ export function ProjectSyncEngineSettings({ disabled = false, begin, end }: {
       });
       setSettings(saved);
       setDraft(draftOf(saved));
-      setResult({ ok: true, text: "設定を保存しました。" });
+      shell?.notify("設定を保存しました。");
     } catch (err) {
-      setResult({ ok: false, text: errorText(err) });
+      shell?.fail(errorText(err));
     } finally {
       saving.current = false;
       setBusy(false);
@@ -122,11 +124,8 @@ export function ProjectSyncEngineSettings({ disabled = false, begin, end }: {
         <h2 id="project-sync-settings-title">同期の設定</h2>
         <p>同期エンジンの設定です。保存すると、動いている同期を新しい設定で始め直します。</p>
       </header>
-      <div role="status" aria-live="polite">
-        {result && <p className={result.ok ? "note-strong" : "note-strong error-text"}>{result.text}</p>}
-      </div>
       {draft && (
-        <form className="import-subpanel" id="project-sync-settings" onSubmit={(event) => void save(event)}>
+        <form className="project-sync-card" id="project-sync-settings" onSubmit={(event) => void save(event)}>
           <label className="field">
             <span>変更を待つ時間（秒・5〜3600）</span>
             <input id="project-sync-set-debounce" type="number" min={5} max={3600} required step={1} value={draft.debounce} disabled={locked} onChange={(event) => update("debounce", event.target.value)} />
@@ -162,7 +161,9 @@ export function ProjectSyncEngineSettings({ disabled = false, begin, end }: {
             <button className="button secondary" type="button" disabled={locked} onClick={() => void choose("unityPath")}>選ぶ…</button>
           </div>
           <div>
-            <button className="button primary" type="submit" id="project-sync-settings-save" disabled={locked}>設定を保存</button>
+            <button className="button primary" type="submit" id="project-sync-settings-save" disabled={locked}>
+              {busy ? "保存しています…" : "設定を保存"}
+            </button>
           </div>
         </form>
       )}

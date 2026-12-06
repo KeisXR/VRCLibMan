@@ -170,10 +170,10 @@ VRCLibMan の見た目の決まりを、ほかのプロジェクトへ持ち出�
 
 | 種類 | 指定 |
 | --- | --- |
-| 通常 `.button` | 地なし、文字 `--text`、`padding: 8px 14px`、角丸 `--radius-control`。ホバーで `--hover` |
-| 主 `.button.primary` | 地 `--button`、文字 `--button-text`、650。ホバーで `--button-hover` |
+| 通常 `.button` | 地なし、文字 `--text`、`padding: 8px 14px`、角丸 `--radius-control`。ホバーで `--hover`、押下（`:active`）は `translateY(1px) scale(0.985)`（`prefers-reduced-motion` では動きを止める） |
+| 主 `.button.primary` | 地 `--button`、文字 `--button-text`、650。ホバーで `--button-hover`、押下（`:active`）で色・明るさの反応 |
 | 危険 `.button.danger` | 文字だけ `--danger`。地は塗らない（ホバーは `--hover`） |
-| 副操作 `.button.secondary` | 地 `--surface-secondary`、`inset 0 0 0 1px var(--control-border)` の全周枠。ホバーで `--hover`。設定画面の標準操作ボタンや、インポート画面の「ブラウザを開く」「ライブラリを開く」「フォルダを調べる」、ペアリングの操作、ガイドの画面移動など、地なしの `.button` では説明文に紛れる場所で使う |
+| 副操作 `.button.secondary` | 地 `--surface-secondary`、`inset 0 0 0 1px var(--control-border)` の全周枠。ホバー・押下（`:active`）で `color-mix()` による輪郭・地のコントラスト強調。設定画面の標準操作ボタンや、インポート画面の「ブラウザを開く」「ライブラリを開く」「フォルダを調べる」、ペアリングの操作、ガイドの画面移動など、地なしの `.button` では説明文に紛れる場所で使う |
 | 丸いアイコン `.icon-button` | 36×36px、角丸 `--radius-pill`、地 `--surface`、`--shadow` |
 | 無効 | `opacity: 0.45`、`cursor: default` |
 

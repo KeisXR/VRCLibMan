@@ -14,9 +14,11 @@ function setupDom(url = "http://127.0.0.1:1420/") {
   window.location = new URL(url);
   window.history = { replaceState: (_state, _title, next) => { if (next) window.location.hash = next; } };
   window.confirm = () => true;
-  for (const name of ["window", "document", "location", "HTMLElement", "HTMLInputElement", "Event", "CustomEvent", "EventTarget"]) {
-    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: window[name] });
+  for (const name of ["window", "document", "location", "HTMLElement", "Element", "Node", "HTMLInputElement", "HTMLTextAreaElement", "Event", "CustomEvent", "EventTarget", "FocusEvent", "MouseEvent", "KeyboardEvent"]) {
+    if (window[name] !== undefined) Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: window[name] });
   }
+  window.document.hasFocus = () => true;
+  Object.defineProperty(window.document, "visibilityState", { configurable: true, get: () => "visible" });
   Object.defineProperty(globalThis, "navigator", {
     configurable: true,
     value: { userAgent: "test", clipboard: { writeText: async () => {} } },
@@ -148,9 +150,12 @@ test("the passphrase form sends the typed values, clears the passphrase, and sho
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
   let root;
   try {
-    const { createElement } = await import("react");
+    const { createElement, Fragment } = await import("react");
     const { createRoot } = await import("react-dom/client");
     const { api } = await server.ssrLoadModule("/src/api.ts");
+    const { ShellProvider } = await server.ssrLoadModule("/src/App.tsx");
+    const { useBanners } = await server.ssrLoadModule("/src/useBanners.ts");
+    const { ErrorBanner, NoticeBanner } = await server.ssrLoadModule("/src/components/NoticeBanner.tsx");
     const { ProjectSyncPage } = await server.ssrLoadModule("/src/pages/ProjectSyncPage.tsx");
     const { act, wait, typeInto, click, submit } = await helpers(window);
 
@@ -182,8 +187,23 @@ test("the passphrase form sends the typed values, clears the passphrase, and sho
       return { ...blank, server_url: "http://forgejo.example.test:3000/", username: "alice" };
     };
 
+    function ShellHarness() {
+      const b = useBanners();
+      const shell = { revision: 0, refresh: () => {}, notify: b.notify, fail: b.fail, resolveFailure: b.resolveFailure };
+      return createElement(
+        ShellProvider,
+        { value: shell },
+        createElement(
+          Fragment,
+          null,
+          b.error && createElement(ErrorBanner, { key: b.error.id, error: b.error, queuedCount: b.errorQueueCount, onDismiss: b.dismissError, onRemoved: b.removeError }),
+          b.notice && createElement(NoticeBanner, { key: b.notice.id, notice: b.notice, queuedCount: b.noticeQueueCount, onDismiss: b.dismissNotice, onAction: b.runNoticeAction, onRemoved: b.removeNotice }),
+          createElement(ProjectSyncPage),
+        ),
+      );
+    }
     root = createRoot(document.getElementById("root"));
-    await act(async () => root.render(createElement(ProjectSyncPage)));
+    await act(async () => root.render(createElement(ShellHarness)));
     await wait(() => document.body.textContent.includes("git version 2.47.0"), "for the environment");
     assert.match(document.querySelector("#project-sync-git-lfs").textContent, /見つかりません/);
     assert.equal(
@@ -204,8 +224,8 @@ test("the passphrase form sends the typed values, clears the passphrase, and sho
     assert.equal(passInput.getAttribute("type"), "password");
     // linkedom keeps React's attribute spelling; a browser lowercases it.
     assert.equal(passInput.getAttribute("autocomplete") ?? passInput.getAttribute("autoComplete"), "off");
-    const status = () => document.querySelector(".project-sync-result");
-    assert.equal(status().getAttribute("role"), "status");
+    assert.equal(document.querySelector(".project-sync-result"), null, "results are reported via banners");
+    const banner = (kind = "notice") => document.querySelector(`.banner.${kind} .banner-message`)?.textContent ?? "";
 
     // Success.
     pairAnswer = () => ({
@@ -237,12 +257,12 @@ test("the passphrase form sends the typed values, clears the passphrase, and sho
     allowHttp.checked = true;
     await click(allowHttp);
     await submit(form);
-    await wait(() => status().textContent.includes("vcc-git-sync-pc-a"), "for the success");
+    await wait(() => banner("notice").includes("vcc-git-sync-pc-a"), "for the success");
     assert.deepEqual(calls.shift(), ["pair", "http://forgejo.example.test:3000/", "alice", "ABCDE-FGHJK", true]);
     assert.equal(passInput.value, "", "the passphrase is cleared after success");
-    assert.match(status().textContent, /この PC のトークン「vcc-git-sync-pc-a」を登録しました。合言葉はもう要りません。/);
-    assert.match(status().textContent, /暗号化されていません/, "the unencrypted note is shown");
-    assert.match(status().textContent, /サーバーのアドレスの設定も合っています。/, "the access report is shown");
+    assert.match(banner("notice"), /この PC のトークン「vcc-git-sync-pc-a」を登録しました。合言葉はもう要りません。/);
+    assert.match(banner("notice"), /暗号化されていません/, "the unencrypted note is shown");
+    assert.match(banner("notice"), /サーバーのアドレスの設定も合っています。/, "the access report is shown");
     assert.match(document.querySelector("#project-sync-registered").textContent, /登録済みです/);
     assert.match(document.querySelector("#project-sync-server").textContent, /forgejo\.example\.test/);
 
@@ -253,10 +273,10 @@ test("the passphrase form sends the typed values, clears the passphrase, and sho
     await typeInto(passInput, "not-a-passphrase");
     await typeInto(userInput, "");
     await submit(form);
-    await wait(() => status().textContent.includes("合言葉の形が違います"), "for the failure");
+    await wait(() => banner("error").includes("合言葉の形が違います"), "for the failure");
     assert.deepEqual(calls.shift(), ["pair", "http://forgejo.example.test:3000/", null, "not-a-passphrase", true], "an empty user name is sent as null");
     assert.equal(passInput.value, "", "the passphrase is cleared after a failure");
-    assert.ok(status().querySelector(".error-text"));
+    assert.equal(document.querySelector('.banner.error')?.getAttribute("role"), "alert");
 
     // The connection string is a password field too, cleared after a failure.
     const connectForm = document.querySelector("#project-sync-connect form");
@@ -264,7 +284,7 @@ test("the passphrase form sends the typed values, clears the passphrase, and sho
     assert.equal(connectInput.getAttribute("type"), "password");
     await typeInto(connectInput, "vccsync1:example");
     await submit(connectForm);
-    await wait(() => status().textContent.includes("接続の文字列の形が違います。"), "for the connect failure");
+    await wait(() => banner("error").includes("接続の文字列の形が違います。"), "for the connect failure");
     assert.deepEqual(calls.shift(), ["connect", "vccsync1:example", true]);
     assert.equal(connectInput.value, "");
 
@@ -276,11 +296,11 @@ test("the passphrase form sends the typed values, clears the passphrase, and sho
     await act(delay);
     assert.match(asked, /資格情報ストアから消します/);
     assert.equal(calls.length, 0, "nothing is forgotten when the answer is no");
-    assert.doesNotMatch(status().textContent, /登録を消しました/);
+    assert.doesNotMatch(banner("notice"), /登録を消しました/);
     asked = "";
     window.confirm = (message) => { asked = message; return true; };
     await click(forget);
-    await wait(() => status().textContent.includes("登録を消しました。"), "for the forget");
+    await wait(() => banner("notice").includes("登録を消しました。"), "for the forget");
     assert.deepEqual(calls.shift(), ["forget"]);
     assert.match(asked, /資格情報ストアから消します/);
     assert.equal(calls.length, 0);
@@ -311,20 +331,39 @@ function deferred() {
 
 async function renderPage(window, setup) {
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
-  const { createElement } = await import("react");
+  const { createElement, Fragment } = await import("react");
   const { createRoot } = await import("react-dom/client");
   const { api } = await server.ssrLoadModule("/src/api.ts");
+  const { ShellProvider } = await server.ssrLoadModule("/src/App.tsx");
+  const { useBanners } = await server.ssrLoadModule("/src/useBanners.ts");
+  const { ErrorBanner, NoticeBanner } = await server.ssrLoadModule("/src/components/NoticeBanner.tsx");
   const { ProjectSyncPage } = await server.ssrLoadModule("/src/pages/ProjectSyncPage.tsx");
   const tools = await helpers(window);
   api.projectSyncEnvironment = async () => ({ git: "git version 2.47.0", gitLfs: "git-lfs/3.6.0" });
   setup(api);
+  function ShellHarness() {
+    const b = useBanners();
+    const shell = { revision: 0, refresh: () => {}, notify: b.notify, fail: b.fail, resolveFailure: b.resolveFailure };
+    return createElement(
+      ShellProvider,
+      { value: shell },
+      createElement(
+        Fragment,
+        null,
+        b.error && createElement(ErrorBanner, { key: b.error.id, error: b.error, queuedCount: b.errorQueueCount, onDismiss: b.dismissError, onRemoved: b.removeError }),
+        b.notice && createElement(NoticeBanner, { key: b.notice.id, notice: b.notice, queuedCount: b.noticeQueueCount, onDismiss: b.dismissNotice, onAction: b.runNoticeAction, onRemoved: b.removeNotice }),
+        createElement(ProjectSyncPage),
+      ),
+    );
+  }
   const root = createRoot(document.getElementById("root"));
-  await tools.act(async () => root.render(createElement(ProjectSyncPage)));
+  await tools.act(async () => root.render(createElement(ShellHarness)));
+  const banner = (kind = "notice") => document.querySelector(`.banner.${kind} .banner-message`)?.textContent ?? "";
   const close = async () => {
     await tools.act(async () => { root.render(null); });
     await server.close();
   };
-  return { ...tools, close };
+  return { ...tools, banner, close };
 }
 
 test("a late first answer does not undo what was typed or registered meanwhile", async () => {
@@ -414,13 +453,12 @@ test("登録を消す shows a failing confirmation and runs once on a double cli
   try {
     await page.wait(() => document.querySelector("#project-sync-registered button:not([disabled])"), "for the button");
     const button = () => document.querySelector("#project-sync-registered button");
-    const status = () => document.querySelector(".project-sync-result");
 
-    // The dialog itself fails: the message goes to the result area.
+    // The dialog itself fails: the message goes to the error banner.
     window.confirm = () => Promise.reject("確認のダイアログを出せませんでした。");
     await page.click(button());
-    await page.wait(() => status().textContent.includes("確認のダイアログを出せませんでした。"), "for the failure");
-    assert.ok(status().querySelector(".error-text"));
+    await page.wait(() => page.banner("error").includes("確認のダイアログを出せませんでした。"), "for the failure");
+    assert.equal(document.querySelector('.banner.error')?.getAttribute("role"), "alert");
     assert.equal(calls.length, 0);
 
     // A second click before the page shows it is busy does not run it again.
@@ -435,7 +473,7 @@ test("登録を消す shows a failing confirmation and runs once on a double cli
       forgetting.resolve({ ...blankToken });
       await delay();
     });
-    await page.wait(() => status().textContent.includes("登録を消しました。"), "for the forget");
+    await page.wait(() => page.banner("notice").includes("登録を消しました。"), "for the forget");
     assert.deepEqual(calls, ["forget"], "forgotten once");
   } finally {
     await page.close();

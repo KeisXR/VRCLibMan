@@ -112,6 +112,7 @@ a:hover { text-decoration: underline; }
     animation: none !important;
     transition: none !important;
   }
+  .button:not(:disabled):active { transform: none; }
 }
 
 .app {
@@ -731,7 +732,7 @@ button.account-pill:hover { background: var(--hover); }
 .banner.notice[data-notice-pinned="true"] {
   box-shadow: var(--shadow), inset 0 0 0 1px var(--control-border);
 }
-.banner-message { flex: 1 1 auto; min-width: 0; }
+.banner-message { flex: 1 1 auto; min-width: 0; white-space: pre-line; }
 .banner.notice > .banner-message { color: var(--good); }
 /* 通知の操作ボタン（「保存先を開く」「設定を開く」など）は、文が長くても縮めず1行に保つ。 */
 .banner.notice > .button { flex: none; white-space: nowrap; }
@@ -1255,9 +1256,15 @@ button.account-pill:hover { background: var(--hover); }
   border-radius: var(--radius-control);
   padding: 8px 14px;
   color: var(--text);
-  transition: background-color var(--motion) ease, color var(--motion) ease, filter var(--motion) ease;
+  transition:
+    background-color var(--motion) ease,
+    color var(--motion) ease,
+    filter var(--motion) ease,
+    box-shadow var(--motion) ease,
+    transform var(--motion-fast) var(--ease-out);
 }
-.button:hover { background: var(--hover); }
+.button:hover:not(:disabled) { background: var(--hover); }
+.button:not(:disabled):active { transform: translateY(1px) scale(0.985); }
 .button.back-link {
   display: inline-flex;
   align-items: center;
@@ -1273,12 +1280,27 @@ button.account-pill:hover { background: var(--hover); }
   color: var(--button-text);
   font-weight: 650;
 }
-.button.primary:hover { background: var(--button-hover); filter: none; }
+.button.primary:hover:not(:disabled) {
+  background: var(--button-hover);
+  filter: none;
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--button) 22%, transparent);
+}
+.button.primary:active:not(:disabled) {
+  background: color-mix(in srgb, var(--button) 88%, var(--text-secondary));
+  box-shadow: none;
+}
 .button.danger { color: var(--danger); }
-.button.danger:hover { background: var(--hover); }
+.button.danger:hover:not(:disabled) { background: var(--hover); }
 /* 押せることを見せたい副操作。地なしの .button が説明文に紛れる場所で使う（主ボタンほど強くしない）。 */
 .button.secondary { background: var(--surface-secondary); box-shadow: inset 0 0 0 1px var(--control-border); }
-.button.secondary:hover { background: var(--hover); }
+.button.secondary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--surface-secondary) 88%, var(--text));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--control-border) 78%, var(--text));
+}
+.button.secondary:active:not(:disabled) {
+  background: color-mix(in srgb, var(--surface-secondary) 80%, var(--text));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--control-border) 60%, var(--text));
+}
 .button:disabled { opacity: 0.45; cursor: default; }
 .icon-button {
   width: 36px;
@@ -3430,6 +3452,7 @@ html.has-setup-guide .content { padding-bottom: calc(var(--setup-guide-height, 0
 .account-popover.right-panel-popover { animation-name: switch-pop-down; }
 .unity-open-overlay { animation: switch-fade 120ms ease-out; }
 .panel.unity-open-dialog { animation: switch-pop var(--motion) ease-out; }
+.panel.project-sync-dialog { animation: switch-pop var(--motion) var(--ease-out); }
 .browser-auto-dialog[open] { animation: switch-pop var(--motion) ease-out; }
 /* 商品カード・ヒーローの操作メニュー（下に開く）と「分類を編集」は、ほかのメニュー・ダイアログと揃え、速さは左サイドバーの開閉に合わせる */
 .product-actions-panel { animation: switch-pop-down var(--motion-fast) var(--ease-out); }
@@ -4085,29 +4108,155 @@ a.chip:hover { color: var(--text); }
 .search-project-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 
 
-/* プロジェクト同期（docs/project-sync.md）の一覧・知らせ・確認の欄。部品は既存の .badge / .row-actions / .switch-label /
-   .import-subpanel / .field を使い、ここは並べ方だけを決める。色の変数は足さない。 */
-.project-sync-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
-.project-sync-list > li.meta { padding: 12px 0; }
+/* プロジェクト同期（docs/project-sync.md）: VRCLibMan 標準のカード（--surface / --radius / --shadow）と
+   モーダルダイアログ（.preview-overlay + .panel）に揃える。色の変数は足さない。 */
+.project-sync-page .settings-section { max-width: 860px; }
+.project-sync-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.project-sync-section-copy { flex: 1 1 320px; min-width: 0; }
+.project-sync-section-head .button-row { display: flex; flex-wrap: wrap; gap: var(--space-2); flex: 0 0 auto; }
+.project-sync-unity-note { margin: var(--space-2) 0 0; line-height: 1.55; }
+.project-sync-summary-bar {
+  margin: var(--space-3) 0;
+  padding: 10px var(--space-4);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  color: var(--text-note);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.project-sync-close-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+  margin: var(--space-3) 0;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.project-sync-close-note p { margin: 0; flex: 1 1 260px; }
+.project-sync-card {
+  margin: var(--space-3) 0;
+  padding: var(--space-4);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.project-sync-card h2,
+.project-sync-card h3 { margin: 0; font-size: 15px; font-weight: 650; }
+.project-sync-card > p { margin: 0; }
+.project-sync-list { list-style: none; margin: var(--space-3) 0 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.project-sync-list > li.meta {
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
 .project-sync-row,
-.project-sync-notice { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 14px 10px; margin: 0 -10px; border-bottom: 1px solid var(--line); border-radius: var(--radius-sm); }
+.project-sync-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: var(--space-4);
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  transition: background-color var(--motion) ease, box-shadow var(--motion) ease;
+}
 .project-sync-row > p,
 .project-sync-notice > p,
 .project-sync-message p,
-.project-sync-panel p,
+.project-sync-dialog-body > p,
 .project-sync-plan p { margin: 0; }
-.project-sync-row.is-focused { box-shadow: inset 0 0 0 1px var(--selection-outline); }
+.project-sync-row.is-focused { box-shadow: var(--shadow), inset 0 0 0 1px var(--selection-outline); }
+.project-sync-row.is-busy { box-shadow: var(--shadow), inset 0 0 0 1px var(--control-border); }
 .project-sync-row-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-width: 0; }
 .project-sync-row-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
 .project-sync-row-title .badge { margin-left: 0; }
+.project-sync-state[data-state="idle"] { color: var(--good); }
 .project-sync-path { overflow-wrap: anywhere; }
 .project-sync-row > .row-actions,
-.project-sync-notice > .row-actions { margin-top: 6px; }
+.project-sync-notice > .row-actions { margin-top: 4px; }
 .project-sync-row .button,
-.project-sync-notice .button { padding: 3px 10px; font-size: 12px; line-height: 1.5; }
+.project-sync-notice .button { padding: 6px 12px; font-size: 13px; line-height: 1.4; }
+.project-sync-row-busy { display: flex; flex-direction: column; gap: 6px; padding-top: 4px; }
+.project-sync-row-busy > p { margin: 0; }
 .project-sync-inline > input { flex: 1 1 220px; min-width: 0; }
 .project-sync-section-actions { margin: var(--space-3) 0; }
+.project-sync-section-head .project-sync-section-actions { margin: 0; }
+.project-sync-list-footnote { margin: var(--space-2) 0 0; }
 .project-sync-message:not(:empty) { margin: var(--space-2) 0; }
+
+/* モーダルダイアログ（取り込み確認・オフ確認・競合解決・復帰・履歴） */
+.panel.project-sync-dialog {
+  width: min(640px, 100%);
+  max-height: min(84dvh, 760px);
+  margin-bottom: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-shadow: var(--shadow);
+}
+.panel.project-sync-dialog.is-compact { width: min(540px, 100%); }
+.panel.project-sync-dialog.is-wide { width: min(760px, 100%); }
+.project-sync-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
+  border-bottom: 1px solid var(--line);
+  flex: 0 0 auto;
+}
+.project-sync-dialog-head h2 { margin: 0; font-size: 18px; font-weight: 650; letter-spacing: -0.02em; overflow-wrap: anywhere; }
+.project-sync-dialog-close { margin: -4px -8px -4px 0; }
+.project-sync-dialog-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-4) var(--space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.project-sync-dialog-foot {
+  flex: 0 0 auto;
+  padding: var(--space-3) var(--space-5) var(--space-4);
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+.project-sync-dialog-foot-stack { display: flex; flex-direction: column; gap: var(--space-2); }
+.project-sync-dialog-progress { display: flex; flex-direction: column; gap: 6px; }
+.project-sync-dialog-progress p { margin: 0; }
+.project-sync-dialog-progress p:empty { display: none; }
+.project-sync-dialog-progress:not(:has(> :not(:empty))) { display: none; }
+.project-sync-dialog-alert {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-secondary);
+}
+.project-sync-dialog-alert > p { margin: 0; }
+.project-sync-dialog .project-sync-message:not(:empty) { margin: 0; }
+.project-sync-dialog .project-sync-list { margin-top: 0; }
+
 .project-sync-plan { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
 .project-sync-plan > .field { margin-bottom: 0; }
 .project-sync-field-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
@@ -4140,7 +4289,7 @@ a.chip:hover { color: var(--text); }
 .project-sync-issue-actions { margin-top: 0; }
 .project-sync-issue-note { font-size: 12px; }
 .project-sync-issue .button,
-.project-sync-draft .button { padding: 3px 10px; font-size: 12px; line-height: 1.5; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.project-sync-draft .button { padding: 5px 10px; font-size: 12.5px; line-height: 1.4; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .project-sync-onboard-warnings { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .project-sync-issue-group { margin: 2px 0 0; font-size: 13px; min-width: 0; }
 .project-sync-issue-group > summary,
@@ -4159,13 +4308,13 @@ a.chip:hover { color: var(--text); }
 .project-sync-onboard-details-grid h4 { margin: 0 0 4px; }
 #project-sync-onboard-progress:empty { display: none; }
 /* プロジェクト同期の競合の解決・履歴（段階 4）。表にせず、狭い窓では両方の側が縦に並ぶ。 */
-.project-sync-conflict-files { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.project-sync-conflict-files { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
 .project-sync-conflict-file,
-.project-sync-history-entry { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 10px 8px; margin: 0 -8px; border-bottom: 1px solid var(--line); border-radius: var(--radius-sm); }
+.project-sync-history-entry { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 12px 14px; border-radius: var(--radius-sm); background: var(--surface-secondary); }
 .project-sync-conflict-file p,
 .project-sync-history-entry p { margin: 0; }
 .project-sync-history-entry.is-focused { box-shadow: inset 0 0 0 1px var(--selection-outline); }
-.project-sync-history-entry .button { padding: 3px 10px; font-size: 12px; line-height: 1.5; }
+.project-sync-history-entry .button { padding: 5px 10px; font-size: 12.5px; line-height: 1.4; }
 .project-sync-history-line { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .project-sync-sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 4px var(--space-3); font-size: 13px; }
 .project-sync-side { min-width: 0; overflow-wrap: anywhere; }

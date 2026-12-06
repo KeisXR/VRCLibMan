@@ -23,7 +23,8 @@ import {
   type ProjectSyncOnboardIssue,
   type ProjectSyncPlanView,
 } from "../../projectSyncProjects";
-import { errorText } from "../../ui";
+import { ProgressTrack, errorText } from "../../ui";
+import { ProjectSyncDialog } from "./ProjectSyncDialog";
 
 const RUNNING = "取り込んでいます。初回送信は大きなプロジェクトだと時間がかかります。終わるまでこの画面を閉じずにお待ちください。";
 const PLANNING = "確認しています…";
@@ -46,6 +47,8 @@ export interface OnboardState {
   /** 確認（`onboard_plan`）を待っている。 */
   loading: boolean;
   progress: string;
+  /** ダイアログを開いたまま残るエラー・確認の文。 */
+  error: string | null;
   name: string;
   dest: string;
   /** いま画面に出ている確認に含めた「初回送信で書き足すもの」。 */
@@ -55,7 +58,14 @@ export interface OnboardState {
   /**
    * 確認を頼む。`nextChoices` を省くと、同じフォルダなら今の選択のまま、別のフォルダなら空で確かめる。
    */
-  open: (path: string, name?: string | null, keepMessage?: boolean, inPlace?: boolean, nextChoices?: ProjectSyncOnboardChoices) => Promise<void>;
+  open: (
+    path: string,
+    name?: string | null,
+    keepMessage?: boolean,
+    inPlace?: boolean,
+    nextChoices?: ProjectSyncOnboardChoices,
+    keepError?: boolean,
+  ) => Promise<void>;
   /** 止める理由・注意に付いた操作（clone と登録の欄へ移るのは画面の側で扱う）。 */
   applyAction: (action: ProjectSyncOnboardAction) => Promise<void>;
   /** 選んだものを 1 件取り消して、確かめ直す。 */
@@ -82,6 +92,7 @@ export function useOnboard(deps: OnboardDeps): OnboardState {
   const [busy, setBusyState] = useState(false);
   const [loading, setLoading] = useState(false);
   const [progress, setProgress] = useState("");
+  const [error, setError] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [dest, setDest] = useState("");
   const [choices, setChoices] = useState<ProjectSyncOnboardChoices>(emptyOnboardChoices);
@@ -120,6 +131,7 @@ export function useOnboard(deps: OnboardDeps): OnboardState {
     live.current.choices = emptyOnboardChoices();
     setPath(null);
     setView(null);
+    setError(null);
     setDest("");
     setName("");
     setChoices(live.current.choices);
@@ -131,9 +143,11 @@ export function useOnboard(deps: OnboardDeps): OnboardState {
     keepMessage = false,
     inPlace?: boolean,
     nextChoices?: ProjectSyncOnboardChoices,
+    keepError = false,
   ) => {
     if (live.current.busy || live.current.confirming || deps.blocked?.()) return;
     if (!keepMessage) deps.say("");
+    if (!keepError) setError(null);
     // 別の名前で確かめ直すときは、「この場所で始める」の画面のまま。
     const keepInPlace = inPlace === undefined && target === live.current.path && live.current.view?.mode === "in-place";
     // 同じフォルダを確かめ直すときは、選んだものを持ち越す。別のフォルダでは空から。
@@ -165,7 +179,11 @@ export function useOnboard(deps: OnboardDeps): OnboardState {
       setName(next.plan.repo_name);
       live.current.name = next.plan.repo_name;
     } catch (err) {
-      if (ticket === live.current.plan) deps.say(errorText(err), false);
+      if (ticket === live.current.plan) {
+        const text = errorText(err);
+        if (live.current.view) setError(text);
+        else deps.say(text, false);
+      }
     } finally {
       if (ticket === live.current.plan) {
         live.current.loading = false;
@@ -190,7 +208,7 @@ export function useOnboard(deps: OnboardDeps): OnboardState {
         try {
           await api.projectSyncRevealPath(target, action.target);
         } catch (err) {
-          deps.say(errorText(err), false);
+          setError(errorText(err));
         }
         return;
       case "switch-to-copy":
@@ -205,7 +223,7 @@ export function useOnboard(deps: OnboardDeps): OnboardState {
       default:
         return;
     }
-  }, [deps, open]);
+  }, [open]);
 
   const removeChoice = useCallback(async (item: Pick<OnboardChoiceItem, "kind" | "target">) => {
     const target = live.current.path;
@@ -224,9 +242,10 @@ export function useOnboard(deps: OnboardDeps): OnboardState {
     if (current.loading) return;
     const repoName = current.name.trim();
     if (repoName !== plan.repo_name) {
-      deps.say("名前を変えたときは「この名前でもう一度確認」を押してください。", false);
+      setError("名前を変えたときは「この名前でもう一度確認」を押してください。");
       return;
     }
+    setError(null);
     const mode = view.mode;
     const dest = current.dest.trim();
     const chosen = current.choices;
@@ -244,7 +263,7 @@ export function useOnboard(deps: OnboardDeps): OnboardState {
     if (!confirmed) return;
     if (current.busy || deps.blocked?.() || !current.view) return;
     if (ticket !== current.plan || current.view !== view || current.path !== target || current.choices !== chosen) {
-      deps.say(CHANGED, false);
+      setError(CHANGED);
       return;
     }
     deps.say("");
@@ -266,19 +285,24 @@ export function useOnboard(deps: OnboardDeps): OnboardState {
       } else if (report.status === "partial") {
         // コピーができた（またはここに作った）ので、そのフォルダの続きとして開き直す。
         reopen = report.path;
+        setError(result);
       } else if (report.plan && current.view === view) {
         const next = { ...view, plan: report.plan };
         live.current.view = next;
         setView(next);
+        setError(result);
+      } else {
+        setError(result);
       }
     } catch (err) {
       result = errorText(err);
       ok = false;
+      setError(result);
     } finally {
       setBusy(false);
     }
-    await deps.reload(result, ok);
-    if (reopen) await open(reopen, null, true, false);
+    await deps.reload(ok || reopen ? result : undefined, ok);
+    if (reopen) await open(reopen, null, true, false, undefined, true);
     deps.refreshSync();
   }, [close, deps, open, setBusy]);
 
@@ -286,7 +310,7 @@ export function useOnboard(deps: OnboardDeps): OnboardState {
   const openPath = useCallback(() => live.current.path, []);
 
   return {
-    path, view, busy, loading, progress, name, dest, choices,
+    path, view, busy, loading, progress, error, name, dest, choices,
     setName, setDest, open, applyAction, removeChoice, run, close, setBusy, isBusy, openPath,
   };
 }
@@ -420,8 +444,33 @@ export function ProjectSyncOnboardPanel({ onboard, onClone, onOpenRegistration, 
   disabled?: boolean;
 }) {
   const { view, busy, loading } = onboard;
+  const locked = busy || cloneBusy || disabled;
   if (!view) {
-    return loading ? <p className="note-strong" id="project-sync-onboard-loading" role="status" aria-live="polite">{onboard.progress}</p> : null;
+    if (!loading) return null;
+    const progressLabel = onboard.progress || PLANNING;
+    return (
+      <ProjectSyncDialog
+        id="project-sync-onboard-loading-dialog"
+        titleId="project-sync-onboard-loading-title"
+        title="取り込みの確認"
+        size="compact"
+        busy
+        canClose={!locked}
+        onClose={onboard.close}
+        footer={(
+          <div className="row-actions">
+            <button className="button secondary" type="button" disabled={locked} onClick={onboard.close}>
+              キャンセル
+            </button>
+          </div>
+        )}
+      >
+        <div className="project-sync-dialog-progress">
+          <p className="note-strong" id="project-sync-onboard-loading" role="status" aria-live="polite">{progressLabel}</p>
+          <ProgressTrack current={0} total={0} label={progressLabel} />
+        </div>
+      </ProjectSyncDialog>
+    );
   }
   const plan = view.plan;
   const copy = view.mode === "copy";
@@ -431,7 +480,6 @@ export function ProjectSyncOnboardPanel({ onboard, onClone, onOpenRegistration, 
     : taken
       ? "clone 先のフォルダ"
       : "コピー先のフォルダ";
-  const locked = busy || cloneBusy || disabled;
   // 確認を待っている間は、表示中の古い確認で送らない（閉じるのはできる）。
   const planLocked = locked || loading;
 
@@ -469,8 +517,41 @@ export function ProjectSyncOnboardPanel({ onboard, onClone, onOpenRegistration, 
   };
 
   return (
-    <section className="import-subpanel project-sync-panel" id="project-sync-onboard" aria-labelledby="project-sync-onboard-title" aria-busy={planLocked || undefined}>
-      <h3 id="project-sync-onboard-title">{`${ONBOARD_TITLES[view.mode] ?? "取り込み"}：${plan.folder_name}`}</h3>
+    <ProjectSyncDialog
+      id="project-sync-onboard"
+      titleId="project-sync-onboard-title"
+      title={`${ONBOARD_TITLES[view.mode] ?? "取り込み"}：${plan.folder_name}`}
+      size="wide"
+      busy={planLocked}
+      canClose={!locked}
+      onClose={onboard.close}
+      footer={(
+        <div className="project-sync-dialog-foot-stack">
+          <div className="project-sync-dialog-progress">
+            <p className="note-strong" id="project-sync-onboard-progress" role="status" aria-live="polite">{onboard.progress}</p>
+            {onboard.progress && <ProgressTrack current={0} total={0} label={onboard.progress} />}
+          </div>
+          {legacyNameChoices && (
+            <div className="row-actions" id="project-sync-onboard-choices">
+              <button className="button secondary" type="button" id="project-sync-onboard-rename" disabled={planLocked || !plan.alternative_name} onClick={() => { if (plan.alternative_name && onboard.path) void onboard.open(onboard.path, plan.alternative_name); }}>
+                別の名前で登録する
+              </button>
+              <button className="button secondary" type="button" id="project-sync-onboard-clone-instead" disabled={planLocked} onClick={onClone}>
+                サーバー側を別のフォルダに clone する
+              </button>
+            </div>
+          )}
+          <div className="row-actions">
+            <button className="button primary" type="button" id="project-sync-onboard-run" disabled={planLocked || !plan.can_run} onClick={() => void onboard.run()}>
+              {view.mode === "in-place" ? "この場所で始める" : "初回送信"}
+            </button>
+            <button className="button secondary" type="button" id="project-sync-onboard-close" disabled={locked} onClick={onboard.close}>
+              閉じる
+            </button>
+          </div>
+        </div>
+      )}
+    >
       <div className="project-sync-plan" id="project-sync-onboard-body">
         <p className="meta project-sync-onboard-note">{overviewNote}</p>
         <div className="field">
@@ -598,26 +679,14 @@ export function ProjectSyncOnboardPanel({ onboard, onClone, onOpenRegistration, 
             </div>
           </details>
         )}
+        {onboard.error && (
+          <div className="project-sync-dialog-alert" id="project-sync-onboard-error" role="alert">
+            {onboard.error.split("\n").map((line, index) => (
+              <p key={`${index}-${line}`} className="note-strong error-text">{line}</p>
+            ))}
+          </div>
+        )}
       </div>
-      <p className="note-strong" id="project-sync-onboard-progress" role="status" aria-live="polite">{onboard.progress}</p>
-      {legacyNameChoices && (
-        <div className="row-actions" id="project-sync-onboard-choices">
-          <button className="button secondary" type="button" id="project-sync-onboard-rename" disabled={planLocked || !plan.alternative_name} onClick={() => { if (plan.alternative_name && onboard.path) void onboard.open(onboard.path, plan.alternative_name); }}>
-            別の名前で登録する
-          </button>
-          <button className="button secondary" type="button" id="project-sync-onboard-clone-instead" disabled={planLocked} onClick={onClone}>
-            サーバー側を別のフォルダに clone する
-          </button>
-        </div>
-      )}
-      <div className="row-actions">
-        <button className="button primary" type="button" id="project-sync-onboard-run" disabled={planLocked || !plan.can_run} onClick={() => void onboard.run()}>
-          {view.mode === "in-place" ? "この場所で始める" : "初回送信"}
-        </button>
-        <button className="button secondary" type="button" id="project-sync-onboard-close" disabled={locked} onClick={onboard.close}>
-          閉じる
-        </button>
-      </div>
-    </section>
+    </ProjectSyncDialog>
   );
 }

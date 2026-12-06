@@ -1,4 +1,6 @@
 import { SWITCH_OFF_NOTE, switchOffText, type ProjectSyncSwitchOff } from "../../projectSyncProjects";
+import { ProgressTrack } from "../../ui";
+import { ProjectSyncDialog } from "./ProjectSyncDialog";
 
 /**
  * オフにしようとして、このPCに未送信の変更があったときの問い（同期エンジンの画面の「同期をオフにする」）。
@@ -25,25 +27,42 @@ export function ProjectSyncSwitchOffPanel({
   const busy = Boolean(busyText) || disabled;
   const lines = [switchOffText(result)];
   if (result.conflict) lines.push("競合で一時停止中のため、送信はできません。退避ブランチと競合の情報は残ります。");
+  const failed = result.state === "failed";
   return (
-    <section className="import-subpanel project-sync-panel" id="project-sync-switch-off" aria-labelledby="project-sync-switch-off-title" aria-busy={Boolean(busyText) || undefined}>
-      <h3 id="project-sync-switch-off-title">{`同期をオフにする：${name}`}</h3>
+    <ProjectSyncDialog
+      id="project-sync-switch-off"
+      titleId="project-sync-switch-off-title"
+      title={`同期をオフにする：${name}`}
+      size="compact"
+      busy={Boolean(busyText)}
+      canClose={!busy}
+      onClose={onCancel}
+      footer={(
+        <div className="project-sync-dialog-foot-stack">
+          <div className="project-sync-dialog-progress">
+            <p className="note-strong" role="status" aria-live="polite">{busyText}</p>
+            {busyText && <ProgressTrack current={0} total={0} label={busyText} />}
+          </div>
+          <div className="row-actions">
+            <button className="button primary" type="button" id="project-sync-switch-off-push" disabled={busy || result.conflict} onClick={onPush}>
+              送信してから止める（推奨）
+            </button>
+            <button className="button secondary" type="button" id="project-sync-switch-off-keep" disabled={busy} onClick={onKeep}>
+              未送信のまま止める
+            </button>
+            <button className="button secondary" type="button" id="project-sync-switch-off-cancel" disabled={busy} onClick={onCancel}>
+              やめる
+            </button>
+          </div>
+        </div>
+      )}
+    >
       <div id="project-sync-switch-off-text">
-        {lines.filter(Boolean).map((line) => <p key={line} className="note-strong">{line}</p>)}
+        {lines.filter(Boolean).map((line) => (
+          <p key={line} className={failed ? "note-strong error-text" : "note-strong"}>{line}</p>
+        ))}
       </div>
       <p className="meta">{SWITCH_OFF_NOTE}</p>
-      <p className="note-strong" role="status" aria-live="polite">{busyText}</p>
-      <div className="row-actions">
-        <button className="button primary" type="button" id="project-sync-switch-off-push" disabled={busy || result.conflict} onClick={onPush}>
-          送信してから止める（推奨）
-        </button>
-        <button className="button secondary" type="button" id="project-sync-switch-off-keep" disabled={busy} onClick={onKeep}>
-          未送信のまま止める
-        </button>
-        <button className="button secondary" type="button" id="project-sync-switch-off-cancel" disabled={busy} onClick={onCancel}>
-          やめる
-        </button>
-      </div>
-    </section>
+    </ProjectSyncDialog>
   );
 }

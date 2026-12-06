@@ -13,7 +13,8 @@ import {
   type ProjectSyncConflictView,
   type ProjectSyncTake,
 } from "../../projectSyncResolve";
-import { errorText } from "../../ui";
+import { ProgressTrack, errorText } from "../../ui";
+import { ProjectSyncDialog } from "./ProjectSyncDialog";
 
 /** 解決・復帰・履歴の欄が、一覧の側から借りるもの。 */
 export interface ProjectSyncResolveDeps {
@@ -50,6 +51,7 @@ export function ProjectSyncConflict({
   const [view, setView] = useState<ProjectSyncConflictView | null>(null);
   const [choices, setChoices] = useState<Record<string, ProjectSyncTake>>({});
   const [progress, setProgress] = useState(CONFLICT_LOADING);
+  const [error, setError] = useState<string | null>(null);
   const [applying, setApplying] = useState(false);
   const live = useRef({ applying: false, choices: {} as Record<string, ProjectSyncTake> });
   live.current.choices = choices;
@@ -59,6 +61,7 @@ export function ProjectSyncConflict({
     let alive = true;
     setView(null);
     setChoices({});
+    setError(null);
     setProgress(CONFLICT_LOADING);
     api.projectSyncConflictView(path).then(
       (next) => {
@@ -94,23 +97,27 @@ export function ProjectSyncConflict({
       .filter((file) => live.current.choices[file.path])
       .map((file) => ({ path: file.path, take: live.current.choices[file.path] }));
     if (picked.length < conflicts.length) {
-      say(CONFLICT_MISSING, false);
+      setError(CONFLICT_MISSING);
       return;
     }
     if (!await deps.confirm(conflictConfirmText(name, view, picked))) return;
     if (live.current.applying || !deps.begin(path, CONFLICT_APPLYING)) return;
     live.current.applying = true;
     setApplying(true);
+    setError(null);
     setProgress(CONFLICT_APPLYING);
-    say("");
     try {
       const report = await api.projectSyncConflictApply(path, picked);
       const result = conflictResultText(report);
-      say(result.text, result.ok);
-      if (result.done) onClose();
+      if (result.done) {
+        say(result.text, result.ok);
+        onClose();
+      } else {
+        setError(result.text);
+      }
     } catch (err) {
       // 選んだ内容は残し、もう一度押せるようにする。
-      say(errorText(err), false);
+      setError(errorText(err));
     } finally {
       live.current.applying = false;
       setApplying(false);
@@ -124,8 +131,37 @@ export function ProjectSyncConflict({
   const undecided = conflicts.filter((file) => !choices[file.path]).length;
 
   return (
-    <section className="import-subpanel project-sync-panel" id="project-sync-conflict" aria-labelledby="project-sync-conflict-title" aria-busy={applying || !view || undefined}>
-      <h3 id="project-sync-conflict-title">{`競合の解決：${name}`}</h3>
+    <ProjectSyncDialog
+      id="project-sync-conflict"
+      titleId="project-sync-conflict-title"
+      title={`競合の解決：${name}`}
+      size="wide"
+      busy={applying || !view}
+      canClose={!applying}
+      onClose={onClose}
+      footer={(
+        <div className="project-sync-dialog-foot-stack">
+          <div className="project-sync-dialog-progress">
+            <p className="note-strong" id="project-sync-conflict-progress" role="status" aria-live="polite">{progress}</p>
+            {progress && <ProgressTrack current={0} total={0} label={progress} />}
+          </div>
+          <div className="row-actions">
+            <button className="button secondary" type="button" id="project-sync-conflict-all-local" disabled={locked || !conflicts.length} onClick={() => chooseAll("local")}>
+              すべてこのPCを採用
+            </button>
+            <button className="button secondary" type="button" id="project-sync-conflict-all-remote" disabled={locked || !conflicts.length} onClick={() => chooseAll("remote")}>
+              すべて相手を採用
+            </button>
+            <button className="button primary" type="button" id="project-sync-conflict-apply" disabled={locked || !resolvable || undecided > 0} onClick={() => void apply()}>
+              この内容で確定
+            </button>
+            <button className="button secondary" type="button" id="project-sync-conflict-close" disabled={applying} onClick={onClose}>
+              閉じる
+            </button>
+          </div>
+        </div>
+      )}
+    >
       <p className="meta">{CONFLICT_NOTE}</p>
       {view && !resolvable && <p className="note-strong">{view.message || "いま解決できる競合はありません"}</p>}
       {view?.branch && <p className="meta">{`退避ブランチ：${view.branch}`}</p>}
@@ -164,21 +200,13 @@ export function ProjectSyncConflict({
       {resolvable && undecided > 0 && (
         <p className="meta" id="project-sync-conflict-undecided">{`まだ選んでいないファイルが ${undecided} 件あります。すべて選ぶと確定できます。`}</p>
       )}
-      <p className="note-strong" id="project-sync-conflict-progress" role="status" aria-live="polite">{progress}</p>
-      <div className="row-actions">
-        <button className="button secondary" type="button" id="project-sync-conflict-all-local" disabled={locked || !conflicts.length} onClick={() => chooseAll("local")}>
-          すべてこのPCを採用
-        </button>
-        <button className="button secondary" type="button" id="project-sync-conflict-all-remote" disabled={locked || !conflicts.length} onClick={() => chooseAll("remote")}>
-          すべて相手を採用
-        </button>
-        <button className="button primary" type="button" id="project-sync-conflict-apply" disabled={locked || !resolvable || undecided > 0} onClick={() => void apply()}>
-          この内容で確定
-        </button>
-        <button className="button secondary" type="button" id="project-sync-conflict-close" disabled={applying} onClick={onClose}>
-          閉じる
-        </button>
-      </div>
-    </section>
+      {error && (
+        <div className="project-sync-dialog-alert" id="project-sync-conflict-error" role="alert">
+          {error.split("\n").map((line, index) => (
+            <p key={`${index}-${line}`} className="note-strong error-text">{line}</p>
+          ))}
+        </div>
+      )}
+    </ProjectSyncDialog>
   );
 }
