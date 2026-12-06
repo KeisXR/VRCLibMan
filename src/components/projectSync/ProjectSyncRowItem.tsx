@@ -12,6 +12,7 @@ import {
   type ProjectSyncLiveStatus,
   type ProjectSyncRow,
 } from "../../projectSyncProjects";
+import { ProgressTrack } from "../../ui";
 
 /** 「同期してから Unity を開く」が相手のロックで止まったときに見たロック（`LaunchOutcome` の欄）。 */
 export interface BlockedPeerLock {
@@ -85,7 +86,11 @@ export function ProjectSyncRowItem({
 
   return (
     <li
-      className={focused ? "project-sync-row is-focused" : "project-sync-row"}
+      className={[
+        "project-sync-row",
+        focused ? "is-focused" : "",
+        busyText ? "is-busy" : "",
+      ].filter(Boolean).join(" ")}
       id={`project-sync-row-${index}`}
       data-path={row.path}
       aria-labelledby={titleId}
@@ -129,7 +134,12 @@ export function ProjectSyncRowItem({
       {!row.enabled && row.unpushed > 0 && (
         <p className="meta">このPCに未送信の変更が {row.unpushed} 件残っています（オフにしたときの記録）。</p>
       )}
-      {busyText && <p className="note-strong project-sync-row-busy" role="status">{busyText}</p>}
+      {busyText && (
+        <div className="project-sync-row-busy" role="status" aria-live="polite">
+          <p className="note-strong">{busyText}</p>
+          <ProgressTrack current={0} total={0} label={busyText} />
+        </div>
+      )}
       <div className="row-actions">
         {row.onboard === "onboard" && (
           <button className="button primary" type="button" data-action="onboard" disabled={busy} onClick={() => actions.onOnboard(row, false)}>

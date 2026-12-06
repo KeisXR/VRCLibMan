@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useOptionalShell } from "../App";
 import { api } from "../api";
 import { confirmAction } from "../confirm";
 import { SettingRow } from "../components/SettingRow";
@@ -15,12 +16,6 @@ import {
 } from "../projectSync";
 import { errorText } from "../ui";
 
-interface Result {
-  ok: boolean;
-  text: string;
-  lines: string[];
-}
-
 function withNote(text: string, note: string | null | undefined): string {
   return note ? `${text} ${note}` : text;
 }
@@ -29,17 +24,18 @@ function withNote(text: string, note: string | null | undefined): string {
  * 「プロジェクト同期」（docs/project-sync.md）。設定でオンにしたときだけサイドバーに出る。
  * プロジェクトの一覧・同期・受け取り・同期の設定（`components/projectSync/`）と、環境の確認、
  * サーバーへの登録（合言葉・接続の文字列）と、その状態の確認。
- * 合言葉と接続の文字列は送ったらすぐ入力欄から消し、保存もログもしない。結果の文はエンジンの文のまま出す。
+ * 合言葉と接続の文字列は送ったらすぐ入力欄から消し、保存もログもしない。結果の文はエンジンの文のまま、
+ * 上部のポップアップ帯に出す。
  * `focus` は知らせなどから開いた行のパス（`#/project-sync/item/<パス>`）。`focusRequest` は同じ行き先が
  * もう一度届いた回数（OS の通知を続けて押したとき）。
  */
 export function ProjectSyncPage({ focus = null, focusRequest = 0 }: { focus?: string | null; focusRequest?: number } = {}) {
+  const shell = useOptionalShell();
   const [environment, setEnvironment] = useState<ProjectSyncEnvironment | null>(null);
   const [environmentError, setEnvironmentError] = useState<string | null>(null);
   const [token, setToken] = useState<ProjectSyncTokenState | null>(null);
   const [tokenError, setTokenError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<Result | null>(null);
   const [serverUrl, setServerUrl] = useState("");
   const [username, setUsername] = useState("");
   const [passphrase, setPassphrase] = useState("");
@@ -52,6 +48,21 @@ export function ProjectSyncPage({ focus = null, focusRequest = 0 }: { focus?: st
   const serverUrlEdited = useRef(false);
   const allowPlainHttpEdited = useRef(false);
   const forgetting = useRef(false);
+
+  const reportResult = useCallback(
+    (ok: boolean, text: string, lines: string[] = []) => {
+      if (!shell) return;
+      const body = [text, ...lines].filter(Boolean).join("\n");
+      if (!body) return;
+      if (ok) {
+        const persist = lines.length > 0 || body.includes("\n");
+        shell.notify(body, undefined, persist ? { persist: true } : undefined);
+      } else {
+        shell.fail(body);
+      }
+    },
+    [shell],
+  );
 
   const showToken = useCallback((state: ProjectSyncTokenState, initial = false) => {
     setToken(state);
@@ -81,13 +92,12 @@ export function ProjectSyncPage({ focus = null, focusRequest = 0 }: { focus?: st
     setPassphrase("");
     generation.current += 1;
     setBusy(true);
-    setResult(null);
     try {
       const outcome = await api.projectSyncPair(serverUrl.trim(), username.trim() || null, secret, allowPlainHttp);
       showToken(outcome);
-      setResult({ ok: true, text: withNote(pairedText(outcome), outcome.unencrypted_note), lines: checkLines(outcome.check) });
+      reportResult(true, withNote(pairedText(outcome), outcome.unencrypted_note), checkLines(outcome.check));
     } catch (err) {
-      setResult({ ok: false, text: errorText(err), lines: [] });
+      reportResult(false, errorText(err));
     } finally {
       setBusy(false);
     }
@@ -99,13 +109,12 @@ export function ProjectSyncPage({ focus = null, focusRequest = 0 }: { focus?: st
     setConnection("");
     generation.current += 1;
     setBusy(true);
-    setResult(null);
     try {
       const state = await api.projectSyncConnect(secret, allowPlainHttp);
       showToken(state);
-      setResult({ ok: true, text: withNote(connectedText(state), state.unencrypted_note), lines: checkLines(state.check) });
+      reportResult(true, withNote(connectedText(state), state.unencrypted_note), checkLines(state.check));
     } catch (err) {
-      setResult({ ok: false, text: errorText(err), lines: [] });
+      reportResult(false, errorText(err));
     } finally {
       setBusy(false);
     }
@@ -116,12 +125,11 @@ export function ProjectSyncPage({ focus = null, focusRequest = 0 }: { focus?: st
     event.preventDefault();
     generation.current += 1;
     setBusy(true);
-    setResult(null);
     try {
       showToken(await api.projectSyncSetServer(serverUrl.trim(), serverOnlyUser.trim(), allowPlainHttp));
-      setResult({ ok: true, text: "サーバーの URL とユーザー名を保存しました（トークンは保存していません）。", lines: [] });
+      reportResult(true, "サーバーの URL とユーザー名を保存しました（トークンは保存していません）。");
     } catch (err) {
-      setResult({ ok: false, text: errorText(err), lines: [] });
+      reportResult(false, errorText(err));
     } finally {
       setBusy(false);
     }
@@ -135,11 +143,10 @@ export function ProjectSyncPage({ focus = null, focusRequest = 0 }: { focus?: st
       if (!await confirmAction("この PC に登録したトークンを、OS の資格情報ストアから消します。サーバーに作られたトークンは残ります（サーバーの設定 → アプリケーション から消せます）。")) return;
       generation.current += 1;
       setBusy(true);
-      setResult(null);
       showToken(await api.projectSyncTokenForget());
-      setResult({ ok: true, text: "登録を消しました。", lines: [] });
+      reportResult(true, "登録を消しました。");
     } catch (err) {
-      setResult({ ok: false, text: errorText(err), lines: [] });
+      reportResult(false, errorText(err));
     } finally {
       forgetting.current = false;
       setBusy(false);
@@ -198,15 +205,7 @@ export function ProjectSyncPage({ focus = null, focusRequest = 0 }: { focus?: st
               登録すると、この PC 専用のトークンが OS の資格情報ストアに入り、合言葉はもう要りません。合言葉はこのアプリに保存しません。
             </p>
           </header>
-          <div className="project-sync-result" role="status" aria-live="polite">
-            {result && (
-              <>
-                <p className={result.ok ? "note-strong" : "note-strong error-text"}>{result.text}</p>
-                {result.lines.map((line) => <p key={line} className="meta">{line}</p>)}
-              </>
-            )}
-          </div>
-          <form className="import-subpanel" id="project-sync-pair" onSubmit={(event) => void pair(event)}>
+          <form className="project-sync-card" id="project-sync-pair" onSubmit={(event) => void pair(event)}>
             <h3>アドレスと合言葉で登録</h3>
             <label className="field">
               <span>サーバーのアドレス</span>
@@ -249,13 +248,13 @@ export function ProjectSyncPage({ focus = null, focusRequest = 0 }: { focus?: st
             </label>
             <div>
               <button className="button primary" type="submit" disabled={busy || serverUrl.trim() === "" || passphrase === ""}>
-                合言葉で登録
+                {busy ? "登録しています…" : "合言葉で登録"}
               </button>
             </div>
           </form>
           <details className="settings-details" id="project-sync-connect">
             <summary>接続の文字列で登録</summary>
-            <form className="import-subpanel" onSubmit={(event) => void connect(event)}>
+            <form className="project-sync-card" onSubmit={(event) => void connect(event)}>
               <label className="field">
                 <span>接続の文字列（サーバーの初回起動のログ、または登録済みの PC で得られる vccsync1: で始まる1行）</span>
                 <input
@@ -271,14 +270,14 @@ export function ProjectSyncPage({ focus = null, focusRequest = 0 }: { focus?: st
               <p className="meta">接続の文字列はトークンを含むので、パスワードと同じく秘密です。</p>
               <div>
                 <button className="button secondary" type="submit" disabled={busy || connection.trim() === ""}>
-                  接続の文字列で登録
+                  {busy ? "登録しています…" : "接続の文字列で登録"}
                 </button>
               </div>
             </form>
           </details>
           <details className="settings-details" id="project-sync-server-only">
             <summary>URL とユーザー名だけ保存（ブラウザでサインインする場合）</summary>
-            <form className="import-subpanel" onSubmit={(event) => void saveServerOnly(event)}>
+            <form className="project-sync-card" onSubmit={(event) => void saveServerOnly(event)}>
               <p className="meta">上の「サーバーのアドレス」と、このユーザー名を保存します。トークンは保存しません。</p>
               <label className="field">
                 <span>ユーザー名</span>
@@ -294,7 +293,7 @@ export function ProjectSyncPage({ focus = null, focusRequest = 0 }: { focus?: st
               </label>
               <div>
                 <button className="button secondary" type="submit" disabled={busy || serverUrl.trim() === "" || serverOnlyUser.trim() === ""}>
-                  URL とユーザー名を保存
+                  {busy ? "保存しています…" : "URL とユーザー名を保存"}
                 </button>
               </div>
             </form>

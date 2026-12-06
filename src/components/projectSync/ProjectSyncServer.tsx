@@ -7,7 +7,7 @@ import {
   type ProjectSyncCloneOutcome,
   type ProjectSyncServerView,
 } from "../../projectSyncProjects";
-import { errorText } from "../../ui";
+import { ProgressTrack, errorText } from "../../ui";
 
 /**
  * サーバーにあって、この PC に無いプロジェクト（同期エンジンの画面の「一覧②」）と、その clone。
@@ -65,7 +65,12 @@ export function ProjectSyncServer({
         </button>
       </div>
       {loadError && <p className="note-strong error-text" role="alert">{loadError}</p>}
-      {cloneBusy && <p className="note-strong" role="status">{cloneBusy}</p>}
+      {cloneBusy && (
+        <div className="project-sync-row-busy" role="status" aria-live="polite">
+          <p className="note-strong">{cloneBusy}</p>
+          <ProgressTrack current={0} total={0} label={cloneBusy} />
+        </div>
+      )}
       {view && (
         <ul className="project-sync-list" id="project-sync-server-list">
           {view.projects.length === 0 && <li className="meta">この PC に無いプロジェクトはサーバーにありません。</li>}
@@ -103,7 +108,7 @@ export function ProjectSyncServer({
         </ul>
       )}
       {cloneResult && (
-        <div className="import-subpanel" id="project-sync-clone-result">
+        <div className="project-sync-card" id="project-sync-clone-result">
           <p className="note-strong">{cloneResult.enabled ? "同期をオンにしました。" : "スイッチはオフのままです。"}</p>
           <p className="meta project-sync-path">{cloneResult.path}</p>
           {cloneResult.alcom_hint && <p className="meta">{cloneResult.alcom_hint}</p>}

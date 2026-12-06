@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useOptionalShell } from "../../App";
 import { api } from "../../api";
 import { confirmAction } from "../../confirm";
 import {
@@ -11,7 +12,6 @@ import {
   needsRelist,
   reportText,
   settledLockNoticeIds,
-  switchOffText,
   type ProjectSyncCloneOutcome,
   type ProjectSyncRegistry,
   type ProjectSyncRow,
@@ -35,11 +35,6 @@ import { ProjectSyncSwitchOffPanel } from "./ProjectSyncSwitchOffPanel";
 
 /** 同期の状態を読み直す間隔（同期エンジンの画面が状態を受け取る間隔と同じ）。画面を開いている間だけ。 */
 export const PROJECT_SYNC_POLL_MS = 3000;
-
-interface Message {
-  ok: boolean;
-  text: string;
-}
 
 /** 行から開く、競合の解決・復帰・履歴の欄（一度に 1 つ）。 */
 interface ResolvePanel {
@@ -67,11 +62,11 @@ const BLOCKED_LOCK_ENDS = new Set([
  * 一覧はエンジンの `registry`、状態と知らせは動いている同期のハブから読む。何ができるかの判断はエンジンが行う。
  */
 export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: string | null; focusRequest?: number }) {
+  const shell = useOptionalShell();
   const [registry, setRegistry] = useState<ProjectSyncRegistry | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [snap, setSnap] = useState<ProjectSyncSnapshot | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
-  const [message, setMessage] = useState<Message | null>(null);
   const [rowBusy, setRowBusy] = useState<{ path: string; text: string } | null>(null);
   const [switchOff, setSwitchOff] = useState<ProjectSyncSwitchOff | null>(null);
   const [switchOffBusy, setSwitchOffBusy] = useState("");
@@ -108,7 +103,19 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
   const syncReading = useRef({ running: false, again: false });
   const mounted = useRef(true);
 
-  const say = useCallback((text: string, ok = true) => setMessage(text ? { ok, text } : null), []);
+  const say = useCallback(
+    (text: string, ok = true) => {
+      const trimmed = text.trim();
+      if (!trimmed || !shell) return;
+      if (ok) {
+        const persist = trimmed.includes("\n") || trimmed.includes("注意：") || trimmed.includes("残っているもの：");
+        shell.notify(trimmed, undefined, persist ? { persist: true } : undefined);
+      } else {
+        shell.fail(trimmed);
+      }
+    },
+    [shell],
+  );
   const clearBlockedLock = useCallback((path: string) => {
     setBlockedLocks((current) => {
       if (!(path in current)) return current;
@@ -225,9 +232,11 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
   }, [loadList]);
 
   const onboard = useOnboard({ say, reload, refreshSync: () => void refreshSync(), blocked: othersBusy });
+  const closeOnboard = onboard.close;
 
-  // 取り込みの確認の「登録の欄を開く」。同じタブの上にある「サーバーに登録」の欄へ移り、最初の入力欄に合わせる。
+  // 取り込みの確認の「登録の欄を開く」。ダイアログを閉じてから同じタブ上の「サーバーに登録」の欄へ移り、最初の入力欄に合わせる。
   const openRegistration = useCallback(() => {
+    closeOnboard();
     const heading = document.getElementById("project-sync-register");
     if (!heading) {
       say("「サーバーに登録」の欄が見つかりません。プロジェクト同期のタブの上のほうを確かめてください。", false);
@@ -238,7 +247,7 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
     section.scrollIntoView?.({ behavior: reduced ? "auto" : "smooth", block: "start" });
     const field = section.querySelector<HTMLElement>("input:not([disabled]), button:not([disabled])");
     field?.focus?.({ preventScroll: true });
-  }, [say]);
+  }, [closeOnboard, say]);
 
   // 画面を開いている間だけ、数秒ごとに状態を読む。知らせが届いたらすぐ読む。
   useEffect(() => {
@@ -308,7 +317,6 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
 
   async function switchOn(row: ProjectSyncRow) {
     if (!begin(row.path, SWITCHING_ON)) return;
-    say("");
     try {
       const payload = await api.projectSyncSwitchOn(row.path);
       showRegistry(payload.registry);
@@ -325,14 +333,12 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
     const text = mode === "push" ? "送信しています。終わるまで待ってください…" : "オフにしています（実行中の同期は終わるまで待ちます）…";
     if (!begin(path, text)) return;
     setSwitchOffBusy(text);
-    say("");
     try {
       const payload = await api.projectSyncSwitchOff(path, mode);
       showRegistry(payload.registry);
       const result = payload.result;
       if (result.state === "choose" || result.state === "failed") {
         setSwitchOff({ ...result, path: result.path || path });
-        say(switchOffText(result), result.state !== "failed");
       } else {
         setSwitchOff(null);
         say(result.message);
@@ -419,7 +425,6 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
     if (!await confirmAction(`「${row.name}」の途中の取り込みをやめます。作ったもの（.git など）は消さずに残します。`)) return;
     // 確認の間に始まったほかの操作とは重ねない。やめている間（Git とサーバーのロックの解放）は全部待つ。
     if (!begin(row.path, "取り込みをやめています…")) return;
-    say("");
     try {
       const report = await api.projectSyncOnboardAbandon(row.path);
       if (onboard.openPath() === row.path) onboard.close();
@@ -438,7 +443,6 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
 
   async function launch(row: ProjectSyncRow) {
     if (!beginRow(row.path, LAUNCH_WAIT_TEXT)) return;
-    say("");
     try {
       const outcome = await api.projectSyncLaunchUnity(row.path);
       if (!outcome.launched && outcome.lock_owner) {
@@ -465,7 +469,6 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
 
   async function startWaitLaunch(row: ProjectSyncRow) {
     if (!beginRow(row.path, "起動待ちを始めています…")) return;
-    say("");
     try {
       await api.projectSyncStartWaitLaunch(row.path);
       clearBlockedLock(row.path);
@@ -480,7 +483,6 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
 
   async function cancelWaitLaunch(row: ProjectSyncRow) {
     if (!beginRow(row.path, "起動待ちをやめています…")) return;
-    say("");
     try {
       await api.projectSyncCancelWaitLaunch(row.path);
       say("起動待ちをやめました。");
@@ -503,7 +505,6 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
     );
     if (!confirmed) return;
     if (!beginRow(row.path, "ロックを引き継いでいます…")) return;
-    say("");
     try {
       const lock = await api.projectSyncTakeoverLock(row.path, observedOid);
       clearBlockedLock(row.path);
@@ -528,7 +529,6 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
     );
     if (!confirmed) return;
     if (!beginRow(row.path, "同期を再開しています…")) return;
-    say("");
     try {
       await api.projectSyncAcknowledgeLockLost(row.path);
       clearBlockedLock(row.path);
@@ -548,24 +548,19 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
       setServerError(null);
     } catch (err) {
       if (quiet) {
-        // 上の結果は残し、一覧を読み直せなかったことだけを足す。
-        setMessage((current) => ({
-          ok: current?.ok ?? true,
-          text: [current?.text, `サーバーの一覧を読み直せませんでした: ${errorText(err)}`].filter(Boolean).join("\n"),
-        }));
+        say(`サーバーの一覧を読み直せませんでした: ${errorText(err)}`, false);
       } else {
         setServerError(errorText(err));
       }
     } finally {
       setServerLoading(false);
     }
-  }, []);
+  }, [say]);
 
   async function clone(repoName: string, dest: string, fromPanel = false) {
     if (anyBusyNow()) return;
     cloneRef.current = true;
     setCloneBusy(CLONING);
-    say(CLONING);
     if (fromPanel) onboard.setBusy(true, CLONING);
     try {
       const outcome = await api.projectSyncClone(repoName, dest || null);
@@ -612,7 +607,6 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
 
   function openPanel(kind: ResolvePanel["kind"], row: ProjectSyncRow) {
     if (anyBusyNow()) return;
-    say("");
     setPanel({ kind, path: row.path });
   }
 
@@ -669,13 +663,23 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
   return (
     <>
       <section className="settings-section" aria-labelledby="project-sync-projects-title" aria-busy={anyBusy || undefined}>
-        <header>
-          <h2 id="project-sync-projects-title">プロジェクト</h2>
-          <p>
-            ALCOM / VCC の一覧と、手動で足したフォルダです。スイッチをオンにしたプロジェクトは、VRCLibMan が動いている間、変更を見つけて自動で送り、定期的に取得します（終了すると止まります。「バックグラウンドで動作」がオンなら、ウィンドウを閉じても続きます）。Unity が開いている間は何もしません。
-          </p>
+        <header className="project-sync-section-head">
+          <div className="project-sync-section-copy">
+            <h2 id="project-sync-projects-title">プロジェクト</h2>
+            <p>
+              ALCOM / VCC の一覧と、手動で足したフォルダです。スイッチをオンにしたプロジェクトは、VRCLibMan が動いている間、変更を見つけて自動で送り、定期的に取得します（終了すると止まります。「バックグラウンドで動作」がオンなら、ウィンドウを閉じても続きます）。Unity が開いている間は何もしません。
+            </p>
+          </div>
+          <div className="button-row project-sync-section-actions">
+            <button className="button secondary" type="button" id="project-sync-add" disabled={anyBusy} onClick={() => void add()}>
+              フォルダを追加…
+            </button>
+            <button className="button secondary" type="button" id="project-sync-reload" disabled={anyBusy} onClick={() => void reload()}>
+              一覧を読み直す
+            </button>
+          </div>
         </header>
-        <p className="note-strong" id="project-sync-unity-note">
+        <p className="meta project-sync-unity-note" id="project-sync-unity-note">
           既存の「Unityで開く」（プロジェクトの画面など）は、開く前に同期しません。同期してから開くときは、この一覧の「同期してから Unity を開く」を使ってください。
         </p>
         {closeStopsSync(snap, rows) && (
@@ -687,13 +691,8 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
         {snap?.startError && (
           <p className="note-strong error-text" role="alert" id="project-sync-start-error">{`同期を始められませんでした。${snap.startError}`}</p>
         )}
-        <p className="meta" id="project-sync-status" role="status" aria-live="polite">{summary}</p>
+        <p className="project-sync-summary-bar" id="project-sync-status" role="status" aria-live="polite">{summary}</p>
         {syncError && <p className="note-strong error-text">{syncError}</p>}
-        <div className="project-sync-message" id="project-sync-message" role="status" aria-live="polite">
-          {message?.text.split("\n").map((line, index) => (
-            <p key={`${index}-${line}`} className={message.ok ? "note-strong" : "note-strong error-text"}>{line}</p>
-          ))}
-        </div>
         {listError && <p className="note-strong error-text" role="alert">{listError}</p>}
         {listNotes.map((line) => <p key={line} className="meta">{line}</p>)}
         {switchOff && (
@@ -741,15 +740,7 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
             />
           ))}
         </ul>
-        <div className="row-actions project-sync-section-actions">
-          <button className="button secondary" type="button" id="project-sync-add" disabled={anyBusy} onClick={() => void add()}>
-            フォルダを追加…
-          </button>
-          <button className="button secondary" type="button" id="project-sync-reload" disabled={anyBusy} onClick={() => void reload()}>
-            一覧を読み直す
-          </button>
-        </div>
-        <p className="meta">追加してもスイッチはオフです。外してもフォルダと .git は残ります。</p>
+        <p className="meta project-sync-list-footnote">追加してもスイッチはオフです。外してもフォルダと .git は残ります。</p>
       </section>
 
       <ProjectSyncNotices notices={snap?.notices ?? []} rows={rows} statuses={statuses} onDismiss={dismiss} />

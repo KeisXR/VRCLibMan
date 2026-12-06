@@ -15,9 +15,11 @@ function setupDom(url = "http://127.0.0.1:1420/#/project-sync") {
   window.location = new URL(url);
   window.history = { replaceState: (_state, _title, next) => { if (next) window.location.hash = next; } };
   window.confirm = () => true;
-  for (const name of ["window", "document", "location", "HTMLElement", "HTMLInputElement", "HTMLTextAreaElement", "Event", "CustomEvent", "EventTarget"]) {
-    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: window[name] });
+  for (const name of ["window", "document", "location", "HTMLElement", "Element", "Node", "HTMLInputElement", "HTMLTextAreaElement", "Event", "CustomEvent", "EventTarget", "FocusEvent", "MouseEvent", "KeyboardEvent"]) {
+    if (window[name] !== undefined) Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: window[name] });
   }
+  window.document.hasFocus = () => true;
+  Object.defineProperty(window.document, "visibilityState", { configurable: true, get: () => "visible" });
   Object.defineProperty(globalThis, "navigator", { configurable: true, value: { userAgent: "test" } });
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   return window;
@@ -113,9 +115,12 @@ function deferred() {
 async function mount(t, stubs, focus = null) {
   const window = setupDom();
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
-  const { act, createElement } = await import("react");
+  const { act, createElement, Fragment } = await import("react");
   const { createRoot } = await import("react-dom/client");
   const { api } = await server.ssrLoadModule("/src/api.ts");
+  const { ShellProvider } = await server.ssrLoadModule("/src/App.tsx");
+  const { useBanners } = await server.ssrLoadModule("/src/useBanners.ts");
+  const { ErrorBanner, NoticeBanner } = await server.ssrLoadModule("/src/components/NoticeBanner.tsx");
   const { ProjectSyncWorkspace } = await server.ssrLoadModule("/src/components/projectSync/ProjectSyncWorkspace.tsx");
   const calls = [];
   const log = (name, fn) => async (...args) => { calls.push([name, ...args]); return fn(...args); };
@@ -126,12 +131,27 @@ async function mount(t, stubs, focus = null) {
   };
   for (const [name, fn] of Object.entries({ ...defaults, ...stubs })) api[name] = log(name, fn);
   api.onProjectSyncNotice = () => () => {};
+  function ShellHarness({ focus: currentFocus, focusRequest }) {
+    const b = useBanners();
+    const shell = { revision: 0, refresh: () => {}, notify: b.notify, fail: b.fail, resolveFailure: b.resolveFailure };
+    return createElement(
+      ShellProvider,
+      { value: shell },
+      createElement(
+        Fragment,
+        null,
+        b.error && createElement(ErrorBanner, { key: b.error.id, error: b.error, queuedCount: b.errorQueueCount, onDismiss: b.dismissError, onRemoved: b.removeError }),
+        b.notice && createElement(NoticeBanner, { key: b.notice.id, notice: b.notice, queuedCount: b.noticeQueueCount, onDismiss: b.dismissNotice, onAction: b.runNoticeAction, onRemoved: b.removeNotice }),
+        createElement(ProjectSyncWorkspace, { focus: currentFocus, focusRequest }),
+      ),
+    );
+  }
   const root = createRoot(document.getElementById("root"));
   t.after(async () => {
     await act(async () => { root.render(null); });
     await server.close();
   });
-  await act(async () => root.render(createElement(ProjectSyncWorkspace, { focus })));
+  await act(async () => root.render(createElement(ShellHarness, { focus })));
   const wait = async (check, what = "") => {
     for (let i = 0; i < 300; i++) {
       if (await check()) return;
@@ -167,11 +187,12 @@ async function mount(t, stubs, focus = null) {
   const button = (scope, label) => [...scope.querySelectorAll("button")].find((node) => node.textContent.trim() === label);
   const count = (name) => calls.filter((call) => call[0] === name).length;
   const text = (selector) => document.querySelector(selector)?.textContent ?? "";
-  const rerender = async (next, focusRequest = 0) => { await act(async () => root.render(createElement(ProjectSyncWorkspace, { focus: next, focusRequest }))); };
+  const banner = (kind = "notice") => document.querySelector(`.banner.${kind} .banner-message`)?.textContent ?? "";
+  const rerender = async (next, focusRequest = 0) => { await act(async () => root.render(createElement(ShellHarness, { focus: next, focusRequest }))); };
   const force = async (node) => {
     await act(async () => { node.dispatchEvent(new window.Event("click", { bubbles: true })); await delay(); });
   };
-  return { window, act, api, calls, wait, click, force, check, typeInto, rowOf, button, count, text, rerender };
+  return { window, act, api, calls, wait, click, force, check, typeInto, rowOf, button, count, text, banner, rerender };
 }
 
 // ---- 競合の解決 ----
@@ -223,6 +244,7 @@ test("the conflict screen shows both sides, fills one-sided files, and needs a c
   ]]);
   assert.equal(document.querySelector("#project-sync-conflict").getAttribute("aria-busy"), "true");
   assert.match(a.text("#project-sync-conflict-progress"), /適用しています/);
+  assert.ok(document.querySelector('#project-sync-conflict [role="progressbar"]'));
   assert.ok([...document.querySelectorAll("#project-sync-conflict button, #project-sync-conflict input")].every((node) => node.disabled));
   assert.ok([...document.querySelectorAll(".project-sync-row button")].every((node) => node.disabled), "other rows wait");
   // A second press does nothing.
@@ -230,7 +252,7 @@ test("the conflict screen shows both sides, fills one-sided files, and needs a c
   assert.equal(a.count("projectSyncConflictApply"), 1);
   work.resolve({ phase: "synced", pushed: true, messages: [] });
   await a.wait(() => !document.querySelector("#project-sync-conflict"), "for the panel to close");
-  assert.match(a.text("#project-sync-message"), /選んだ内容で確定し、送信しました。/);
+  assert.match(a.banner("notice"), /選んだ内容で確定し、送信しました。/);
 });
 
 test("all on one side picks every conflicting file; a declined confirmation sends nothing", async (t) => {
@@ -268,17 +290,17 @@ test("a failed or locked apply keeps the choices and permits a retry", async (t)
   await a.wait(() => document.querySelector("#project-sync-conflict-all-local") && !document.querySelector("#project-sync-conflict-all-local").disabled, "for the view");
   await a.click(document.querySelector("#project-sync-conflict-all-local"));
   await a.click(document.querySelector("#project-sync-conflict-apply"));
-  await a.wait(() => a.text("#project-sync-message").includes("offline"), "for the error");
+  await a.wait(() => a.text("#project-sync-conflict-error").includes("offline"), "for the error");
   assert.ok(document.querySelector("#project-sync-conflict"));
   assert.deepEqual([...document.querySelectorAll("#project-sync-conflict-body input")].filter((node) => node.checked).map((node) => node.value), ["local"]);
   reply = () => ({ phase: "locked", messages: ["pc-a が編集中です"] });
   await a.click(document.querySelector("#project-sync-conflict-apply"));
-  await a.wait(() => a.text("#project-sync-message").includes("適用は完了していません（locked）。pc-a が編集中です"), "for the locked reply");
+  await a.wait(() => a.text("#project-sync-conflict-error").includes("適用は完了していません（locked）。pc-a が編集中です"), "for the locked reply");
   assert.ok(document.querySelector("#project-sync-conflict"));
   reply = () => ({ phase: "pending-push", pushed: false, messages: ["つながったら送ります。"] });
   await a.click(document.querySelector("#project-sync-conflict-apply"));
   await a.wait(() => !document.querySelector("#project-sync-conflict"), "for the panel to close");
-  assert.match(a.text("#project-sync-message"), /確定しました（pending-push）。つながったら送ります。/);
+  assert.match(a.banner("error"), /確定しました（pending-push）。\s*つながったら送ります。/);
   assert.equal(a.count("projectSyncConflictApply"), 3);
 });
 
@@ -293,7 +315,10 @@ test("opening the conflict screen says it is loading; an unreadable one shows th
   });
   await a.wait(() => a.rowOf("SharedWorld") && a.button(a.rowOf("SharedWorld"), "競合を解決する…"), "for the row");
   await a.click(a.button(a.rowOf("SharedWorld"), "競合を解決する…"));
+  assert.equal(document.querySelector("#project-sync-conflict")?.getAttribute("role"), "dialog");
+  assert.equal(document.querySelector("#project-sync-conflict")?.getAttribute("aria-modal"), "true");
   assert.match(a.text("#project-sync-conflict-progress"), /競合の内容を読み込んでいます。数秒かかることがあります/);
+  assert.ok(document.querySelector('#project-sync-conflict [role="progressbar"]'));
   assert.ok(document.querySelector("#project-sync-conflict-apply").disabled);
   view.resolve(conflictView());
   await a.wait(() => document.querySelector("#project-sync-conflict-body li"), "for the view");
@@ -301,7 +326,7 @@ test("opening the conflict screen says it is loading; an unreadable one shows th
   await a.click(document.querySelector("#project-sync-conflict-close"));
   reply = () => Promise.reject("このプロジェクトは同期がオンになっていません");
   await a.click(a.button(a.rowOf("SharedWorld"), "競合を解決する…"));
-  await a.wait(() => a.text("#project-sync-message").includes("このプロジェクトは同期がオンになっていません"), "for the error");
+  await a.wait(() => a.banner("error").includes("このプロジェクトは同期がオンになっていません"), "for the error");
   assert.equal(document.querySelector("#project-sync-conflict"), null);
 });
 
@@ -419,13 +444,11 @@ test("a confirmed resolve that did not end cleanly shows the engine's words and 
   await a.click(document.querySelector("#project-sync-conflict-all-remote"));
   await a.click(document.querySelector("#project-sync-conflict-apply"));
   await a.wait(() => !document.querySelector("#project-sync-conflict"), "for the screen to close (the choice was applied)");
-  const lines = [...document.querySelectorAll("#project-sync-message p")];
-  assert.deepEqual(lines.map((node) => node.textContent), [
+  assert.deepEqual(a.banner("error").split("\n"), [
     "選んだ内容で確定し、送信しました（sent-resolve-incomplete）。",
     "送信しました。",
     "解決の記録を送り切れていません。次の同期で続けます。",
   ]);
-  assert.ok(lines.every((node) => /error-text/.test(node.className)));
 });
 
 // ---- 同期の途中で Unity が開かれたときの復帰 ----
@@ -447,6 +470,8 @@ test("the recovery shows both choices and the changes; Unity open is refused and
   assert.equal(a.button(a.rowOf("MyWorld"), "同期してから Unity を開く"), undefined);
   await a.click(a.button(a.rowOf("MyWorld"), "復帰の操作を選ぶ…"));
   await a.wait(() => document.querySelector("#project-sync-recover-unity-open"), "for the view");
+  assert.equal(document.querySelector("#project-sync-recover")?.getAttribute("role"), "dialog");
+  assert.equal(document.querySelector("#project-sync-recover")?.getAttribute("aria-modal"), "true");
   assert.match(a.text("#project-sync-recover-title"), /同期の途中で Unity が開かれました：MyWorld/);
   const body = a.text("#project-sync-recover-body");
   assert.match(body, /\?\? Assets\/new\.txt/);
@@ -459,7 +484,7 @@ test("the recovery shows both choices and the changes; Unity open is refused and
 
   // Refused while Unity is open: the screen stays, says why, and can be pressed again.
   await a.click(document.querySelector("#project-sync-recover-retry"));
-  await a.wait(() => a.text("#project-sync-message").includes("Unity を閉じてから"), "for the refusal");
+  await a.wait(() => a.text("#project-sync-recover-error").includes("Unity を閉じてから"), "for the refusal");
   assert.ok(document.querySelector("#project-sync-recover"));
   assert.equal(document.querySelector("#project-sync-recover-retry").disabled, false);
   assert.deepEqual(asked, [], "a retry asks nothing");
@@ -473,10 +498,11 @@ test("the recovery shows both choices and the changes; Unity open is refused and
   assert.equal(document.querySelector("#project-sync-recover").getAttribute("aria-busy"), "true");
   assert.ok(["#project-sync-recover-retry", "#project-sync-recover-record", "#project-sync-recover-close"].every((id) => document.querySelector(id).disabled));
   assert.match(a.text("#project-sync-recover-progress"), /記録しています/);
+  assert.ok(document.querySelector('#project-sync-recover [role="progressbar"]'));
   assert.deepEqual(a.calls.filter((call) => call[0] === "projectSyncRecoverOpen")[1], ["projectSyncRecoverOpen", world.path, "record"]);
   work.resolve({ phase: "pending-push", committed: true, messages: [] });
   await a.wait(() => !document.querySelector("#project-sync-recover"), "for the screen to close");
-  assert.match(a.text("#project-sync-message"), /記録しました。自動同期に戻り/);
+  assert.match(a.banner("notice"), /記録しました。自動同期に戻り/);
   assert.equal(a.count("projectSyncRecoverOpen"), 2);
 });
 
@@ -493,12 +519,12 @@ test("a retry that is still interrupted keeps the recovery screen; one that fini
   await a.click(a.button(a.rowOf("MyWorld"), "復帰の操作を選ぶ…"));
   await a.wait(() => a.text("#project-sync-recover-body").includes("未記録の変更はありません"), "for the view");
   await a.click(document.querySelector("#project-sync-recover-retry"));
-  await a.wait(() => a.text("#project-sync-message").includes("復帰は完了していません"), "for the unfinished retry");
+  await a.wait(() => a.text("#project-sync-recover-error").includes("復帰は完了していません"), "for the unfinished retry");
   assert.ok(document.querySelector("#project-sync-recover"));
   reply = { phase: "synced", messages: [] };
   await a.click(document.querySelector("#project-sync-recover-retry"));
   await a.wait(() => !document.querySelector("#project-sync-recover"), "for the screen to close");
-  assert.match(a.text("#project-sync-message"), /最新になりました/);
+  assert.match(a.banner("notice"), /最新になりました/);
 });
 
 /** Opens MyWorld's recovery screen (with another, idle row) and waits until its choices can be pressed. */
@@ -547,7 +573,7 @@ test("a retry starts at once without a dialog, and a quick second press does not
   assert.equal(a.count("projectSyncRecoverOpen"), 1);
   work.resolve({ phase: "synced", messages: [] });
   await a.wait(() => !document.querySelector("#project-sync-recover"), "for the screen to close");
-  assert.match(a.text("#project-sync-message"), /同期をやり直し、最新になりました。/);
+  assert.match(a.banner("notice"), /同期をやり直し、最新になりました。/);
   assert.equal(a.count("projectSyncRecoverOpen"), 1);
   assert.deepEqual(asked, []);
 });
@@ -605,7 +631,7 @@ test("recording asks first with the project and the change count; no sends nothi
   await a.wait(() => !document.querySelector("#project-sync-recover"), "for the record");
   assert.deepEqual(asked, [expected, expected]);
   assert.deepEqual(a.calls.filter((call) => call[0] === "projectSyncRecoverOpen"), [["projectSyncRecoverOpen", world.path, "record"]]);
-  assert.match(a.text("#project-sync-message"), /いまの状態を記録しました。/);
+  assert.match(a.banner("notice"), /いまの状態を記録しました。/);
 });
 
 test("a recovery that is no longer needed offers no choice", async (t) => {
@@ -1275,4 +1301,49 @@ test("the resolve screens stay inside the tab, confirm through confirmAction, an
     assert.match(api, new RegExp(`"project_sync_${name}"`), name);
     assert.match(lib, new RegExp(`project_sync::resolve::project_sync_${name},`), name);
   }
+});
+
+test("ProjectSyncDialog closes on Escape and backdrop click only while idle", async (t) => {
+  const shared = row("SharedWorld", SANDBOX, { sandbox: true });
+  const work = deferred();
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([shared]),
+    projectSyncSyncStatus: () => snapshot([status(shared.path, "SharedWorld", "paused-conflict")]),
+    projectSyncConflictView: () => conflictView(),
+    projectSyncConflictApply: () => work.promise,
+  });
+  await a.wait(() => a.rowOf("SharedWorld") && a.button(a.rowOf("SharedWorld"), "競合を解決する…"), "for the row");
+  const openConflict = async () => {
+    await a.click(a.button(a.rowOf("SharedWorld"), "競合を解決する…"));
+    await a.wait(() => document.querySelector("#project-sync-conflict-all-local") && !document.querySelector("#project-sync-conflict-all-local").disabled, "for the dialog");
+  };
+
+  // Escape closes an idle dialog.
+  await openConflict();
+  await a.act(async () => {
+    a.window.dispatchEvent(Object.assign(new a.window.Event("keydown", { bubbles: true, cancelable: true }), { key: "Escape" }));
+    await delay();
+  });
+  await a.wait(() => !document.querySelector("#project-sync-conflict"), "for Escape to close idle dialog");
+
+  // Backdrop mousedown closes an idle dialog, and busy guards both Escape and backdrop mousedown.
+  await openConflict();
+  await a.act(async () => {
+    document.querySelector(".project-sync-dialog-overlay")?.dispatchEvent(new a.window.Event("mousedown", { bubbles: true }));
+    await delay();
+  });
+  await a.wait(() => !document.querySelector("#project-sync-conflict"), "for backdrop click to close idle dialog");
+
+  await openConflict();
+  await a.click(document.querySelector("#project-sync-conflict-all-local"));
+  await a.click(document.querySelector("#project-sync-conflict-apply"));
+  await a.wait(() => document.querySelector("#project-sync-conflict")?.getAttribute("aria-busy") === "true", "for busy dialog");
+  await a.act(async () => {
+    a.window.dispatchEvent(Object.assign(new a.window.Event("keydown", { bubbles: true, cancelable: true }), { key: "Escape" }));
+    document.querySelector(".project-sync-dialog-overlay")?.dispatchEvent(new a.window.Event("mousedown", { bubbles: true }));
+    await delay();
+  });
+  assert.ok(document.querySelector("#project-sync-conflict"), "Escape and backdrop clicks do not close a busy dialog");
+  work.resolve({ phase: "synced", pushed: true, messages: [] });
+  await a.wait(() => !document.querySelector("#project-sync-conflict"), "for busy finish to close dialog");
 });
