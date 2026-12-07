@@ -85,10 +85,20 @@
     return url.toString();
   }
 
+  // ショップのサブドメイン（xxx.booth.pm/items/N）では、先頭の h1 がショップ名の見出し
+  // （h1.booth-title > .shop-name）になる。これと、おすすめ欄の .item-name は商品名に使わない。
+  function notItemHeading(node) {
+    if (node.closest && node.closest(".booth-title, .item-card, #more_items")) return true;
+    if (node.matches && node.matches(".shop-name")) return true;
+    return Boolean(node.querySelector && node.querySelector(".shop-name"));
+  }
+
   function itemTitle(document, linked) {
-    const named = document.querySelector("h1, .item-name");
-    const namedText = clean(named && named.textContent);
-    if (namedText) return namedText.slice(0, 300);
+    for (const named of document.querySelectorAll("h1, .item-name")) {
+      if (notItemHeading(named)) continue;
+      const namedText = clean(named.textContent);
+      if (namedText) return namedText.slice(0, 300);
+    }
     const headings = document.querySelectorAll("h2");
     for (const heading of headings) {
       if (heading.closest && heading.closest("section.shop__text, .item-card")) continue;
