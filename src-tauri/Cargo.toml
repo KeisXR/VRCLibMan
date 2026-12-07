@@ -29,8 +29,6 @@ tauri-plugin-updater = { version = "2.14", default-features = false, features = 
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 getrandom = "0.3"
-# Default device name for sync metadata.
-gethostname = "1"
 tiny_http = "0.12"
 tempfile = "3.27"
 # deep-link 2.6.2 builds a rust-ini 0.21 ParseOption literal. 0.21.3 added fields.
@@ -48,8 +46,7 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock", "s
 tokio = { version = "1", features = ["rt", "sync", "time"] }
 # File tab: list zip entries from the central directory. "Unityで開く" also inflates the chosen
 # .unitypackage entries, so only Deflate is enabled, through flate2 + zlib-rs which are already
-# in the tree (reqwest, tauri). No other compression methods or crates come in. The data
-# migration export writes its package with the same crate.
+# in the tree (reqwest, tauri). No other compression methods or crates come in.
 zip = { version = "4.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # "Unityで開く" wraps a single mp3 / png / fbx into a .unitypackage (a gzipped tar). The same
 # flate2 + zlib-rs that zip already brings in; nothing new is downloaded.

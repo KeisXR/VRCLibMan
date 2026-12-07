@@ -1,5 +1,4 @@
 import { invoke } from "@tauri-apps/api/core";
-import { syncExportFilename } from "./syncExport";
 import { readWithTimeout } from "./ipcRecovery";
 import { createPanelReporter } from "./panelReporter";
 import type {
@@ -53,7 +52,6 @@ import type {
   UnresolvedNameCount,
   ScanReport,
   Settings,
-  SyncExportReport,
   RemoteSyncStatus,
   CopyResult,
   StagedDownload,
@@ -642,8 +640,6 @@ export const api = {
     call<string>("classification_feedback", { scope }),
   saveClassificationFeedback: (scope: ClassificationFeedbackScope, path: string) =>
     call<void>("save_classification_feedback", { scope, path }),
-  syncExportJson: () => call<string>("sync_export_json"),
-  saveSyncExport: (path: string) => call<SyncExportReport>("save_sync_export", { path }),
 };
 
 export async function copyClassificationFeedback(scope: ClassificationFeedbackScope): Promise<void> {
@@ -670,24 +666,6 @@ export async function saveClassificationFeedback(
   if (typeof selected !== "string") return "cancelled";
   await api.saveClassificationFeedback(scope, selected);
   return "saved";
-}
-
-export async function exportSyncData(deviceName: string): Promise<SyncExportReport | "cancelled"> {
-  const filename = syncExportFilename(deviceName, new Date());
-  if (!isTauri()) {
-    // 見本は ZIP を作らず、形式の確認用に manifest だけを落とす。
-    const json = await api.syncExportJson();
-    downloadJson(filename.replace(/\.zip$/, "-manifest.json"), json);
-    return { counts: (JSON.parse(json) as SyncExportReport).counts };
-  }
-  const { save } = await import("@tauri-apps/plugin-dialog");
-  const selected = await save({
-    title: "データを ZIP に書き出す",
-    defaultPath: filename,
-    filters: [{ name: "ZIP", extensions: ["zip"] }],
-  });
-  if (typeof selected !== "string") return "cancelled";
-  return api.saveSyncExport(selected);
 }
 
 function downloadJson(filename: string, json: string) {

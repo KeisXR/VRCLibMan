@@ -14,7 +14,7 @@
 //! オン・オフのたびにスレッドが残るため）。
 //!
 //! エンジンの設定ファイルは、エンジンが決める場所（`registry_options(None, None)`）のまま使う。
-//! 既存のデータ移行（`sync_export.rs` / `sync_meta.rs` / `remote_sync.rs`）とは別物で、混ぜない。
+//! 既存のリモートライブラリ同期（`remote_sync.rs`）とは別物で、混ぜない。
 //! 合言葉・トークン・接続の文字列は、ログにもエラーの文にも出さない。
 
 pub(crate) mod background;
@@ -42,8 +42,7 @@ use crate::db;
 /// 中身はエンジンの `SyncNotice` のまま。画面は一覧を読み直す。OS の通知は `notify.rs` が選んで出す。
 pub(crate) const NOTICE_EVENT: &str = "project-sync-notice";
 
-/// `library.sqlite` の設定の行。端末ごとの設定で、データ移行には載せない
-/// （`sync_meta::config_entries` に足さない）。
+/// `library.sqlite` の設定の行。端末ごとの設定。
 pub(crate) const ENABLED_KEY: &str = "project_sync_enabled";
 
 const DISABLED: &str =
@@ -619,15 +618,12 @@ mod tests {
     }
 
     #[test]
-    fn the_setting_stays_on_this_device() {
+    fn the_setting_stays_in_settings() {
         let connection = db::open_memory().unwrap();
         save_enabled(&connection, true).unwrap();
-        let settings = db::settings(&connection).unwrap();
-        assert!(
-            crate::sync_meta::config_entries(&settings)
-                .iter()
-                .all(|(key, _, _)| *key != ENABLED_KEY),
-            "not carried by the data migration export"
+        assert_eq!(
+            db::setting(&connection, ENABLED_KEY).unwrap().as_deref(),
+            Some("1")
         );
     }
 

@@ -6,17 +6,17 @@ pub(crate) fn link_file(
     path: &str,
     product_id: Option<&str>,
 ) -> Result<(), String> {
-    let found: Option<(String, Option<String>)> = connection
+    let found: Option<i64> = connection
         .query_row(
-            "SELECT path, linked_product_id FROM local_files WHERE path = ?1",
+            "SELECT 1 FROM local_files WHERE path = ?1",
             params![path],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| row.get(0),
         )
         .optional()
         .sql()?;
-    let Some((_path, previous)) = found else {
+    if found.is_none() {
         return Err("ファイルがスキャン結果にありません".into());
-    };
+    }
     if let Some(product_id) = product_id {
         let product = require_product(connection, product_id)?;
         connection
@@ -26,12 +26,6 @@ pub(crate) fn link_file(
                 params![product.booth_id, path],
             )
             .sql()?;
-        crate::sync_meta::touch_file_links(connection, &product.booth_id)?;
-        if let Some(prev) = previous.as_deref()
-            && prev != product.booth_id
-        {
-            crate::sync_meta::touch_file_links(connection, prev)?;
-        }
     } else {
         connection
             .execute(
@@ -40,9 +34,6 @@ pub(crate) fn link_file(
                 params![path],
             )
             .sql()?;
-        if let Some(prev) = previous.as_deref() {
-            crate::sync_meta::touch_file_links(connection, prev)?;
-        }
     }
     Ok(())
 }
@@ -202,7 +193,6 @@ pub(crate) fn apply_scan(
         }
     }
     sync_scanned_downloads(&tx)?;
-    crate::sync_meta::reconcile_file_links(&tx)?;
     tx.commit().sql()?;
     Ok(crate::model::ScanReport {
         indexed: outcome.entries.len() as u32,

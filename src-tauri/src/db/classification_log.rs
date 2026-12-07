@@ -840,10 +840,6 @@ pub(crate) fn undo_entry(connection: &mut Connection, entry_id: i64) -> Result<(
     let after = product_state(&tx, &row.booth_id)?.ok_or("商品が見つかりません")?;
     let mut run = ClassificationRun::new(KIND_UNDO, CLASSIFIER_NONE);
     record(&tx, &mut run, &row.booth_id, &current, &after)?;
-    crate::sync_meta::touch_product(&tx, &row.booth_id)?;
-    for avatar_id in &released {
-        crate::sync_meta::touch_avatar(&tx, avatar_id)?;
-    }
     tx.commit().sql()?;
     Ok(())
 }

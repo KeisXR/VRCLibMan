@@ -95,9 +95,9 @@ test("avatar detail keeps actions and assets under the hero, not inside it", () 
   assert.doesNotMatch(detail, /actions=\{addAction\}/);
 });
 
-test("settings keep a design section for avatar hero only", () => {
+test("settings keep a design subsection for avatar hero only", () => {
   const nav = readFileSync("src/settingsNav.ts", "utf8");
-  assert.match(nav, /id: "settings-design"/);
+  assert.match(nav, /\["settings-design",\s*"settings-general"\]/);
   const page = readFileSync("src/pages/SettingsPage.tsx", "utf8");
   assert.match(page, /id="settings-design"/);
   // 画像の大きさの説明は「見出し画像について」の折りたたみに入れ、基準の大きさは定数から出す。
@@ -188,17 +188,4 @@ test("hero image menu stays quiet until hover or focus and draws no accent", () 
   assert.match(css, /prefers-reduced-motion: reduce[\s\S]*\.icon-button\.avatar-hero-menu-trigger \{ transition: none; \}/);
   const block = css.slice(css.indexOf(".avatar-hero-menu {"), css.indexOf(".avatar-hero-toolbar {"));
   assert.doesNotMatch(block, /--line-accent|--accent/);
-});
-
-test("hero image files travel in the migration package, their paths do not", () => {
-  const sync = readFileSync("docs/remote-sync.md", "utf8");
-  const included = sync.slice(sync.indexOf("## 含めるもの"), sync.indexOf("## 含めないもの"));
-  assert.match(included, /ヒーロー画像/);
-  const excluded = sync.slice(sync.indexOf("## 含めないもの"), sync.indexOf("## 変更メタ"));
-  assert.match(excluded, /ローカルのパス/);
-  const code = readFileSync("src-tauri/src/sync_export.rs", "utf8");
-  const production = code.slice(0, code.indexOf("#[cfg(test)]"));
-  // ファイル名はアプリ内の安全な名前を使う。古い行の ID をそのままパスにしない。
-  assert.match(production, /hero_image::file_stem\(&avatar\.id\)/);
-  assert.doesNotMatch(readFileSync("src-tauri/src/sync_meta.rs", "utf8"), /hero_image/);
 });

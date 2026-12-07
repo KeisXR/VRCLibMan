@@ -5,7 +5,7 @@
 //!
 //! - `hold_first_close`: バックグラウンド動作がオフで、同期がオンのプロジェクトがあるとき、
 //!   **初めて**閉じたときだけ閉じるのを止め、画面に「閉じると同期も止まる」を出させる。
-//!   覚えるのは設定の行 [`CLOSE_TOLD_KEY`]（端末ごと。データ移行には載せない）で、止めた時点で
+//!   覚えるのは設定の行 [`CLOSE_TOLD_KEY`]（端末ごと）で、止めた時点で
 //!   メモリにも立てるので、2 回目からは（画面が応えなくても）必ず閉じる。
 //! - `spawn_tray_loop`: Windows と macOS で、トレイがあるときだけ、トレイのヒントにエンジンの
 //!   まとめ（`同期済み 1 件` など）を足す。オフにすると元のヒントに戻す。Linux のトレイには触れない。
@@ -22,8 +22,7 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 use super::ProjectSyncState;
 use crate::db;
 
-/// 初めて閉じたときの案内を出したか。端末ごとの設定で、データ移行には載せない
-/// （`sync_meta::config_entries` に足さない）。
+/// 初めて閉じたときの案内を出したか。端末ごとの設定。
 pub(crate) const CLOSE_TOLD_KEY: &str = "project_sync_close_told";
 /// 画面に「閉じると同期も止まる」を出させるイベント。
 pub(crate) const CLOSE_EVENT: &str = "project-sync-close-notice";
@@ -195,17 +194,14 @@ mod tests {
     }
 
     #[test]
-    fn the_close_notice_is_remembered_on_this_device_only() {
+    fn the_close_notice_is_remembered() {
         let connection = db::open_memory().unwrap();
         assert!(!close_told(&connection).unwrap());
         save_close_told(&connection).unwrap();
         assert!(close_told(&connection).unwrap());
-        let settings = db::settings(&connection).unwrap();
-        assert!(
-            crate::sync_meta::config_entries(&settings)
-                .iter()
-                .all(|(key, _, _)| *key != CLOSE_TOLD_KEY),
-            "not carried by the data migration export"
+        assert_eq!(
+            db::setting(&connection, CLOSE_TOLD_KEY).unwrap().as_deref(),
+            Some("1")
         );
     }
 

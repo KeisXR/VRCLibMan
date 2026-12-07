@@ -3,7 +3,7 @@ use super::*;
 
 /// The `user_version` of a library after every migration below has run. Raise it together with
 /// a new `if version < N` block in `migrate`; tests compare against this.
-pub(crate) const SCHEMA_VERSION: i64 = 17;
+pub(crate) const SCHEMA_VERSION: i64 = 18;
 
 pub(super) const SCHEMA: &str = "
 CREATE TABLE products (
@@ -118,8 +118,6 @@ pub(super) fn finish_open(mut connection: Connection, wal: bool) -> Result<Conne
         .sql()?;
     let seeded = ensure_ready(&tx)?;
     let added = merge_catalog(&tx)?;
-    // New seed and catalog rows are not changes. This must run before the startup settling below.
-    crate::sync_meta::baseline_missing(&tx)?;
     tx.commit().sql()?;
     let mut run = ClassificationRun::new(KIND_STARTUP, CLASSIFIER_CATALOG);
     observe_all(&mut connection, &mut run, |connection| {
@@ -294,14 +292,10 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), String> {
         )?;
         connection.execute_batch("PRAGMA user_version = 7;").sql()?;
     }
-    // v8 records who last changed each syncable group. Existing values get a baseline with no
-    // device or time, so none of them looks newer than a real change on another device.
+    // v8 formerly created `sync_meta` for data-migration export; kept as a version step so older
+    // libraries advance cleanly before v18 drops it.
     if version < 8 {
-        let tx = connection.unchecked_transaction().sql()?;
-        tx.execute_batch(crate::sync_meta::SYNC_META_TABLE).sql()?;
-        crate::sync_meta::baseline_missing(&tx)?;
-        tx.execute_batch("PRAGMA user_version = 8;").sql()?;
-        tx.commit().sql()?;
+        connection.execute_batch("PRAGMA user_version = 8;").sql()?;
     }
     // v9 is only `avatars.hero_image_path` (a copy in `hero_images`). NULL means the thumbnail.
     if version < 9 {
@@ -394,6 +388,17 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), String> {
         tx.execute_batch("PRAGMA user_version = 17;").sql()?;
         tx.commit().sql()?;
     }
+    // v18 removes the retired sync_meta table and device identity settings left by data-migration export.
+    if version < 18 {
+        let tx = connection.unchecked_transaction().sql()?;
+        tx.execute_batch(
+            "DROP TABLE IF EXISTS sync_meta;
+             DELETE FROM settings WHERE key IN ('device_id', 'device_name');
+             PRAGMA user_version = 18;",
+        )
+        .sql()?;
+        tx.commit().sql()?;
+    }
     debug_assert_eq!(
         connection
             .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
@@ -459,7 +464,6 @@ pub(super) fn ensure_owned_column(connection: &Connection) -> Result<(), String>
 
 /// Returns how many avatars a seed upgrade inserted, so the caller can re-resolve.
 pub(super) fn ensure_ready(connection: &Connection) -> Result<u32, String> {
-    crate::sync_meta::ensure_device_identity(connection)?;
     for (key, value) in [
         ("confidence_threshold", "0.6"),
         ("library_folder", ""),

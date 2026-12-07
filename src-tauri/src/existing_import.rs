@@ -204,7 +204,6 @@ fn record(c: &mut Connection, s: &Selection, path: &Path) -> Result<(), String> 
         .and_then(|n| n.to_str())
         .ok_or("ファイル名を確認できません")?;
     tx.execute("INSERT INTO local_files(path,filename,size,linked_product_id,candidate_product_id,match_score,link_source,scanned_at) VALUES(?1,?2,?3,?4,?4,1,'manual',datetime('now')) ON CONFLICT(path) DO UPDATE SET filename=excluded.filename,size=excluded.size,linked_product_id=excluded.linked_product_id,candidate_product_id=excluded.candidate_product_id,match_score=1,link_source='manual'",params![path,filename,s.size as i64,s.booth_id]).map_err(sql)?;
-    crate::sync_meta::touch_file_links(&tx, &s.booth_id)?;
     tx.commit().map_err(sql)
 }
 pub fn register(

@@ -3093,50 +3093,6 @@ pub fn save_classification_feedback(
     db::save_classification_feedback_body(Path::new(&path), &json)
 }
 
-fn sync_export_app_version(app: &AppHandle) -> String {
-    app.package_info().version.to_string()
-}
-
-/// The manifest alone, so every image reference is `null`. Only `save_sync_export` adds files.
-#[tauri::command(async)]
-pub fn sync_export_json(
-    view: tauri::Webview,
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<String, String> {
-    if view.label() != "main" {
-        return Err("この画面からデータ移行のファイルは書き出せません".into());
-    }
-    let mut connection = db(&state)?;
-    let file = crate::sync_export::build(&mut connection, &sync_export_app_version(&app))?;
-    crate::sync_export::to_json(&file)
-}
-
-/// The database lock covers reading the rows only, so copying images to a slow share cannot hold
-/// up the app.
-#[tauri::command]
-pub async fn save_sync_export(
-    view: tauri::Webview,
-    app: AppHandle,
-    path: String,
-) -> Result<crate::sync_export::SyncExportReport, String> {
-    if view.label() != "main" {
-        return Err("この画面からデータ移行のファイルは書き出せません".into());
-    }
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        let (file, images) = {
-            let mut connection = db(&state)?;
-            let file = crate::sync_export::build(&mut connection, &sync_export_app_version(&app))?;
-            (file, crate::sync_export::package_images(&connection)?)
-        };
-        let counts = crate::sync_export::save_package(Path::new(&path), file, &images)?;
-        Ok(crate::sync_export::SyncExportReport { counts })
-    })
-    .await
-    .map_err(|err| format!("データ移行のファイルを保存できません: {err}"))?
-}
-
 #[tauri::command]
 #[allow(non_snake_case)]
 pub fn attach_product_to_avatar(
@@ -4230,7 +4186,6 @@ mod settings_thread_tests {
             "classification_log_search",
             "classification_unresolved_names",
             "classification_feedback",
-            "sync_export_json",
             "catalog_info",
             "setup_status",
             "product_avatar_suggestions",

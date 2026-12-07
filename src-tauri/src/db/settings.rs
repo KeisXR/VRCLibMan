@@ -10,7 +10,6 @@ pub(crate) fn settings(connection: &Connection) -> Result<Settings, String> {
         setting(connection, "background_mode")?.as_deref() == Some("1"),
         setting(connection, "launch_at_login")?.as_deref() == Some("1"),
     );
-    let identity = crate::sync_meta::device_identity(connection)?;
     Ok(Settings {
         confidence_threshold: threshold,
         library_folder: setting(connection, "library_folder")?.unwrap_or_default(),
@@ -63,8 +62,6 @@ pub(crate) fn settings(connection: &Connection) -> Result<Settings, String> {
             == Some("1"),
         ui_update_dismissed_version: setting(connection, "ui_update_dismissed_version")?
             .unwrap_or_default(),
-        device_id: identity.id,
-        device_name: identity.name,
     })
 }
 
@@ -77,7 +74,7 @@ pub(super) fn normalize_booth_link_target(value: &str) -> String {
 }
 
 pub(crate) fn save_settings(connection: &Connection, input: &SettingsInput) -> Result<(), String> {
-    save_settings_values(connection, input, true, None)
+    save_settings_values(connection, input, true)
 }
 
 pub(crate) fn update_settings(
@@ -89,7 +86,6 @@ pub(crate) fn update_settings(
         connection,
         &input,
         patch.library_folder.is_some() || patch.route_downloads == Some(true),
-        patch.device_name.as_deref(),
     )?;
     settings(connection)
 }
@@ -98,11 +94,7 @@ pub(super) fn save_settings_values(
     connection: &Connection,
     input: &SettingsInput,
     validate_library: bool,
-    device_name: Option<&str>,
 ) -> Result<(), String> {
-    let device_name = device_name
-        .map(crate::sync_meta::clean_device_name)
-        .transpose()?;
     let (background_mode, launch_at_login) =
         crate::presence::normalize_presence(input.background_mode, input.launch_at_login);
     let library = input.library_folder.trim();
@@ -263,10 +255,6 @@ pub(super) fn save_settings_values(
         "ui_update_dismissed_version",
         &input.ui_update_dismissed_version,
     )?;
-    if let Some(name) = &device_name {
-        set_setting(connection, crate::sync_meta::DEVICE_NAME_KEY, name)?;
-    }
-    crate::sync_meta::touch_config(&tx)?;
     tx.commit().sql()
 }
 

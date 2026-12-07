@@ -12,8 +12,6 @@ export function stageUpdaterArtifacts({ target, paths, destination, pubkey }) {
   const extension = new Map([
     ["windows-x64", "-setup.exe"],
     ["macos-aarch64", ".app.tar.gz"],
-    ["linux-x64", "_amd64.AppImage"],
-    ["linux-aarch64", "_aarch64.AppImage"],
   ]).get(target);
   if (!extension) throw new Error("更新ファイルの対象が正しくありません");
   const packages = paths.filter((path) => path.endsWith(extension));

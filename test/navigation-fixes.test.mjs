@@ -38,18 +38,18 @@ test("the asset update log points to the settings when nothing is watched", asyn
 
 test("settings use the words people look for, and the old names still find them", () => {
   const nav = readFileSync("src/settingsNav.ts", "utf8");
-  assert.match(nav, /label: "アセットの更新"/);
-  assert.match(nav, /label: "アプリ情報とデータ"/);
+  assert.match(nav, /label: "一般"/);
+  assert.match(nav, /label: "ライブラリ"/);
+  assert.match(nav, /label: "AI エージェント"/);
+  assert.match(nav, /label: "アプリ情報"/);
   const settings = readFileSync("src/pages/SettingsPage.tsx", "utf8");
-  assert.match(settings, /id="settings-help"/, "the guide and setup live under アプリ情報とデータ");
+  assert.match(settings, /id="settings-help"/, "the guide and setup live under アプリ情報");
   assert.match(settings, /アバター詳細・分類の編集・プレビュー/, "the link-target help names where it applies");
   assert.doesNotMatch(settings, /アバター詳細と確認の商品リンク/);
   const updates = readFileSync("src/components/AssetUpdates.tsx", "utf8");
   assert.doesNotMatch(updates, /許可した商品|許可を解除/, "確認対象, not 許可");
-  const exportRow = readFileSync("src/components/SyncExportSettings.tsx", "utf8");
-  assert.match(exportRow, /取り込む機能はまだありません/);
   const index = readFileSync("src/appSearchIndex.ts", "utf8");
-  for (const old of ["更新設定", "バージョン情報", "データ移行", "ヒーロー"]) assert.match(index, new RegExp(`"${old}"`), `old name kept as a keyword: ${old}`);
+  for (const old of ["更新設定", "バージョン情報", "アプリ情報とデータ", "ヒーロー"]) assert.match(index, new RegExp(`"${old}"`), `old name kept as a keyword: ${old}`);
 });
 
 test("the built-in browser comes first and is confirmed in the app, not with an OS dialog", async () => {

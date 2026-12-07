@@ -1,7 +1,7 @@
 import { previewBrowserState, previewBrowserPanelSnapshot, previewBrowserAction, previewSaveBookmark, previewDeleteBookmark, previewOpenBrowser, previewCloseBrowser } from "./browser";
 import extensionManifest from "../../extension/manifest.json";
 import { previewListDirectory, previewListZip, previewPrepareUnityPackages, previewUnityPackages } from "./files";
-import { previewPurchaseDispatch, previewPurchaseExport, previewPurchasedIds, previewUnverifiedPurchaseIds } from "./purchases";
+import { previewPurchaseDispatch, previewPurchasedIds, previewUnverifiedPurchaseIds } from "./purchases";
 import { previewUnityProjectDispatch } from "./unityProjects";
 import { previewProjectSyncDispatch } from "./projectSync";
 import { filePresence } from "../media";
@@ -191,8 +191,6 @@ const store: Store = {
     rightPanelTabs: '{"tabs":["preview"],"active":0}',
     checkUpdateOnStartup: false,
     uiUpdateDismissedVersion: "",
-    deviceId: "preview-device",
-    deviceName: "見本の PC",
   },
   setupComplete: false,
   baseBodies: [
@@ -1298,67 +1296,6 @@ function pushClassificationMove(
   classificationMoves.push({ boothId, at: new Date().toISOString(), action, from, to });
 }
 
-function previewDeviceName(value: unknown): string {
-  const name = String(value ?? "").trim();
-  if (!name) throw new Error("端末名を入力してください");
-  if ([...name].length > 64) throw new Error("端末名は 64 文字以内にしてください");
-  if (/[\u0000-\u001f\u007f-\u009f]/.test(name)) throw new Error("端末名に制御文字は使えません");
-  return name;
-}
-
-/** 形式の確認用の小さな manifest。見本に画像ファイルは無いので参照は null。全件は出さず、分類の規則も複製しない。 */
-function previewSyncExport(): string {
-  const device = { id: store.settings.deviceId, name: store.settings.deviceName };
-  const values = {
-    confidenceThreshold: store.settings.confidenceThreshold,
-    avatarHero: store.settings.avatarHero,
-    boothLinkTarget: store.settings.boothLinkTarget,
-    previewPane: store.settings.previewPane,
-    browserForceDark: store.settings.browserForceDark,
-    checkUpdateOnStartup: store.settings.checkUpdateOnStartup,
-  };
-  const products = activeProducts()
-    .slice()
-    .sort((left, right) => (left.boothId < right.boothId ? -1 : left.boothId > right.boothId ? 1 : 0))
-    .slice(0, 2)
-    .map((item) => ({
-      boothId: item.boothId,
-      title: item.title,
-      shop: item.shop,
-      descriptionSnippet: item.descriptionSnippet,
-      url: `https://booth.pm/ja/items/${item.boothId}`,
-      thumbnail: null,
-      classification: {
-        category: item.category,
-        categoryLocked: item.categoryLocked,
-        genre: item.genre ?? null,
-        genreLocked: item.genreLocked,
-        confidence: item.confidence,
-        classifierVersion: 8,
-        userConfirmed: item.userConfirmed,
-        needsReview: item.needsReview,
-        isGeneric: item.isGeneric,
-        meta: null,
-      },
-      links: { items: [], locked: item.linksLocked, names: [], unresolvedNames: [], meta: null },
-    }));
-  const purchases = previewPurchaseExport();
-  return `${JSON.stringify({
-    purchasedEditions: Object.fromEntries([...manualEditions].sort(([a], [b]) => a.localeCompare(b))),
-    format: "vrclibman-sync",
-    version: 4,
-    device,
-    appVersion: "preview",
-    exportedAt: new Date().toISOString(),
-    config: { values, meta: Object.fromEntries(Object.keys(values).map((key) => [key, null])) },
-    products,
-    avatars: [],
-    fileLinks: [],
-    purchases: purchases.purchases,
-    counts: { products: products.length, links: 0, avatars: 0, fileLinks: 0, config: Object.keys(values).length, thumbnails: 0, heroImages: 0, purchaseOrders: purchases.orders, purchaseItems: purchases.items },
-  }, null, 2)}\n`;
-}
-
 function classificationFeedback(scope: string): string {
   if (scope !== "other" && scope !== "unclassified" && scope !== "both") {
     throw new Error("対象が不正です");
@@ -2395,15 +2332,14 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
       return previewSearchProductIds(String(args.query ?? "")) as T;
     case "update_settings":
     case "save_settings": {
-      const settings = command === "update_settings" ? { ...store.settings, ...(args.patch as Partial<Settings>) } : { ...args.settings as Settings, deviceName: store.settings.deviceName };
-      const deviceName = previewDeviceName(settings.deviceName);
+      const settings = command === "update_settings" ? { ...store.settings, ...(args.patch as Partial<Settings>) } : { ...(args.settings as Settings) };
       if (settings.remoteAutoSync && !settings.remoteLibraryFolder.trim()) throw new Error("自動同期をオンにする前に、リモートライブラリのフォルダを選んでください");
       if (settings.routeDownloads && !settings.libraryFolder.trim()) throw new Error("自動整理をオンにする前に、ライブラリのフォルダを選んでください");
       const backgroundSupported = store.settings.backgroundSupported;
       const backgroundMode = backgroundSupported && Boolean(settings.backgroundMode);
       const boothLinkTarget = settings.boothLinkTarget === "builtin" ? "builtin" : "external";
       const browserForceDark = settings.browserForceDark === true;
-      store.settings = { ...settings, deviceId: store.settings.deviceId, deviceName, backgroundSupported, backgroundMode, launchAtLogin: backgroundMode && Boolean(settings.launchAtLogin), confidenceThreshold: Math.min(1, Math.max(0, settings.confidenceThreshold)), boothLinkTarget, browserForceDark, avatarHero: (settings.avatarHero === "large" || settings.avatarHero === "off" || settings.avatarHero === "small") ? settings.avatarHero : "small" };
+      store.settings = { ...settings, backgroundSupported, backgroundMode, launchAtLogin: backgroundMode && Boolean(settings.launchAtLogin), confidenceThreshold: Math.min(1, Math.max(0, settings.confidenceThreshold)), boothLinkTarget, browserForceDark, avatarHero: (settings.avatarHero === "large" || settings.avatarHero === "off" || settings.avatarHero === "small") ? settings.avatarHero : "small" };
       return (command === "update_settings" ? { ...store.settings } : undefined) as T;
     }
     case "import_export":
@@ -2425,11 +2361,6 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
       classificationFeedback(String(args.scope ?? ""));
       if (!String(args.path ?? "").toLowerCase().endsWith(".json")) throw new Error("保存先は JSON ファイルにしてください");
       return undefined as T;
-    case "sync_export_json":
-      return previewSyncExport() as T;
-    case "save_sync_export":
-      if (!String(args.path ?? "").toLowerCase().endsWith(".zip")) throw new Error("保存先は ZIP ファイルにしてください");
-      return { counts: JSON.parse(previewSyncExport()).counts } as T;
     case "register_owned_body":
       return registerPreviewOwnedBody(String(args.boothId ?? ""), args.name == null ? null : String(args.name)) as T;
     case "attach_product_to_avatar": {

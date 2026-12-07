@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { openSettingsSection } from "../anchorScroll";
 import { api, appVersion, chooseFolder, openExternal } from "../api";
 import { useShell } from "../App";
 import type { CatalogInfo, IntegrationStatus, Knowledge, RemoteSyncStatus } from "../types";
@@ -18,7 +17,6 @@ import { UnityBridgeSettings } from "../components/UnityBridgeSettings";
 import { AgentSettings } from "../components/AgentSettings";
 import { ProjectSyncSettings } from "../components/ProjectSyncSettings";
 import { SettingsNav } from "../components/SettingsNav";
-import { SyncExportSettings } from "../components/SyncExportSettings";
 import { RemoteSyncReport } from "../components/RemoteSyncReport";
 import { AVATAR_HERO_CHOICES, AVATAR_HERO_BASE, normalizeAvatarHero } from "../avatarHero";
 import { readWithTimeout } from "../ipcRecovery";
@@ -324,7 +322,7 @@ export function SettingsPage() {
     // 対応表の編集中は、項目ごとに「保存で確定」「すぐ保存」の印と「未保存の変更があります」を出すので、
     // ヘッダでは繰り返さない。設定内検索で対応表が隠れている間は、下書きが残っていることをここで知らせる。
     if (knowledgeDirty) return searching ? { text: "対応表に保存していない変更があります", tone: "warn-text" } : null;
-    if (!searching && (activeCategory === "settings-knowledge" || activeCategory === "settings-debug")) return null;
+    if (!searching && activeCategory === "settings-knowledge") return null;
     return { text: "自動保存済み", tone: "meta" };
   })();
   const saveStateNode = saveState ? (
@@ -404,13 +402,97 @@ export function SettingsPage() {
 
             <section
               className="settings-section"
+              id="settings-general"
+              data-settings-category="settings-general"
+              hidden={isHidden("settings-general")}
+            >
+              <header>
+                <h2>一般</h2>
+                <p>起動と常駐、表示の外観を設定します。</p>
+              </header>
+
+              <div className="settings-subsection" id="settings-startup">
+                <h3 className="settings-subhead">起動と常駐</h3>
+                {!settings.backgroundSupported && (
+                  <div className="section-body">
+                    <p>この環境ではバックグラウンド動作とログイン時の起動は利用できません。ウィンドウを閉じるとアプリも終了します。</p>
+                  </div>
+                )}
+                <SettingRow id="settings-background" label="バックグラウンドで動作" help="ウィンドウを閉じても、商品情報の受信・自動整理・リモートへの自動同期を続けます。">
+                  <label className="switch-label">
+                    <input
+                      aria-label="バックグラウンドで動作"
+                      role="switch"
+                      type="checkbox"
+                      checked={settings.backgroundSupported && settings.backgroundMode}
+                      disabled={!settings.backgroundSupported}
+                      onChange={(e) => {
+                        const enabled = e.target.checked;
+                        changeSettings({ backgroundMode: enabled, launchAtLogin: enabled ? settings.launchAtLogin : false });
+                      }}
+                    />
+                  </label>
+                </SettingRow>
+                <SettingRow id="settings-launch-at-login" label="ログイン時に起動" help="バックグラウンド動作が有効な場合だけ使用できます。">
+                  <label className="switch-label">
+                    <input
+                      aria-label="ログイン時に起動"
+                      role="switch"
+                      type="checkbox"
+                      checked={settings.backgroundSupported && settings.launchAtLogin}
+                      disabled={!settings.backgroundSupported || !settings.backgroundMode}
+                      onChange={(e) => changeSettings({ launchAtLogin: e.target.checked })}
+                    />
+                  </label>
+                </SettingRow>
+                {settings.backgroundSupported && (
+                  <details className="settings-details">
+                    <summary>起動と常駐について詳しく</summary>
+                    <p>オフにすると、ウィンドウを閉じたときにアプリも終了します。オンにすると、トレイ（Windows・Linux）またはメニューバー（macOS）から再表示・終了できます。</p>
+                    <p>「ログイン時に起動」を有効にすると、ウィンドウを表示せずに起動します。バックグラウンド動作をオフにすると、ログイン時の起動もオフになります。</p>
+                    <p>Linux はトレイのメニューから「開く」「終了」を選びます。GNOME では AppIndicator 対応の拡張が必要になる場合があります。トレイを利用できないときはウィンドウを表示し、閉じると終了します。</p>
+                  </details>
+                )}
+              </div>
+
+              <div className="settings-subsection" id="settings-design">
+                <h3 className="settings-subhead">デザイン</h3>
+                <SettingRow
+                  id="settings-avatar-hero"
+                  label="アバター詳細の見出し画像"
+                  help={heroHelp ?? "大・小は画像の中央を切り抜いて出します。「画像なし」は名前だけの見出しです。"}
+                >
+                  <fieldset className="segment-control" aria-label="アバター詳細の見出し画像">
+                    {AVATAR_HERO_CHOICES.map((choice) => (
+                      <label key={choice.value} title={choice.help}>
+                        <input
+                          type="radio"
+                          name="avatar-hero"
+                          value={choice.value}
+                          checked={heroChoice === choice.value}
+                          onChange={() => changeSettings({ avatarHero: choice.value })}
+                        />
+                        <span>{choice.label}</span>
+                      </label>
+                    ))}
+                  </fieldset>
+                </SettingRow>
+                <details className="settings-details" id="settings-avatar-hero-about">
+                  <summary>見出し画像について</summary>
+                  <p>画像はアバター詳細の右上の「⋯」から選べます。おすすめの大きさは {AVATAR_HERO_BASE.width}×{AVATAR_HERO_BASE.height}（横 2：縦 1）です。横長の画像は中央を切り抜いて広げます。正方形や縦長の画像は、名前の左に四角く出します。横長で幅がおよそ 2000px より小さいときは、粗く見えることを知らせます。</p>
+                </details>
+              </div>
+            </section>
+
+            <section
+              className="settings-section"
               id="settings-library"
               data-settings-category="settings-library"
               hidden={isHidden("settings-library")}
             >
               <header>
-                <h2>ライブラリとダウンロード</h2>
-                <p>ファイルの保存先と自動整理を設定します。</p>
+                <h2>ライブラリ</h2>
+                <p>ファイルの保存先・自動整理・リモート同期・更新確認を設定します。</p>
               </header>
               <h3 className="settings-subhead">保存先</h3>
               <SettingRow id="settings-library-folder" label="ライブラリのフォルダ" help="ファイルの保存先を選ぶか、入力して Enter を押すかほかへ移ると確定し、自動でスキャンします。">
@@ -520,6 +602,8 @@ export function SettingsPage() {
                 <p>コピーしたファイルとリモートで見つけたファイルは記録します。その後リモートで名前が変わったり消えたりしても、自動ではコピーし直しません。同期サービスが同じフォルダを作り続けないようにするためです。</p>
                 <p>接続できないときは後で再試行します。オフにしても、処理中の1件は完了する場合があります。リモートから取得する場合は「ローカルへコピー」を使ってください。</p>
               </details>
+
+              <AssetUpdates />
             </section>
 
             <section
@@ -617,8 +701,6 @@ export function SettingsPage() {
               )}
             </section>
 
-            <AssetUpdates hidden={isHidden("settings-asset-updates")} />
-
             <section
               className="settings-section"
               id="settings-unity"
@@ -627,104 +709,27 @@ export function SettingsPage() {
             >
               <header>
                 <h2>Unity</h2>
-                <p>unitypackage を開くときに使う Unity、Unity の中の VRCLibMan の窓、Unity を操作中の AI エージェントとの連携を設定します。</p>
+                <p>unitypackage を開くときに使う Unity と、Unity の中の VRCLibMan の窓を設定します。</p>
               </header>
               <h3 className="settings-subhead">エディタ</h3>
               <UnitySettings onNotify={notify} onFail={fail} />
               <h3 className="settings-subhead">Unity の中から使う</h3>
               <UnityBridgeSettings onNotify={notify} onFail={fail} />
-              <h3 className="settings-subhead">AI エージェント連携</h3>
-              <AgentSettings onNotify={notify} onFail={fail} />
               <h3 className="settings-subhead">プロジェクト同期</h3>
               <ProjectSyncSettings onFail={fail} onChanged={refresh} />
             </section>
 
             <section
               className="settings-section"
-              id="settings-startup"
-              data-settings-category="settings-startup"
-              hidden={isHidden("settings-startup")}
+              id="settings-ai-agent"
+              data-settings-category="settings-ai-agent"
+              hidden={isHidden("settings-ai-agent")}
             >
               <header>
-                <h2>起動と常駐</h2>
-                <p>ウィンドウを閉じた後の動作を設定します。</p>
+                <h2>AI エージェント</h2>
+                <p>Unity を操作中の AI エージェントとの連携と権限を設定します。</p>
               </header>
-              {!settings.backgroundSupported && (
-                <div className="section-body">
-                  <p>この環境ではバックグラウンド動作とログイン時の起動は利用できません。ウィンドウを閉じるとアプリも終了します。</p>
-                </div>
-              )}
-              <SettingRow id="settings-background" label="バックグラウンドで動作" help="ウィンドウを閉じても、商品情報の受信・自動整理・リモートへの自動同期を続けます。">
-                <label className="switch-label">
-                  <input
-                    aria-label="バックグラウンドで動作"
-                    role="switch"
-                    type="checkbox"
-                    checked={settings.backgroundSupported && settings.backgroundMode}
-                    disabled={!settings.backgroundSupported}
-                    onChange={(e) => {
-                      const enabled = e.target.checked;
-                      changeSettings({ backgroundMode: enabled, launchAtLogin: enabled ? settings.launchAtLogin : false });
-                    }}
-                  />
-                </label>
-              </SettingRow>
-              <SettingRow id="settings-launch-at-login" label="ログイン時に起動" help="バックグラウンド動作が有効な場合だけ使用できます。">
-                <label className="switch-label">
-                  <input
-                    aria-label="ログイン時に起動"
-                    role="switch"
-                    type="checkbox"
-                    checked={settings.backgroundSupported && settings.launchAtLogin}
-                    disabled={!settings.backgroundSupported || !settings.backgroundMode}
-                    onChange={(e) => changeSettings({ launchAtLogin: e.target.checked })}
-                  />
-                </label>
-              </SettingRow>
-              {settings.backgroundSupported && (
-                <details className="settings-details">
-                  <summary>起動と常駐について詳しく</summary>
-                  <p>オフにすると、ウィンドウを閉じたときにアプリも終了します。オンにすると、トレイ（Windows・Linux）またはメニューバー（macOS）から再表示・終了できます。</p>
-                  <p>「ログイン時に起動」を有効にすると、ウィンドウを表示せずに起動します。バックグラウンド動作をオフにすると、ログイン時の起動もオフになります。</p>
-                  <p>Linux はトレイのメニューから「開く」「終了」を選びます。GNOME では AppIndicator 対応の拡張が必要になる場合があります。トレイを利用できないときはウィンドウを表示し、閉じると終了します。</p>
-                </details>
-              )}
-            </section>
-
-            <section
-              className="settings-section"
-              id="settings-design"
-              data-settings-category="settings-design"
-              hidden={isHidden("settings-design")}
-            >
-              <header>
-                <h2>デザイン</h2>
-                <p>アバター詳細の上に出す見出し画像の高さを選びます。</p>
-              </header>
-              <SettingRow
-                id="settings-avatar-hero"
-                label="アバター詳細の見出し画像"
-                help={heroHelp ?? "大・小は画像の中央を切り抜いて出します。「画像なし」は名前だけの見出しです。"}
-              >
-                <fieldset className="segment-control" aria-label="アバター詳細の見出し画像">
-                  {AVATAR_HERO_CHOICES.map((choice) => (
-                    <label key={choice.value} title={choice.help}>
-                      <input
-                        type="radio"
-                        name="avatar-hero"
-                        value={choice.value}
-                        checked={heroChoice === choice.value}
-                        onChange={() => changeSettings({ avatarHero: choice.value })}
-                      />
-                      <span>{choice.label}</span>
-                    </label>
-                  ))}
-                </fieldset>
-              </SettingRow>
-              <details className="settings-details" id="settings-avatar-hero-about">
-                <summary>見出し画像について</summary>
-                <p>画像はアバター詳細の右上の「⋯」から選べます。おすすめの大きさは {AVATAR_HERO_BASE.width}×{AVATAR_HERO_BASE.height}（横 2：縦 1）です。横長の画像は中央を切り抜いて広げます。正方形や縦長の画像は、名前の左に四角く出します。横長で幅がおよそ 2000px より小さいときは、粗く見えることを知らせます。</p>
-              </details>
+              <AgentSettings onNotify={notify} onFail={fail} />
             </section>
 
             <section
@@ -734,16 +739,9 @@ export function SettingsPage() {
               hidden={isHidden("settings-knowledge")}
             >
               <header>
-                <h2>対応表を編集</h2>
-                <p>アバターの別名と共通素体を編集します。名前やメモは「保存」で確定し、素体にアバターを入れる・外すのはその場で保存します。</p>
+                <h2>対応表</h2>
+                <p>アバターの別名と共通素体を編集・更新します。名前やメモは「保存」で確定し、素体にアバターを入れる・外すのはその場で保存します。</p>
                 <div className="row-actions knowledge-crosslinks">
-                  <button
-                    className="button secondary"
-                    type="button"
-                    onClick={() => jumpToAppLocation("#/settings", "settings-catalog", "settings-data")}
-                  >
-                    「同梱の対応表」へ
-                  </button>
                   <button
                     className="button secondary"
                     type="button"
@@ -753,6 +751,24 @@ export function SettingsPage() {
                   </button>
                 </div>
               </header>
+              {catalog && (
+                <>
+                  <h3 className="settings-subhead">同梱の対応表</h3>
+                  <SettingRow id="settings-catalog" label="同梱の対応表" help={`${catalog.credit}（${catalog.author}）・${catalog.count} 件`}>
+                    <div className="inline-control">
+                      <button className="button primary" type="button" onClick={() => void refreshCatalog()}>対応表を更新</button>
+                      <button className="button secondary" type="button" onClick={() => void openExternal(catalog.sourceUrl)}>出典</button>
+                      <button className="button secondary" type="button" onClick={() => void openExternal(catalog.termsUrl)}>利用規約</button>
+                    </div>
+                  </SettingRow>
+                  <details className="settings-details">
+                    <summary>対応表について詳しく</summary>
+                    <p>取得日：{catalog.fetchedOn || "未記録"}{catalog.upstreamUpdated ? `・元データの更新日：${catalog.upstreamUpdated}` : ""}</p>
+                    <p>「対応表を更新」を押すと GitHub から取得します。規約ではコピー、保存、二次利用、商用利用が許されています。正確性の保証はなく、アバターの著作権は各作者にあります。</p>
+                  </details>
+                </>
+              )}
+              <h3 className="settings-subhead">対応表を編集</h3>
               {knowledge ? (
                 <KnowledgeEditor
                   knowledge={knowledge}
@@ -772,8 +788,8 @@ export function SettingsPage() {
               hidden={isHidden("settings-data")}
             >
               <header>
-                <h2>アプリ情報とデータ</h2>
-                <p>使い方、バージョンと更新、ライセンス、データの書き出し、同梱の対応表です。</p>
+                <h2>アプリ情報</h2>
+                <p>アップデート、使い方、バージョン、ライセンス、プライバシーを確認します。</p>
               </header>
 
               <h3 className="settings-subhead">アップデート</h3>
@@ -791,9 +807,6 @@ export function SettingsPage() {
               <SettingRow label="アプリの更新" help="公開済みの配布版を確認して、アプリ内で更新します。ライブラリと設定は引き継ぎます。">
                 <AppUpdater beforeInstall={flush} workInProgress={workInProgress} />
               </SettingRow>
-
-              <h3 className="settings-subhead">データの書き出し</h3>
-              <SyncExportSettings settings={settings} onChange={changeSettings} onBlur={flushSettings} beforeExport={flush} onNotify={notify} onFail={fail} />
 
               <h3 className="settings-subhead">使い方・情報</h3>
               <SettingRow id="settings-help" label="使い方" help="画面付きの使い方ガイドを開くか、初回セットアップをもう一度進めます。セットアップをやり直しても、ライブラリと設定は消えません。">
@@ -826,23 +839,6 @@ export function SettingsPage() {
                   <button className="button secondary" type="button" onClick={() => void openExternal(`${REPOSITORY_URL}/blob/main/THIRD_PARTY_NOTICES.md`)}>第三者のライセンス</button>
                 </div>
               </SettingRow>
-              {catalog && (
-                <SettingRow id="settings-catalog" label="同梱の対応表" help={`${catalog.credit}（${catalog.author}）・${catalog.count} 件`}>
-                  <div className="inline-control">
-                    <button className="button primary" type="button" onClick={() => void refreshCatalog()}>対応表を更新</button>
-                    <button className="button secondary" type="button" onClick={() => openSettingsSection("settings-knowledge")}>対応表を編集</button>
-                    <button className="button secondary" type="button" onClick={() => void openExternal(catalog.sourceUrl)}>出典</button>
-                    <button className="button secondary" type="button" onClick={() => void openExternal(catalog.termsUrl)}>利用規約</button>
-                  </div>
-                </SettingRow>
-              )}
-              {catalog && (
-                <details className="settings-details">
-                  <summary>対応表について詳しく</summary>
-                  <p>取得日：{catalog.fetchedOn || "未記録"}{catalog.upstreamUpdated ? `・元データの更新日：${catalog.upstreamUpdated}` : ""}</p>
-                  <p>「対応表を更新」を押すと GitHub から取得します。規約ではコピー、保存、二次利用、商用利用が許されています。正確性の保証はなく、アバターの著作権は各作者にあります。</p>
-                </details>
-              )}
               <details className="settings-details privacy-notice" id="settings-privacy">
                 <summary>プライバシー</summary>
                 <p>本アプリには、利用者の情報を開発者へ送信する機能はありません。</p>
@@ -850,28 +846,21 @@ export function SettingsPage() {
                 <p>内蔵ブラウザでの閲覧やログインには、開いたサイトとの通信を行います。ログイン状態とブックマークは端末内に保存し、選択したファイルのダウンロード時には BOOTH の Cookie を利用します。</p>
                 <p>各サイトのログイン状態と閲覧データは「内蔵ブラウザの閲覧データを削除」で削除できます。ライブラリ情報・設定・ブックマークは残ります。</p>
                 <p>更新を確認・ダウンロードするときは GitHub と通信します。ライブラリや購入情報は送信しません。</p>
-                <p>書き出したファイルには商品名、ショップ名、説明文、サムネイル、見出し画像、ファイル名が含まれます。保存先の管理はご自身で行ってください。</p>
               </details>
-            </section>
 
-            <section
-              className="settings-section debug-section"
-              id="settings-debug"
-              data-settings-category="settings-debug"
-              hidden={isHidden("settings-debug")}
-            >
-              <header>
-                <h2>デバッグ</h2>
-                <p>分類ルールの改善用データの書き出しと、メンテナンスの操作です。</p>
-              </header>
-              <ClassificationFeedback />
-              <SettingRow id="settings-maintenance" label="メンテナンス" help="不足している初期データの追加や、商品の対応アバターの見直しを行います。通常は更新・編集時に自動で見直します。">
-                <div className="inline-control">
-                  <button className="button secondary" type="button" onClick={() => void restore()}>初期データを追加</button>
-                  <button className="button secondary" type="button" onClick={() => void reresolve()}>対応表を再適用</button>
-                  <button className="button secondary" type="button" onClick={() => openSettingsSection("settings-knowledge")}>対応表を編集</button>
-                </div>
-              </SettingRow>
+              <details className="debug-section" id="settings-debug">
+                <summary>
+                  <span className="debug-summary-title">デバッグ・メンテナンス</span>
+                  <span className="debug-summary-help">分類ルールの改善データの書き出しや、初期データ・対応表の再適用を行います。普段は閉じておきます。</span>
+                </summary>
+                <ClassificationFeedback />
+                <SettingRow id="settings-maintenance" label="メンテナンス" help="不足している初期データの追加や、商品の対応アバターの見直しを行います。通常は更新・編集時に自動で見直します。">
+                  <div className="inline-control">
+                    <button className="button secondary" type="button" onClick={() => void restore()}>初期データを追加</button>
+                    <button className="button secondary" type="button" onClick={() => void reresolve()}>対応表を再適用</button>
+                  </div>
+                </SettingRow>
+              </details>
             </section>
           </div>
         </div>

@@ -200,6 +200,56 @@ fn version_one_migration_preserves_library_and_saved_model() {
 }
 
 #[test]
+fn v18_migration_drops_sync_meta_and_device_settings_without_losing_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.sqlite");
+    {
+        let connection = open(&path).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS sync_meta (
+                    entity TEXT NOT NULL,
+                    key TEXT NOT NULL,
+                    fingerprint TEXT NOT NULL,
+                    device_id TEXT,
+                    device_name TEXT,
+                    at TEXT,
+                    PRIMARY KEY (entity, key)
+                );
+                INSERT INTO sync_meta VALUES ('config', 'k', 'f', 'd', 'n', '2026-01-01T00:00:00Z');
+                INSERT OR REPLACE INTO settings (key, value) VALUES
+                    ('device_id', 'old-device-id'),
+                    ('device_name', 'old-device-name'),
+                    ('library_folder', '/kept/library');
+                INSERT INTO products (booth_id, title, imported_at, updated_at)
+                    VALUES ('9002', '保持する商品', 't', 't');
+                PRAGMA user_version = 17;",
+            )
+            .unwrap();
+    }
+    let reopened = open(&path).unwrap();
+    let version: i64 = reopened
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    let has_sync_meta: i64 = reopened
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'sync_meta'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(has_sync_meta, 0);
+    assert_eq!(setting(&reopened, "device_id").unwrap(), None);
+    assert_eq!(setting(&reopened, "device_name").unwrap(), None);
+    assert_eq!(settings(&reopened).unwrap().library_folder, "/kept/library");
+    assert_eq!(
+        require_product(&reopened, "9002").unwrap().title,
+        "保持する商品"
+    );
+}
+
+#[test]
 fn exclusions_hide_products_from_views_and_jobs_and_restore_without_data_loss() {
     let mut connection = open_memory().unwrap();
     import_products(&mut connection, &parse_export(SAMPLE).unwrap()).unwrap();

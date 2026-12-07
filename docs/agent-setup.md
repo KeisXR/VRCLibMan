@@ -1,6 +1,6 @@
 # AI エージェントの設定と SKILL
 
-設定 → Unity →「AI エージェント連携」をオンにすると出る「AI エージェントへの登録」。MCP for Unity の Client Configuration と同じ一覧から選び、そのエージェントの設定ファイルに `vrclibman` を書き込み、使い方の SKILL を配る。実装は `src-tauri/src/agent_setup.rs`、画面は `src/components/AgentClients.tsx`。
+設定 → AI エージェント →「AI エージェント連携」をオンにすると出る「AI エージェントへの登録」。MCP for Unity の Client Configuration と同じ一覧から選び、そのエージェントの設定ファイルに `vrclibman` を書き込み、使い方の SKILL を配る。実装は `src-tauri/src/agent_setup.rs`、画面は `src/components/AgentClients.tsx`。
 
 ## 書き込みの決まり
 

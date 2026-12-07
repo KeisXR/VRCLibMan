@@ -497,16 +497,16 @@ export default function App() {
   const toggleGenre = useCallback(() => setGenreCollapsed(!genreCollapsedSaved), [setGenreCollapsed, genreCollapsedSaved]);
   const showGenreIconsNow = useCallback(() => setGenreCollapsed(true), [setGenreCollapsed]);
   const showGenreIcons = layout.genreCanCollapse ? showGenreIconsNow : undefined;
-  const navItems: { href: string; label: string; icon: NavIconName; active: boolean; count?: number; group: 1 | 2 | 3 }[] = [
+  const navItems: { href: string; label: string; icon: NavIconName; active: boolean; count?: number; group: 0 | 1 | 2 | 3 }[] = [
+    { href: "#/search", label: "検索", icon: "search", active: route.page === "search", group: 0 },
     { href: "#/", label: "アバター", icon: "avatars", active: route.page === "avatars" || route.page === "avatar", count: stats?.ownedAvatars ?? 0, group: 1 },
     { href: "#/assets", label: "アセット", icon: "assets", active: route.page === "assets", group: 1 },
     { href: "#/worlds", label: "ワールド", icon: "worlds", active: route.page === "worlds", group: 1 },
-    { href: "#/projects", label: "プロジェクト", icon: "projects", active: route.page === "projects", group: 1 },
-    ...(projectSyncEnabled ? [{ href: "#/project-sync", label: "プロジェクト同期", icon: "project-sync" as const, active: route.page === "project-sync", group: 1 as const }] : []),
-    { href: "#/search", label: "検索", icon: "search", active: route.page === "search", group: 2 },
+    { href: "#/projects", label: "プロジェクト", icon: "projects", active: route.page === "projects", group: 2 },
+    ...(projectSyncEnabled ? [{ href: "#/project-sync", label: "プロジェクト同期", icon: "project-sync" as const, active: route.page === "project-sync", group: 2 as const }] : []),
     { href: "#/purchases", label: "購入履歴", icon: "purchases", active: route.page === "purchases", group: 2 },
     { href: pendingAssetUpdates > 0 ? "#/asset-update-log" : "#/classification-log", label: "ログ", icon: "log", active: route.page === "classification-log" || route.page === "asset-update-log", group: 2 },
-    { href: "#/import", label: "インポート", icon: "import", active: route.page === "import", group: 2 },
+    { href: "#/import", label: "インポート", icon: "import", active: route.page === "import", group: 3 },
     { href: "#/settings", label: "設定", icon: "settings", active: route.page === "settings", group: 3 },
   ];
   const visibleNavItems = collapsed ? navItems : navItems.filter((item) => item.icon !== "search");
@@ -681,6 +681,11 @@ export default function App() {
                   setSearchQuery(event.target.value);
                   if (!searchComposing.current && route.page !== "search") window.location.hash = "#/search";
                 }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !searchComposing.current && route.page !== "search") {
+                    window.location.hash = "#/search";
+                  }
+                }}
                 onCompositionStart={() => { searchComposing.current = true; }}
                 onCompositionEnd={() => {
                   searchComposing.current = false;
@@ -691,13 +696,18 @@ export default function App() {
           )}
           <nav id="main-sidebar-nav" aria-label="メイン">
             {visibleNavItems.map((item, index) => {
-              const prevGroup = index > 0 ? visibleNavItems[index - 1].group : item.group;
+              const prevGroup = index > 0 ? visibleNavItems[index - 1].group : null;
+              const isNewGroup = item.group !== prevGroup;
+              const groupLabel = item.group === 1 ? "ライブラリ" : item.group === 2 ? "作業・記録" : item.group === 3 ? "管理" : null;
               const updateLabel = item.icon === "log" ? pendingUpdateLabel : undefined;
               const label = updateLabel ? `${item.label}（未確認のアセット更新 ${pendingAssetUpdates} 件）` : undefined;
               return (
                 <div key={item.icon} className="nav-item-slot">
-                  {index > 0 && item.group !== prevGroup && (
+                  {index > 0 && isNewGroup && (
                     <div className="nav-sep" role="separator" aria-hidden="true" />
+                  )}
+                  {isNewGroup && groupLabel && (
+                    <div className="nav-group-label" aria-hidden="true">{groupLabel}</div>
                   )}
                   <a
                     className={item.active ? "nav-link active" : "nav-link"}

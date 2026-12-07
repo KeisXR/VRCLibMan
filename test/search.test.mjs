@@ -143,11 +143,13 @@ test("search page groups avatar, asset and world hits from the shell query", asy
   }
 });
 
-test("the shell wires the search page, nav item and sidebar box", () => {
+test("the shell wires the search page, collapsed nav icon and sidebar box", () => {
   const app = readFileSync("src/App.tsx", "utf8");
-  assert.match(app, /href: "#\/search", label: "検索"/, "nav item");
+  assert.match(app, /href: "#\/search", label: "検索"/, "search nav item exists for collapsed rail");
+  assert.match(app, /collapsed \? navItems : navItems\.filter\(\(item\) => item\.icon !== "search"\)/, "expanded sidebar omits duplicate search link");
   assert.match(app, /route\.page === "search" && <SearchPage \/>/, "route renders the search page");
   assert.match(app, /className="sidebar-search"/, "sidebar search box");
+  assert.match(app, /onKeyDown/, "sidebar box handles Enter key");
   assert.match(app, /onCompositionStart/, "sidebar box tracks IME composition");
   assert.match(app, /onCompositionEnd/, "sidebar box navigates after IME composition ends");
   const icons = readFileSync("src/components/navIcons.tsx", "utf8");
@@ -257,7 +259,8 @@ test("app search finds sidebar items, page items, genres and settings with AND t
     assert.deepEqual(titles("インポート 再分類"), ["すべて再分類", "2. 分類"], "tokens may hit the path; title hits come first");
     assert.deepEqual(titles("設定").slice(0, 3), ["設定", "商品未設定のファイル", "ジャンル未設定"], "an exact title first, then titles with the word, genres last");
     assert.ok(titles("更新設定").includes("アセットの更新"), "an old section name still finds the renamed section");
-    assert.ok(titles("データ移行").includes("データの書き出し"));
+    assert.ok(titles("アプリ情報とデータ").includes("アプリ情報"));
+    assert.ok(titles("バージョン情報").includes("バージョン"));
     assert.equal(titles("その他")[0], "その他", "an exact genre name still comes first");
     assert.deepEqual(titles(""), []);
     assert.deepEqual(titles("   "), []);

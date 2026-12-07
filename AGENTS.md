@@ -9,9 +9,9 @@ VRCLibMan を変更するときは、このファイルを先に読む。ここ�
 - 開発・テスト・計測: [開発ガイド](docs/development.md) / [検証記録](docs/verification.md)
 - デザイン・トークン・動き: [デザインガイド](docs/design/README.md)（`src/styles.css` 変更時は `docs/design/tokens.css` も揃える）
 - ブラウザ・右パネル・拡張: [内蔵ブラウザ](docs/builtin-browser.md) / [右パネル](docs/right-panel.md) / [拡張の仕様](docs/browser-extension.md) / [通信の復旧](docs/communication-recovery.md)
-- 購入・分類・更新・移行: [購入履歴](docs/purchase-history.md) / [購入した対応版](docs/purchased-editions.md) / [分類記録](docs/classification-log.md) / [アセット更新記録](docs/asset-update-log.md) / [データ移行](docs/remote-sync.md)
-- Unity・MCP・配布: [Unity プロジェクト連携](docs/unity-projects.md) / [AI エージェント連携](docs/mcp.md) / [エージェントの設定](docs/agent-setup.md) / [配布とアプリ内更新](docs/updater.md)
-- 既定オフの試験的機能: [プロジェクト同期](docs/project-sync.md)（同期エンジン vcc-git-sync を使う。既存のデータ移行とは別物）
+- 購入・分類・更新: [購入履歴](docs/purchase-history.md) / [購入した対応版](docs/purchased-editions.md) / [分類記録](docs/classification-log.md) / [アセット更新記録](docs/asset-update-log.md)
+- Unity・MCP・配布: [Unity プロジェクト連携](docs/unity-projects.md) / [AI エージェント連携](docs/mcp.md) / [エージェントの設定](docs/agent-setup.md) / [配布とアプリ内更新](docs/updater.md) / [Linux でのビルド](docs/linux.md)
+- 既定オフの試験的機能: [プロジェクト同期](docs/project-sync.md)（同期エンジン vcc-git-sync を使う）
 
 ## プロダクトと非目標
 
@@ -21,7 +21,8 @@ VRCLibMan を変更するときは、このファイルを先に読む。ここ�
 
 - BOOTH 商品の購入代行、一括または無人の自動ダウンロード
 - Unity プロジェクトへの自動配置（「Unityで開く」は選んだパッケージを Import 画面に渡すところまで）
-- クラウド同期（PC 間移行はローカル ZIP 書き出しのみ）
+- クラウド同期（ファイル共有はローカルフォルダ管理と手動・片方向リモートコピーのみ）
+- Linux AppImage の公式配布・更新（セルフビルドは [Linux でのビルド](docs/linux.md) を参照。公式配布は Windows x64 と Apple Silicon Mac のみ）
 - ALCOM / VCC の領分（Unity プロジェクト作成、VPM パッケージの追加・更新、バックアップ・移行）
 - アプリ内への複数 AI エージェント組み込み、および言語モデル（ローカル・クラウド問わず）による商品分類
 - 一次情報（作者の明記）に基づかない共通素体の推測グループ化
@@ -35,12 +36,12 @@ VRCLibMan を変更するときは、このファイルを先に読む。ここ�
 - **WebView の公開範囲と CSP**: `tauri.conf.json` の asset scope は、画面が画像を読む `$APPDATA/thumbs/**`・`$APPDATA/previews/**`・`$APPDATA/hero_images/**`・`$APPDATA/project_thumbs/**` だけにする（外部ページタブにも asset プロトコルが登録されるため、広げると `library.sqlite` 等が読まれる）。メイン画面と操作バーの CSP（インラインスクリプト・`eval` 禁止、画像は自身・asset・`booth.pm` / `pximg.net` のみ）と `src/media.ts` の `remoteImageUrl` は同じ範囲を保つ。
 - **ローカル HTTP 受信口（`127.0.0.1:17321`）**: ループバックのみで待ち受ける。拡張向けルートは `chrome-extension://` Origin 検証・固定（公式拡張 ID `ljogdbanapchdibbojckfaifjceffigj` は許可）と `extension_token` の Bearer 認証を必須とする。`/mcp/` と `/unity/*` は `Origin` ヘッダのある要求をすべて 403 で拒否し、それぞれ独立したトークンの Bearer 認証と有効化設定を通す。
 - **ファイル操作と OS 保護**: ライブラリへの配置・コピーは既存ファイルを上書きしない操作で行い、ステージング検査では所定ディレクトリ外・`..`・シンボリックリンクを拒否する。Windows で取得・移動するファイルには `Zone.Identifier`（`ZoneId=3`）を付与・継承する。手元ファイルを開く `open_local_path` は登録済みパスに限定し、実行可能形式は直接起動せず保存先フォルダの表示に留める。
-- **プライバシーとアクセス負荷**: 分類は端末内の規則だけで行い、商品情報を外部へ送らない。診断ログ・データ移行 ZIP・分類改善用 JSON にトークン、Cookie、ローカルパス、R-18 本文、クエリを含めない。BOOTH へのページ巡回・公開 JSON 取得は並列化せず、設定された間隔と 429 / 503 の停止規則を守る。
+- **プライバシーとアクセス負荷**: 分類は端末内の規則だけで行い、商品情報を外部へ送らない。診断ログ・分類改善用 JSON にトークン、Cookie、ローカルパス、R-18 本文、クエリを含めない。BOOTH へのページ巡回・公開 JSON 取得は並列化せず、設定された間隔と 429 / 503 の停止規則を守る。
 
 ## アーキテクチャと実装の契約
 
 - **責務の分離**: フロントエンド（React + TypeScript）、ブラウザ拡張、Unity エディタ拡張（C#）は表示と操作の薄い層に留め、インポート・正規化・名前解決・分類・ファイル突合・Unity 導入判定・SQLite 操作の業務規則は Rust に一元化する（`npm run dev` 用の `src/preview/` はブラウザ確認用の見本であり、実機検証の代替にはしない）。
-- **データベースとスキーマ移行**: アプリデータは `library.sqlite`（`rusqlite` bundled、`tauri-plugin-sql` 不使用）、再生成可能な Unity パッケージ索引はローカルデータの `unity-index.sqlite` に分離する。`library.sqlite` の構造を変えるときは必ず新しいマイグレーションを足して `db::SCHEMA_VERSION`（現在 17）を同じ番号に上げる（`SCHEMA` 定数の書き換えだけでは既存 DB に反映されない）。`db` モジュールは `src-tauri/src/db/` 配下に分野別分割を維持し、変更系は `&mut Connection`、起動時の初期投入（`finish_open`）は 1 トランザクションで行う。
+- **データベースとスキーマ移行**: アプリデータは `library.sqlite`（`rusqlite` bundled、`tauri-plugin-sql` 不使用）、再生成可能な Unity パッケージ索引はローカルデータの `unity-index.sqlite` に分離する。`library.sqlite` の構造を変えるときは必ず新しいマイグレーションを足して `db::SCHEMA_VERSION`（現在 18）を同じ番号に上げる（`SCHEMA` 定数の書き換えだけでは既存 DB に反映されない）。`db` モジュールは `src-tauri/src/db/` 配下に分野別分割を維持し、変更系は `&mut Connection`、起動時の初期投入（`finish_open`）は 1 トランザクションで行う。
 - **非同期・ロック・WebView2 の制約**: DB の `MutexGuard` を `.await` の間や重い I/O・ウィンドウ生成中に保持しない。DB を読むだけのコマンドは `#[tauri::command(async)]` にして UI スレッドの停止を防ぐ。Windows の WebView2 は同期 IPC コールバック内でウィンドウを作ると応答不能になるため、ブラウザ窓の生成・操作は非同期コマンドから UI スレッドへディスパッチする。ネイティブ子 WebView は HTML より前面に描かれるため、メニューやダイアログが重なる間は矩形判定（`BROWSER_PANEL_COVER_SELECTORS`）で隠す。
 - **設定・確認・進捗・エラー文言**: 設定変更は `update_settings` で変更分だけを直列送信（`inSettingsOrder`）する。確認ダイアログは `window.confirm` を直接呼ばず `src/confirm.ts` の `confirmAction` を `await` する（Tauri 環境で Promise 化されるため）。長時間ジョブの進捗は `ProgressGuard` で終了まで保証し、件数（`current / total`）を含める。エラー文言は利用者に伝わる日本語で返す。
 - **Unity 連携の安全境界**: プロジェクトフォルダには原則書き込まない（利用者操作による `Packages/manifest.json` への同梱エディタ拡張参照追加のみ例外）。プロジェクト起動は `ProjectVersion.txt` と完全一致する版の Unity のみで行う（意図しないプロジェクト変換を防ぐため）。導入済み判定は GUID（単体ファイル zip は名前＋サイズ）の一致に基づき、渡した履歴だけで導入済みにしない。

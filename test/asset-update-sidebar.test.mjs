@@ -25,9 +25,9 @@ const status = (rows, extra = {}) => ({
 
 test("the settings section is labelled アセットの更新 and the sidebar button sits above the account pill", () => {
   const nav = readFileSync("src/settingsNav.ts", "utf8");
-  assert.match(nav, /id: "settings-asset-updates", label: "アセットの更新"/, "nav label");
+  assert.match(nav, /\["settings-asset-updates",\s*"settings-library"\]/, "nav mapping");
   const section = readFileSync("src/components/AssetUpdates.tsx", "utf8");
-  assert.match(section, /<h2>アセットの更新<\/h2>/, "section heading");
+  assert.match(section, /<h3 className="settings-subhead">アセットの更新<\/h3>/, "section heading");
   const app = readFileSync("src/App.tsx", "utf8");
   const buttonAt = app.indexOf("<SidebarAssetUpdateButton");
   const accountAt = app.indexOf("<AccountPill");

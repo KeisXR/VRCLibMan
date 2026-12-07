@@ -182,11 +182,30 @@ a:hover { text-decoration: underline; }
 .rail nav {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 0;
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+.nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.nav-group + .nav-group {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--divider);
+}
+.nav-group-label {
+  padding: 0 12px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--faint);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  overflow: hidden;
 }
 .resize-separator {
   width: 6px;
@@ -524,7 +543,8 @@ a.drag-over {
 .rail.collapsed { padding: var(--space-5) var(--space-2); gap: var(--space-4); }
 .rail.collapsed .brand { flex-direction: column; justify-content: center; gap: var(--space-2); padding: 0; }
 .rail.collapsed nav { padding: var(--space-1); }
-.rail.collapsed .nav-link { justify-content: center; padding: 8px 0; }
+.rail.collapsed .nav-group-label { display: none; }
+.rail.collapsed .nav-link { justify-content: center; padding: 7px 0; }
 .rail.collapsed .brand-wordmark,
 .rail.collapsed .nav-label,
 .rail.collapsed .count:not(.nav-log-count),
@@ -2295,7 +2315,8 @@ details.generic summary { cursor: pointer; color: var(--text-secondary); }
 .setting-copy { padding-top: 6px; }
 .setting-label-line { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
 /* 節へ移るとき（anchorScroll.ts）、上部の sticky の帯（通知・進捗）の下に見出しが隠れないようにする。 */
-.settings-section { scroll-margin-top: calc(var(--topbar-height, 8px) + 12px); }
+.settings-section,
+.settings-subsection { scroll-margin-top: calc(var(--topbar-height, 8px) + 12px); }
 
 /* 設定画面。カテゴリはアセットのジャンル列と同じ 2 本目の列（.genre-rail.settings-rail、App.tsx）に置き、
    本文はほかの画面と同じ地のまま、選んだ 1 カテゴリだけを出す。列が入らない狭い窓だけ、本文の上に帯（.settings-nav-pane）を出す。 */
@@ -2357,6 +2378,8 @@ details.generic summary { cursor: pointer; color: var(--text-secondary); }
   color: var(--text-secondary);
 }
 :is(.settings-page, .import-page) .settings-section > header + .settings-subhead { margin-top: 16px; }
+:is(.settings-page, .import-page) .settings-section > header + .settings-subsection > .settings-subhead:first-child { margin-top: 16px; }
+.settings-subsection-note { margin: 2px 0 6px; color: var(--text-note); font-size: 13px; line-height: 1.55; }
 :is(.settings-page, .import-page) .setting-row {
   grid-template-columns: minmax(0, 1fr) auto;
   gap: var(--space-5);
@@ -2474,6 +2497,16 @@ details.generic summary { cursor: pointer; color: var(--text-secondary); }
   border-radius: var(--radius-control);
   box-shadow: none;
 }
+.settings-page .debug-section {
+  margin-top: 24px;
+  border-top: 1px solid var(--line);
+}
+.settings-page .debug-section > summary {
+  padding: 16px 10px 14px;
+  margin: 0 -10px;
+}
+.settings-page .debug-section > summary .debug-summary-title { font-size: 14px; font-weight: 600; }
+.settings-page .debug-section > summary .debug-summary-help { color: var(--text-note); }
 .settings-sub-panel {
   margin: 2px 0 6px 4px;
   padding-left: 16px;
@@ -3924,7 +3957,16 @@ a.chip:hover { color: var(--text); }
 /* ==== カテゴリ B: 導線・情報アーキテクチャ改善のスタイル ==== */
 .nav-item-slot { display: flex; flex-direction: column; }
 .nav-sep { height: 1px; margin: 4px 10px; background: var(--line); }
-.rail.collapsed .nav-sep { margin: 4px 6px; }
+.nav-group-label {
+  padding: 4px 12px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--faint);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.rail.collapsed .nav-sep { margin: 2px 6px; }
 @media (max-height: 680px) {
   .rail { gap: var(--space-3); padding-top: var(--space-3); padding-bottom: var(--space-3); }
   .rail .nav-link { padding: 6px 10px; }
