@@ -312,8 +312,8 @@ test("Category A interactive and layout verification in real Chromium", { timeou
         await api.updateSettings({ backgroundMode: true, launchAtLogin: true });
       })()`);
       await page("Page.navigate", { url: `${baseUrl}/?browser=1#/settings` });
-      await waitFor("[...document.querySelectorAll('button')].some(b => b.textContent.includes('アプリ情報とデータ'))", "settings loaded");
-      await evaluate("[...document.querySelectorAll('button')].find(b => b.textContent.includes('アプリ情報とデータ')).click()");
+      await waitFor("[...document.querySelectorAll('button')].some(b => b.textContent.includes('アプリ情報'))", "settings loaded");
+      await evaluate("[...document.querySelectorAll('button')].find(b => b.textContent.includes('アプリ情報')).click()");
       await waitFor("[...document.querySelectorAll('button')].some(b => b.textContent === 'セットアップを再表示')", "reopen setup button");
       await evaluate("[...document.querySelectorAll('button')].find(b => b.textContent === 'セットアップを再表示').click()");
       await waitFor("!!document.querySelector('.setup-screen')", "setup screen reopened");
