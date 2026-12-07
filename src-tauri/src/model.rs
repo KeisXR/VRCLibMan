@@ -346,10 +346,6 @@ pub struct Settings {
     pub right_panel_tabs: String,
     pub check_update_on_startup: bool,
     pub ui_update_dismissed_version: String,
-    /// Read-only. Created once on first start, and never in a settings patch.
-    pub device_id: String,
-    /// Shown to other devices. Defaults to the OS host name.
-    pub device_name: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -432,7 +428,6 @@ pub struct SettingsPatch {
     pub right_panel_tabs: Option<String>,
     pub check_update_on_startup: Option<bool>,
     pub ui_update_dismissed_version: Option<String>,
-    pub device_name: Option<String>,
 }
 
 impl SettingsPatch {

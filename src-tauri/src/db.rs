@@ -245,7 +245,7 @@ fn note_unavailable(connection: &Connection, booth_id: &str) -> Result<(), Strin
     if locked == 0 {
         delete_links(connection, booth_id)?;
     }
-    crate::sync_meta::touch_product(connection, booth_id)
+    Ok(())
 }
 
 fn close_unavailable_products(connection: &Connection) -> Result<(), String> {

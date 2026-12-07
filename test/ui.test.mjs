@@ -356,7 +356,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       assert.ok(nav.querySelector('input[type="search"][aria-label="設定を検索"]'), "the settings search sits in the column");
       assert.equal(document.querySelector(".settings-page .settings-nav"), null, "no second list inside the page while the column fits");
       const buttons = [...nav.querySelectorAll("button[data-target]")];
-      assert.deepEqual(buttons.map((node) => node.textContent), ["ライブラリ", "BOOTH", "アセットの更新", "Unity", "起動と常駐", "デザイン", "対応表を編集", "アプリ情報とデータ", "デバッグ"]);
+      assert.deepEqual(buttons.map((node) => node.textContent), ["一般", "ライブラリ", "BOOTH", "Unity", "AI エージェント", "対応表", "アプリ情報"]);
       // 帯があふれたときだけ出る端のボタンは、キーボードの順番に入らない。
       for (const more of nav.querySelectorAll(".settings-nav-more")) assert.equal(more.getAttribute("tabindex"), "-1");
       for (const node of buttons) {
@@ -366,28 +366,29 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       }
       for (const id of ["settings-unity", "settings-design", "settings-asset-updates", "settings-app-update"]) assert.ok(document.getElementById(id), `anchor kept: ${id}`);
       assert.equal(nav.querySelectorAll("[aria-current]").length, 1);
-      assert.equal(document.getElementById("settings-library").hidden, false, "initial category is visible");
+      assert.equal(document.getElementById("settings-general").hidden, false, "initial category is visible");
       assert.equal(document.getElementById("settings-unity").hidden, true, "inactive categories stay hidden");
       const debug = document.getElementById("settings-debug");
-      assert.equal(debug.tagName, "SECTION");
+      assert.equal(debug.tagName, "DETAILS");
+      assert.ok(!debug.hasAttribute("open"));
+      assert.ok(document.getElementById("settings-data").contains(debug), "debug lives under app info");
       for (const name of ["初期データを追加", "対応表を再適用"]) {
         assert.ok(button(name, debug), `maintenance lives in debug: ${name}`);
-        assert.equal(button(name, document.getElementById("settings-data")), undefined);
       }
       // セットアップのやり直しは、デバッグではなくアプリ情報の「使い方」に置く。
       assert.ok(button("セットアップを再表示", document.getElementById("settings-help")?.closest(".settings-section")));
       assert.equal(button("セットアップを再表示", debug), undefined);
-      await click(buttons.find((node) => node.textContent === "デバッグ"));
-      assert.equal(debug.hidden, false, "selecting debug shows it");
-      assert.equal(document.getElementById("settings-library").hidden, true, "previous category hides");
-      assert.equal(nav.querySelector("[aria-current]").textContent, "デバッグ");
+      await click(buttons.find((node) => node.textContent === "アプリ情報"));
+      assert.equal(document.getElementById("settings-data").hidden, false, "selecting app info shows it");
+      assert.equal(document.getElementById("settings-general").hidden, true, "previous category hides");
+      assert.equal(nav.querySelector("[aria-current]").textContent, "アプリ情報");
     });
 
     await t.test("an unsaved knowledge draft asks before any hash change and stays when cancelled", async () => {
       await route("#/settings");
       await wait(() => document.querySelector(".settings-rail button[data-target]"));
       const nav = document.querySelector(".settings-rail");
-      await click([...nav.querySelectorAll("button[data-target]")].find((node) => node.textContent === "対応表を編集"));
+      await click([...nav.querySelectorAll("button[data-target]")].find((node) => node.textContent === "対応表"));
       const section = () => document.getElementById("settings-knowledge");
       await wait(() => section() && !section().hidden && section().querySelector(".knowledge-editor label.field input"));
       const nameInput = () => section().querySelector(".knowledge-editor label.field input");
@@ -573,9 +574,10 @@ test("setup, import and version flows with synthetic local data", async (t) => {
 
     await t.test("debug export copies classification feedback without secrets", async () => {
       await route("#/settings");
-      await wait(() => document.querySelector("section.debug-section"));
-      const details = document.querySelector("section.debug-section");
-      assert.ok(details.querySelector("header h2").textContent.includes("デバッグ"));
+      await wait(() => document.querySelector("details.debug-section"));
+      const details = document.querySelector("details.debug-section");
+      assert.equal(details.hasAttribute("open"), false);
+      assert.ok(details.querySelector("summary").textContent.includes("デバッグ"));
       assert.ok(button("分類改善用データを書き出す", details));
       assert.ok(button("クリップボードにコピー", details));
       const scope = details.querySelector(".scope-choices");
@@ -1138,7 +1140,12 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       assert.equal(toggle().getAttribute("aria-expanded"), "true");
       assert.equal(toggle().getAttribute("aria-label"), "サイドバーを閉じる");
       assert.equal(toggle().getAttribute("aria-controls"), rail().querySelector("nav").id);
-      assert.ok(links().length >= 6);
+      assert.equal(links().length, 8);
+      assert.equal(rail().querySelector('a[href="#/search"]'), null, "expanded sidebar uses the top search box instead of a duplicate link");
+      assert.deepEqual(
+        [...rail().querySelectorAll(".nav-group-label")].map((node) => node.textContent),
+        ["ライブラリ", "作業・記録", "管理"],
+      );
       for (const link of links()) {
         assert.equal(link.querySelector("svg.nav-icon")?.getAttribute("aria-hidden"), "true");
         assert.ok(link.querySelector(".nav-label").textContent.trim());
@@ -1158,6 +1165,8 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       await wait(async () => (await api.settings()).uiRailCollapsed === true);
       assert.match(document.querySelector(".app-shell").getAttribute("style") ?? "", /grid-template-columns:\s*60px 6px/);
       // Labels stay in the DOM as the links' names and appear as tooltips.
+      assert.equal(links().length, 9);
+      assert.equal(rail().querySelector('a[href="#/search"]')?.getAttribute("title"), "検索");
       const assets = rail().querySelector('a[href="#/assets"]');
       assert.equal(assets.querySelector(".nav-label").textContent, "アセット");
       assert.equal(assets.getAttribute("title"), "アセット");

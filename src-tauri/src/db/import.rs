@@ -203,7 +203,6 @@ pub(super) fn upsert(
                     ],
                 )
                 .sql()?;
-            crate::sync_meta::touch_product(connection, &existing.booth_id)?;
             return finish_upsert(connection, incoming, Upsert::Updated);
         }
         if description_changed {
@@ -237,7 +236,6 @@ pub(super) fn upsert(
             if !existing.links_locked {
                 delete_links(connection, &existing.booth_id)?;
             }
-            crate::sync_meta::touch_product(connection, &existing.booth_id)?;
         } else {
             connection
                 .execute(

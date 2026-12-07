@@ -50,7 +50,6 @@ pub(crate) fn save_avatar(
             params![id, display, base, to_json(&aliases)?, builtin, notes],
         )
         .sql()?;
-    crate::sync_meta::touch_avatar(connection, &id)?;
     reresolve_after_edit(connection)?;
     Ok(id)
 }
@@ -151,7 +150,7 @@ pub(crate) fn delete_base_body(connection: &Connection, id: &str) -> Result<(), 
     if rows == 0 {
         return Err("素体が見つかりません".into());
     }
-    crate::sync_meta::reconcile_all(connection)
+    Ok(())
 }
 
 /// Links move before the re-resolve, so the log has to start before they do.

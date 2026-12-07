@@ -29,7 +29,7 @@ const nextFrame = (run: () => void) => {
 
 /** 節や見出しは上端に、行や開閉の欄は表示域の中ほどに寄せる。 */
 export function jumpBlock(node: Element): ScrollLogicalPosition {
-  return node.matches("section, h1, h2, h3, .settings-section") ? "start" : "center";
+  return node.matches("section, h1, h2, h3, .settings-section, .settings-subsection") ? "start" : "center";
 }
 
 /** 枠で示す要素。設定の行の中なら行全体、見出しならその節。 */

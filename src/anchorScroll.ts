@@ -81,8 +81,10 @@ export function scrollToAnchor(id: string, { smooth = false, timeoutMs = 3000 } 
 
 /** 設定の節の id。他の画面からの移動先なので、設定画面の節の id と同じにする（AGENTS.md）。 */
 export type SettingsSectionId =
+  | "settings-general"
   | "settings-library"
   | "settings-unity"
+  | "settings-ai-agent"
   | "settings-startup"
   | "settings-design"
   | "settings-asset-updates"

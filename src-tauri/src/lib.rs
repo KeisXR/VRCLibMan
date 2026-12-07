@@ -56,8 +56,6 @@ mod resolve;
 mod retired_classifier;
 mod scan;
 mod search;
-mod sync_export;
-mod sync_meta;
 mod thumb;
 mod unity;
 mod unity_bridge;
@@ -340,8 +338,6 @@ pub fn run() {
             commands::register_owned_body,
             commands::classification_feedback,
             commands::save_classification_feedback,
-            commands::sync_export_json,
-            commands::save_sync_export,
             commands::attach_product_to_avatar,
             commands::link_file,
             commands::save_avatar,

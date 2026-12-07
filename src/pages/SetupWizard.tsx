@@ -602,7 +602,7 @@ export function SetupWizard({
               自動整理すると、アプリや拡張で自分でダウンロードしたファイルを、ダウンロードフォルダからこのフォルダの商品 ID 別のフォルダへ移します。ほかのファイルは移動しません。
               {browserEnabled ? "置いたままにすると、商品カードの「ダウンロード」は使えません。" : ""}
             </p>
-            <p className="meta">設定の「ライブラリとダウンロード」で、あとから変更できます。「あとで設定する」を選ぶと、何も変えずに次へ進みます。</p>
+            <p className="meta">設定の「ライブラリ」で、あとから変更できます。「あとで設定する」を選ぶと、何も変えずに次へ進みます。</p>
             {message && <p className="note-strong error-text" role="alert">{message}</p>}
             <div className="row-actions setup-actions">
               <button className="button secondary" type="button" onClick={() => guide("manual")}>戻る</button>
@@ -617,7 +617,7 @@ export function SetupWizard({
         )}
         {step === "presence" && (
           <>
-            <p>最後に、ウィンドウを閉じたときの動作と自動起動を選びます。使い方ガイドとセットアップのやり直しは、あとから「設定 → アプリ情報とデータ → 使い方」で開けます。</p>
+            <p>最後に、ウィンドウを閉じたときの動作と自動起動を選びます。使い方ガイドとセットアップのやり直しは、あとから「設定 → アプリ情報 → 使い方」で開けます。</p>
             <p>ウィンドウを閉じたとき</p>
             <div className="segment-control" role="group" aria-label="ウィンドウを閉じたときの動作">
               <button

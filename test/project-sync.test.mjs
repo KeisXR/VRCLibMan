@@ -505,8 +505,8 @@ test("the settings switch shows no error after the page was left", async () => {
   }
 });
 
-test("the feature stays apart from the projects page and the existing data migration", () => {
-  for (const file of ["src/pages/ProjectsPage.tsx", "src/pages/ProjectDetailPage.tsx", "src/components/UnityProjects.tsx", "src/components/SyncExportSettings.tsx", "src/components/RemoteSyncReport.tsx"]) {
+test("the feature stays apart from the projects page and remote sync", () => {
+  for (const file of ["src/pages/ProjectsPage.tsx", "src/pages/ProjectDetailPage.tsx", "src/components/UnityProjects.tsx", "src/components/RemoteSyncReport.tsx"]) {
     assert.doesNotMatch(readFileSync(file, "utf8"), /projectSync|project_sync|ProjectSync/, file);
   }
   const page = readFileSync("src/pages/ProjectSyncPage.tsx", "utf8");

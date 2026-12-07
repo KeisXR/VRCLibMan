@@ -85,6 +85,20 @@ test("item page returns only the main product and keeps the body note", () => {
   assert.match(products[0].thumbnailUrl, /\/c\/150x150\//);
 });
 
+test("shop subdomain item page does not take the shop header as the title", () => {
+  const html = `<!doctype html><body>
+    <h1 class="booth-title"><a class="head-image-anchor" href="/"><div class="shop-name"><span class="shop-name-label display_title">架空ショップ</span></div></a></h1>
+    <h2 class="font-bold leading-[32px] m-0 text-[24px] break-all">架空のメニュー整理ツール</h2>
+    <section class="shop__text"><h2>使い方</h2><p>インポートするだけです。</p></section>
+    <div id="more_items"><h2 class="item-name">おすすめの別商品</h2></div>
+  </body>`;
+  const { document } = parseHTML(html);
+  const products = extractPage(document, "https://sample.booth.pm/items/9322268");
+  assert.equal(products.length, 1);
+  assert.equal(products[0].title, "架空のメニュー整理ツール");
+  assert.equal(products[0].shop, "架空ショップ");
+});
+
 test("library page uses item thumbnails and ignores stray links", () => {
   const { document } = parseHTML(LIBRARY_HTML);
   const products = extractPage(document, "https://booth.pm/library");

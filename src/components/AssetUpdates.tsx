@@ -129,16 +129,9 @@ export function AssetUpdates({ hidden = false }: { hidden?: boolean }) {
   const summary = useMemo(() => assetUpdateListSummary(status), [status]);
   const enabledCount = useMemo(() => status?.rows.filter((r) => r.enabled).length ?? 0, [status?.rows]);
   return (
-    <section
-      className="settings-section"
-      id="settings-asset-updates"
-      data-settings-category="settings-asset-updates"
-      hidden={hidden}
-    >
-      <header>
-        <h2>アセットの更新</h2>
-        <p>公開情報を比較して変更を確認します。有料ファイルの更新や、同じ名前・番号のファイル差し替えは検出できません。</p>
-      </header>
+    <div className="settings-subsection" id="settings-asset-updates">
+      <h3 className="settings-subhead">アセットの更新</h3>
+      <p className="settings-subsection-note">公開情報を比較して変更を確認します。有料ファイルの更新や、同じ名前・番号のファイル差し替えは検出できません。</p>
       <SettingRow
         id="settings-asset-updates-all"
         label="全商品をまとめて確認対象にする"
@@ -264,6 +257,6 @@ export function AssetUpdates({ hidden = false }: { hidden?: boolean }) {
         <p>自動確認をオフにすると、次からの確認は行いません。実行中の確認は、その時点で始まっていた通信だけ完了することがあります。</p>
         <p>ログインや年齢確認が必要な商品は、確認できなかったものとして扱います。BOOTH に届かなかったときは、自動確認を1時間以上あけてから続けます。</p>
       </details>
-    </section>
+    </div>
   );
 }

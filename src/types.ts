@@ -340,28 +340,6 @@ export interface Settings {
   rightPanelTabs: string;
   checkUpdateOnStartup: boolean;
   uiUpdateDismissedVersion: string;
-  /** 初回起動で作る端末 ID。変更しない。 */
-  deviceId: string;
-  /** データ移行のファイルに記録する端末名。既定は OS のホスト名。 */
-  deviceName: string;
-}
-
-export interface SyncCounts {
-  products: number;
-  links: number;
-  avatars: number;
-  fileLinks: number;
-  config: number;
-  /** パッケージに実際に入れた画像の数。 */
-  thumbnails: number;
-  heroImages: number;
-  /** 購入履歴の注文と商品の数。 */
-  purchaseOrders: number;
-  purchaseItems: number;
-}
-
-export interface SyncExportReport {
-  counts: SyncCounts;
 }
 
 export interface RemoteSyncStatus {

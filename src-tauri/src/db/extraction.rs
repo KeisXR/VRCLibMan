@@ -256,14 +256,7 @@ pub(super) fn apply_extraction_inner(
     .sql()?;
     if !existing.links_locked {
         replace_links(&tx, booth_id, &output.avatar_ids, "extracted")?;
-        for draft in &output.created_avatars {
-            crate::sync_meta::touch_avatar(&tx, &draft.id)?;
-        }
-        for (avatar_id, _) in &output.readings {
-            crate::sync_meta::touch_avatar(&tx, avatar_id)?;
-        }
     }
-    crate::sync_meta::touch_product(&tx, booth_id)?;
     tx.commit().sql()?;
     // Resolution records an owned-<booth id> placeholder and source "extracted"
     // without setting avatars.owned. Settle afterwards so a later reclassify
@@ -550,7 +543,6 @@ pub(super) fn reresolve_products(connection: &mut Connection) -> Result<u32, Str
         [],
     )
     .sql()?;
-    crate::sync_meta::reconcile_all(&tx)?;
     tx.commit().sql()?;
     Ok(processed)
 }

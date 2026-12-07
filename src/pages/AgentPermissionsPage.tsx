@@ -83,7 +83,7 @@ export function AgentPermissionsPage() {
           href="#/settings"
           onClick={(event) => {
             event.preventDefault();
-            openSettingsSection("settings-unity");
+            openSettingsSection("settings-ai-agent");
           }}
         >
           設定へ戻る
@@ -111,7 +111,7 @@ export function AgentPermissionsPage() {
         <div className="settings-layout">
           {nav?.bar && (
             <SettingsNav
-              active="settings-unity"
+              active="settings-ai-agent"
               onSelect={nav.select}
               query={nav.query}
               onQueryChange={nav.setQuery}

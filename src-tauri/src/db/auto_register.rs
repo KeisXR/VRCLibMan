@@ -69,7 +69,6 @@ pub(super) fn auto_register(
                     [id],
                 )
                 .sql()?;
-            crate::sync_meta::touch_product(connection, id)?;
         }
         set_setting(connection, &seen, "1")?;
     }

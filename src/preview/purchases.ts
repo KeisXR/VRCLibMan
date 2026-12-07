@@ -527,33 +527,3 @@ export async function previewPurchaseDispatch(
       return { handled: false };
   }
 }
-
-/** データ移行の見本に入れる購入履歴。 */
-export function previewPurchaseExport(): { purchases: unknown; orders: number; items: number } {
-  const names = new Map(state.labels.map((label) => [label.id, label.name]));
-  const orders = [...state.orders]
-    .sort((a, b) => a.orderId.length - b.orderId.length || a.orderId.localeCompare(b.orderId))
-    .map((order) => ({
-      orderId: order.orderId,
-      orderedAt: order.orderedAt,
-      totalYen: order.totalYen,
-      gift: gift(order),
-      giftDetected: order.giftDetected,
-      giftOverride: order.giftOverride,
-      detailRead: order.detailRead,
-      items: order.items.map((item) => ({
-        boothId: item.sample.boothId,
-        name: item.sample.name,
-        shop: item.sample.shop,
-        priceYen: item.sample.priceYen,
-        boostYen: item.sample.boostYen,
-        quantity: 1,
-        labels: item.labelIds.map((id) => names.get(id) ?? "").filter(Boolean).sort(),
-      })),
-    }));
-  return {
-    purchases: { showPrices: state.showPrices, labels: labels().map((label) => label.name), orders },
-    orders: orders.length,
-    items: orders.reduce((sum, order) => sum + order.items.length, 0),
-  };
-}

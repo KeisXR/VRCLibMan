@@ -8,7 +8,7 @@ import { SettingRow } from "./SettingRow";
 import { AgentClients } from "./AgentClients";
 import { confirmAction } from "../confirm";
 
-/** 設定の「Unity」節の中の「AI エージェント連携」。Unity を操作中の AI エージェントと連携する。 */
+/** 設定の「AI エージェント」節。Unity を操作中の AI エージェントと連携する。 */
 export function AgentSettings({ onNotify, onFail }: { onNotify: (message: string, action?: undefined, options?: NotifyOptions) => void; onFail: (message: string) => void }) {
   const [status, setStatus] = useState<McpStatus | null>(null);
   const [busy, setBusy] = useState(false);
@@ -47,7 +47,7 @@ export function AgentSettings({ onNotify, onFail }: { onNotify: (message: string
   return (
     <>
       <SettingRow
-        id="settings-ai-agent"
+        id="settings-ai-agent-enable"
         label="AI エージェント連携"
         badge={<span className="badge">ローカルのみ</span>}
         help="Unity を操作中の AI エージェント（Claude Code、Cursor など）と連携します。読み取り・ダウンロード・Unity へのインポート・R-18 の扱いは、権限画面で個別に許可・制限できます。"

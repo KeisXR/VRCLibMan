@@ -4,7 +4,7 @@ Unity を操作している AI エージェント（Claude Code、Cursor、そ�
 
 ## 使い方
 
-1. VRCLibMan の設定 →「Unity」→「AI エージェント連携」をオンにする。
+1. VRCLibMan の設定 →「AI エージェント」→「AI エージェント連携」をオンにする。
 2. 「AI エージェントの設定」の「コピー」を押し、エージェントの MCP サーバー設定に貼り付ける。
 
    ```json
@@ -20,7 +20,7 @@ Unity を操作している AI エージェント（Claude Code、Cursor、そ�
 
    - Claude Code: プロジェクトの `.mcp.json`。または `claude mcp add vrclibman -- "<VRCLibMan.exe のパス>" --mcp` を実行する。
    - Cursor: `.cursor/mcp.json`。
-   - Linux の AppImage は、展開先ではなく `.AppImage` ファイルそのもののパスを書く（設定画面はそのパスを出す）。
+   - Linux のセルフビルドした AppImage は、展開先ではなく `.AppImage` ファイルそのもののパスを書く（設定画面はそのパスを出す）。
 3. VRCLibMan を起動したまま、エージェントを使う。アプリが止まっているときは「VRCLibMan が起動していません」と返り、アプリは自動では起動しない。
 
 ## 仕組み
@@ -37,7 +37,7 @@ Unity を操作している AI エージェント（Claude Code、Cursor、そ�
 
 ## 権限管理
 
-設定 →「Unity」→「AI エージェント連携」の「権限を管理」（`#/settings/agent-permissions`）で、操作ごとの許可・制限を切り替える。`--mcp` は `tools/list`・`tools/call` のたびに `/mcp/capabilities` で今の権限を確かめ、許可されていないツールは一覧から外して「知らないツール」（-32602）として断る。受信口も各ルートで権限を確かめ、オフなら 403 を返す。
+設定 →「AI エージェント」の「権限を管理」（`#/settings/agent-permissions`）で、操作ごとの許可・制限を切り替える。`--mcp` は `tools/list`・`tools/call` のたびに `/mcp/capabilities` で今の権限を確かめ、許可されていないツールは一覧から外して「知らないツール」（-32602）として断る。受信口も各ルートで権限を確かめ、オフなら 403 を返す。
 
 | 権限 | 設定キー | 既定 | 対象 |
 | --- | --- | --- | --- |
@@ -85,7 +85,7 @@ Unity を操作している AI エージェント（Claude Code、Cursor、そ�
 
 ## エージェントへの設定と SKILL
 
-設定 → Unity →「AI エージェントへの登録」から、エージェントごとに設定ファイルへ書き込み、SKILL を配る。対応表と安全策は [エージェントの設定](agent-setup.md)。
+設定 → AI エージェント →「AI エージェントへの登録」から、エージェントごとに設定ファイルへ書き込み、SKILL を配る。対応表と安全策は [エージェントの設定](agent-setup.md)。
 
 ## 渡さないもの
 

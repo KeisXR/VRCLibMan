@@ -196,10 +196,6 @@ pub(crate) fn restore_product_classification(
     if changed && snapshot.links.is_none() {
         record_classification_move(&tx, &snapshot.booth_id, "restore", &from, Some(&to))?;
     }
-    crate::sync_meta::touch_product(&tx, &snapshot.booth_id)?;
-    for avatar in &snapshot.owned_avatars {
-        crate::sync_meta::touch_avatar(&tx, &avatar.id)?;
-    }
     tx.commit().sql()?;
     Ok(())
 }
@@ -228,7 +224,6 @@ pub(crate) fn unpin_product_classification(
         )
         .sql()?;
     record_classification_move(connection, booth_id, "unpin", &from, None)?;
-    crate::sync_meta::touch_product(connection, booth_id)?;
     Ok(snapshot)
 }
 
@@ -528,8 +523,6 @@ pub(crate) fn register_manual_owned_body(
         params![now_iso(), booth_id],
     )
     .sql()?;
-    crate::sync_meta::touch_product(&tx, booth_id)?;
-    crate::sync_meta::touch_avatar(&tx, &target.avatar_id)?;
     tx.commit().sql()?;
     let display_name = avatar_display(connection, &target.avatar_id)?;
     Ok(RegisterOwnedBodyResult::Registered {
@@ -574,7 +567,6 @@ pub(crate) fn attach_product_to_avatar(
         params![now_iso(), booth_id],
     )
     .sql()?;
-    crate::sync_meta::touch_product(&tx, booth_id)?;
     tx.commit().sql()?;
     Ok(())
 }
@@ -667,7 +659,6 @@ pub(crate) fn update_product(
     if let Some(choice) = &update.purchased_editions {
         crate::purchased_editions::save(&tx, &product.booth_id, choice)?;
     }
-    crate::sync_meta::touch_product(&tx, &product.booth_id)?;
     tx.commit().sql()?;
     Ok(())
 }

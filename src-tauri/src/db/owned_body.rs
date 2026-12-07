@@ -322,7 +322,6 @@ pub(super) fn protect_written_body(
             ],
         )
         .sql()?;
-    crate::sync_meta::touch_product(connection, &product.booth_id)?;
     Ok(true)
 }
 
@@ -355,8 +354,7 @@ pub(super) fn write_catalog_body(
             params![avatar_id],
         )
         .sql()?;
-    crate::sync_meta::touch_product(connection, booth_id)?;
-    crate::sync_meta::touch_avatar(connection, avatar_id)
+    Ok(())
 }
 
 pub(super) struct OwnedTarget {
@@ -610,8 +608,6 @@ pub(super) fn release_manual_owned_body(
         )
         .sql()?;
     }
-    crate::sync_meta::touch_product(&tx, &product.booth_id)?;
-    crate::sync_meta::touch_avatar(&tx, avatar_id)?;
     tx.commit().sql()?;
     Ok(snapshot)
 }
@@ -811,6 +807,5 @@ pub(super) fn save_owned_body(
     if !product.links_locked {
         replace_links(connection, booth_id, &[avatar_id.to_string()], "owned")?;
     }
-    crate::sync_meta::touch_product(connection, booth_id)?;
-    crate::sync_meta::touch_avatar(connection, avatar_id)
+    Ok(())
 }

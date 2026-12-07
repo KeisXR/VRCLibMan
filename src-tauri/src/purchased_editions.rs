@@ -504,7 +504,6 @@ pub(crate) fn merge_avatar(
         }
         // save validates the destination and removes duplicate editions after the replacement.
         save(tx, &product_id, &choice)?;
-        crate::sync_meta::touch_product(tx, &product_id)?;
     }
     Ok(())
 }
@@ -702,9 +701,6 @@ mod tests {
             .unwrap(),
             1500
         );
-        let exported = crate::sync_export::build(&mut c, "test").unwrap();
-        assert_eq!(exported.version, 4);
-        assert_eq!(exported.purchased_editions["1234"].avatar_ids, ["lime"]);
     }
     fn merge_fixture() -> Connection {
         let c = fixture();

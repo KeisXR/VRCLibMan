@@ -515,7 +515,6 @@ pub(crate) fn record_extension_download(
             ],
         )
         .sql()?;
-    crate::sync_meta::touch_file_links(connection, booth_id)?;
     let stored_id: Option<String> = connection
         .query_row(
             "SELECT downloadable_id FROM product_files WHERE booth_id = ?1 AND variation = ?2 AND filename = ?3",

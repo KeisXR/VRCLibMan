@@ -32,22 +32,22 @@ test("settings autosave handles rapid edits, stale reads, and failed saves", asy
         });
         controller.hydrate(stored, controller.ticket());
         const staleTicket = controller.ticket();
-        controller.change({ deviceName: "見本PC-A" });
+        controller.change({ libraryFolder: "C:\\LibraryA" });
         controller.change({
-          deviceName: "見本PC-B",
+          libraryFolder: "C:\\LibraryB",
           confidenceThreshold: 0.8,
         });
         controller.hydrate(initial, staleTicket);
         assert.equal(requests.length, 1);
-        assert.equal(controller.snapshot().settings.deviceName, "見本PC-B");
+        assert.equal(controller.snapshot().settings.libraryFolder, "C:\\LibraryB");
         pending.shift()();
         await tick();
         assert.equal(requests.length, 2);
-        assert.equal(controller.snapshot().settings.deviceName, "見本PC-B");
+        assert.equal(controller.snapshot().settings.libraryFolder, "C:\\LibraryB");
         assert.equal(controller.snapshot().phase, "saving");
         pending.shift()();
         await controller.flush();
-        assert.equal(stored.deviceName, "見本PC-B");
+        assert.equal(stored.libraryFolder, "C:\\LibraryB");
         assert.equal(stored.confidenceThreshold, 0.8);
         assert.equal(controller.snapshot().phase, "saved");
         controller.hydrate(initial, staleTicket);
@@ -78,21 +78,21 @@ test("settings autosave handles rapid edits, stale reads, and failed saves", asy
       async () => {
         let stored = { ...initial };
         const controller = createSettingsAutosave(async (patch) => {
-          if (patch.deviceName === "") throw new Error("端末名を入力してください");
+          if (patch.libraryFolder === "") throw new Error("ライブラリのフォルダを入力してください");
           stored = { ...stored, ...patch };
           return stored;
         });
         controller.hydrate(initial, controller.ticket());
-        controller.change({ deviceName: "", confidenceThreshold: 0.9 });
-        await assert.rejects(controller.flush(), /端末名を入力/);
+        controller.change({ libraryFolder: "", confidenceThreshold: 0.9 });
+        await assert.rejects(controller.flush(), /ライブラリのフォルダを入力/);
         assert.equal(controller.snapshot().phase, "error");
-        assert.equal(controller.snapshot().settings.deviceName, "");
+        assert.equal(controller.snapshot().settings.libraryFolder, "");
         assert.equal(stored.confidenceThreshold, initial.confidenceThreshold);
         controller.hydrate(initial, controller.ticket());
         assert.equal(controller.snapshot().settings.confidenceThreshold, 0.9);
-        controller.change({ deviceName: "見本PC-C" });
+        controller.change({ libraryFolder: "C:\\LibraryC" });
         await controller.flush();
-        assert.equal(stored.deviceName, "見本PC-C");
+        assert.equal(stored.libraryFolder, "C:\\LibraryC");
         assert.equal(stored.confidenceThreshold, 0.9);
         assert.equal(controller.snapshot().error, null);
       },

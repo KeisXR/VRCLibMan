@@ -18,8 +18,6 @@ export function createUpdaterManifest({
   const names = {
     "windows-x86_64": `VRCLibMan_${version}_x64-setup.exe`,
     "darwin-aarch64": `VRCLibMan_${version}_aarch64.app.tar.gz`,
-    "linux-x86_64-appimage": `VRCLibMan_${version}_amd64.AppImage`,
-    "linux-aarch64-appimage": `VRCLibMan_${version}_aarch64.AppImage`,
   };
   const platforms = {};
   for (const [target, name] of Object.entries(names)) {
