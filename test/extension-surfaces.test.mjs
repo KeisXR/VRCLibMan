@@ -156,6 +156,131 @@ test("the side panel keeps the filter text when the page moves the selection, an
   assert.deepEqual(h.scopes, ["kind:asset"]);
 });
 
+test("the side panel retries transient thumbnail failures, keeps avatar initials until loaded, and avoids flickering on re-render", async () => {
+  const { window } = parseHTML("<!doctype html><html><body></body></html>");
+  window.HTMLElement.prototype.scrollIntoView = () => {};
+  const observed = new Set();
+  let observerCallback = null;
+  let blobSeq = 0;
+  class TestURL extends URL {
+    static createObjectURL() { return `blob:thumb-${++blobSeq}`; }
+    static revokeObjectURL() {}
+  }
+  const fetchCounts = new Map();
+  const responses = new Map([
+    ["100001", async () => ({ ok: false, status: 502 })],
+    ["100002", async () => ({ ok: false, status: 404 })],
+    ["200001", async () => { throw new Error("network down"); }],
+  ]);
+  const context = createContext({
+    document: window.document,
+    Node: window.Node,
+    URL: TestURL,
+    Date,
+    setTimeout,
+    AbortSignal,
+    chrome: { runtime: { getManifest: () => ({ version: "0.9.8" }) } },
+    fetch: async (_url, options) => {
+      const { id } = JSON.parse(options.body);
+      fetchCounts.set(id, (fetchCounts.get(id) || 0) + 1);
+      return responses.get(id)();
+    },
+    ResizeObserver: class { observe() {} },
+    IntersectionObserver: class {
+      constructor(cb) { observerCallback = cb; }
+      observe(el) { observed.add(el); }
+      unobserve(el) { observed.delete(el); }
+    },
+  });
+  load(context, ["shared.js", "ui.js", "library.js"]);
+  const send = async (message) => {
+    if (message.type === "library-avatars") {
+      return {
+        avatars: [
+          { id: "lime", displayName: "ライム", thumbnailId: "100001", itemCount: 1 },
+          { id: "plum", displayName: "プラム", thumbnailId: "100002", itemCount: 1 },
+        ],
+        assetCount: 1,
+        worldCount: 0,
+      };
+    }
+    if (message.type === "library-items") {
+      return {
+        sections: [{
+          key: "outfit",
+          label: "衣装",
+          items: [{ boothId: "200001", title: "衣装", shop: "店", hasThumbnail: true }],
+        }],
+      };
+    }
+    return {};
+  };
+  const library = context.VrcLibManLibrary.create({
+    send,
+    getToken: () => "ABCD-2345",
+    openItem() {},
+    onScope() {},
+    getSavedScope: () => "avatar:lime",
+  });
+  window.document.body.append(library.node);
+  const flushObserver = () => {
+    const targets = [...observed];
+    if (targets.length && observerCallback) observerCallback(targets.map((target) => ({ target, isIntersecting: true })));
+  };
+  const faceOf = (name) => [...library.node.querySelectorAll("button.av")].find((button) => button.title === name).querySelector(".face");
+  const press = (name) => [...library.node.querySelectorAll("button.av")].find((button) => button.title === name).dispatchEvent(new window.Event("click"));
+
+  library.setReachable(true);
+  await ticks();
+  // Before images resolve, avatar faces show their initial.
+  assert.equal(faceOf("ライム").textContent, "ラ");
+  assert.equal(faceOf("プラム").textContent, "プ");
+  flushObserver();
+  await ticks();
+  assert.equal(fetchCounts.get("100001"), 1);
+  assert.equal(fetchCounts.get("100002"), 1);
+  assert.equal(fetchCounts.get("200001"), 1);
+  assert.equal(faceOf("ライム").textContent, "ラ");
+  assert.equal(faceOf("ライム").querySelector("img"), null);
+  assert.equal(faceOf("プラム").textContent, "プ");
+  assert.equal(library.node.querySelector(".tile .thumb img"), null);
+
+  // Recover upstream: 502 and network error retry on the next render, while 404 stays cached until refresh().
+  responses.set("100001", async () => ({ ok: true, status: 200, blob: async () => ({ type: "image/png" }) }));
+  responses.set("100002", async () => ({ ok: true, status: 200, blob: async () => ({ type: "image/png" }) }));
+  responses.set("200001", async () => ({ ok: true, status: 200, blob: async () => ({ type: "image/jpeg" }) }));
+  press("プラム");
+  await ticks();
+  flushObserver();
+  await ticks();
+  assert.equal(fetchCounts.get("100001"), 2);
+  assert.equal(fetchCounts.get("200001"), 2);
+  assert.equal(fetchCounts.get("100002"), 1);
+  assert.match(faceOf("ライム").querySelector("img").src, /^blob:/);
+  assert.equal(faceOf("ライム").textContent, "");
+  assert.equal(faceOf("プラム").textContent, "プ");
+  assert.match(library.node.querySelector(".tile .thumb img").src, /^blob:/);
+
+  // Switching back keeps the cached avatar face synchronously with no flash back to the initial.
+  press("ライム");
+  assert.match(faceOf("ライム").querySelector("img").src, /^blob:/);
+  assert.equal(faceOf("ライム").textContent, "");
+  await ticks();
+  flushObserver();
+  await ticks();
+  assert.equal(fetchCounts.get("100001"), 2);
+  assert.equal(fetchCounts.get("200001"), 2);
+
+  // Refresh clears 404 entries so missing thumbnails can be fetched again.
+  await library.refresh();
+  flushObserver();
+  await ticks();
+  assert.equal(fetchCounts.get("100002"), 2);
+  assert.match(faceOf("プラム").querySelector("img").src, /^blob:/);
+  assert.equal(fetchCounts.get("100001"), 2);
+  assert.equal(fetchCounts.get("200001"), 2);
+});
+
 test("a file button returns from 「取得中」 to 「取得」 when the browser drops the download", async () => {
   const { window } = parseHTML("<!doctype html><html><body></body></html>");
   const context = createContext({ document: window.document, Node: window.Node, URL, Date, setTimeout });

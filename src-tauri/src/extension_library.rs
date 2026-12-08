@@ -298,13 +298,28 @@ const THUMB_MAX_BYTES: u64 = 4 * 1024 * 1024;
 /// 保存済みのサムネイル。名前は商品 ID（数字だけ）から組み立て、受け取ったパスは使わない。
 /// リンクはたどらない。DB は読まない。
 pub(crate) fn thumbnail(thumbs: &Path, body: &str) -> Reply {
-    let Some(id) = serde_json::from_str::<IdBody>(body)
+    let Some(id) = parse_id(body) else {
+        return Reply::error(400, "商品IDを読めません");
+    };
+    read_saved_thumbnail(thumbs, &id).unwrap_or_else(|| Reply::error(404, "サムネイルがありません"))
+}
+
+fn parse_id(body: &str) -> Option<String> {
+    serde_json::from_str::<IdBody>(body)
         .ok()
         .map(|body| body.id)
         .filter(|id| valid_id(id))
-    else {
-        return Reply::error(400, "商品IDを読めません");
-    };
+}
+
+fn content_type_for_extension(extension: &str) -> &'static str {
+    THUMB_TYPES
+        .iter()
+        .find(|(ext, _)| *ext == extension)
+        .map(|(_, content_type)| *content_type)
+        .unwrap_or("image/jpeg")
+}
+
+fn read_saved_thumbnail(thumbs: &Path, id: &str) -> Option<Reply> {
     for (extension, content_type) in THUMB_TYPES {
         let path = thumbs.join(format!("{id}.{extension}"));
         let Ok(metadata) = std::fs::symlink_metadata(&path) else {
@@ -314,13 +329,79 @@ pub(crate) fn thumbnail(thumbs: &Path, body: &str) -> Reply {
             continue;
         }
         if let Ok(bytes) = std::fs::read(&path) {
-            return Reply::Image {
+            return Some(Reply::Image {
                 content_type,
                 bytes,
-            };
+            });
         }
     }
-    Reply::error(404, "サムネイルがありません")
+    None
+}
+
+fn thumbnail_url_for_id(connection: &Connection, id: &str) -> Result<Option<String>, String> {
+    connection
+        .query_row(
+            "SELECT thumbnail_url FROM products p
+             WHERE booth_id = ?1
+               AND thumbnail_url IS NOT NULL AND thumbnail_url != ''
+               AND NOT EXISTS(SELECT 1 FROM product_exclusions e WHERE e.booth_id = p.booth_id)",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|_| "サムネイルを読めません".to_string())
+}
+
+/// 保存済みのサムネイルを返し、手元に無いときは登録済みの `thumbnail_url` から取得して保存する。
+/// DB ロックは URL の読み取りと保存パスの記録の間だけ持ち、外部通信中は持たない。
+pub(crate) fn thumbnail_with_fetch<F>(
+    db: &std::sync::Mutex<Connection>,
+    thumbs: &Path,
+    body: &str,
+    fetch: F,
+) -> Reply
+where
+    F: FnOnce(&str) -> Result<(Vec<u8>, &'static str), String>,
+{
+    let Some(id) = parse_id(body) else {
+        return Reply::error(400, "商品IDを読めません");
+    };
+    if let Some(reply) = read_saved_thumbnail(thumbs, &id) {
+        return reply;
+    }
+    let url = {
+        let Ok(connection) = db.lock() else {
+            return Reply::error(500, "データベースをロックできません");
+        };
+        match thumbnail_url_for_id(&connection, &id) {
+            Ok(url) => url,
+            Err(error) => return Reply::error(500, &error),
+        }
+    };
+    let Some(url) = url.filter(|url| crate::thumb::is_allowed_url(url)) else {
+        return Reply::error(404, "サムネイルがありません");
+    };
+    let (bytes, extension) = match fetch(&url) {
+        Ok(fetched) => fetched,
+        Err(err) => {
+            if err.contains("(404") || err.contains("(403") || err.contains("(410") {
+                return Reply::error(404, "サムネイルがありません");
+            }
+            return Reply::error(502, "サムネイルを取得できませんでした");
+        }
+    };
+    if bytes.is_empty() || bytes.len() as u64 > THUMB_MAX_BYTES {
+        return Reply::error(502, "サムネイルを取得できませんでした");
+    }
+    if let Ok(path) = crate::thumb::save_bytes(thumbs, &id, &bytes, extension)
+        && let Ok(connection) = db.lock()
+    {
+        let _ = db::set_thumbnail_path(&connection, &id, &path);
+    }
+    Reply::Image {
+        content_type: content_type_for_extension(extension),
+        bytes,
+    }
 }
 
 #[cfg(test)]
@@ -581,5 +662,75 @@ mod tests {
                 .unwrap();
             assert_eq!(json_of(thumbnail(&thumbs, r#"{"id":"333333"}"#)).0, 404);
         }
+    }
+
+    #[test]
+    fn uncached_thumbnail_is_fetched_saved_and_reused_without_fetching_excluded_or_invalid_urls() {
+        let (dir, connection) = open();
+        connection
+            .execute_batch(
+                "UPDATE products SET thumbnail_url = 'https://booth.pximg.net/61a3b2d7/i/2000/outfit.jpg' WHERE booth_id = '2000';
+                 UPDATE products SET thumbnail_url = 'https://booth.pximg.net/61a3b2d7/i/4000/excluded.jpg' WHERE booth_id = '4000';
+                 INSERT INTO products(booth_id,title,shop,category,thumbnail_url,imported_at,updated_at) VALUES
+                   ('7000','外部URL','店','outfit','https://example.com/bad.jpg','',''),
+                   ('8000','消えた画像','店','outfit','https://booth.pximg.net/61a3b2d7/i/8000/gone.jpg','',''),
+                   ('9000','通信エラー','店','outfit','https://booth.pximg.net/61a3b2d7/i/9000/flaky.jpg','','');",
+            )
+            .unwrap();
+        let db = std::sync::Mutex::new(connection);
+        let thumbs = dir.path().join("thumbs");
+        let calls = std::cell::Cell::new(0);
+
+        let first = thumbnail_with_fetch(&db, &thumbs, r#"{"id":"2000"}"#, |url| {
+            calls.set(calls.get() + 1);
+            assert_eq!(url, "https://booth.pximg.net/61a3b2d7/i/2000/outfit.jpg");
+            Ok((b"png-image".to_vec(), "png"))
+        });
+        assert_eq!(
+            first,
+            Reply::Image {
+                content_type: "image/png",
+                bytes: b"png-image".to_vec()
+            }
+        );
+        assert_eq!(calls.get(), 1);
+        let saved_path = thumbs.join("2000.png");
+        assert!(saved_path.is_file());
+        let recorded: Option<String> = db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT thumbnail_path FROM products WHERE booth_id = '2000'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            recorded.as_deref(),
+            Some(saved_path.to_string_lossy().as_ref())
+        );
+
+        let second = thumbnail_with_fetch(&db, &thumbs, r#"{"id":"2000"}"#, |_| {
+            panic!("cached thumbnail should be read from disk without fetching")
+        });
+        assert_eq!(second, first);
+
+        // 除外済み・未登録・許可外 URL は外部へ取得に行かず 404 を返す。
+        for id in ["4000", "9999", "7000"] {
+            let reply = thumbnail_with_fetch(&db, &thumbs, &format!(r#"{{"id":"{id}"}}"#), |_| {
+                panic!("must not fetch for {id}")
+            });
+            assert_eq!(json_of(reply).0, 404, "{id}");
+        }
+
+        let gone = thumbnail_with_fetch(&db, &thumbs, r#"{"id":"8000"}"#, |_| {
+            Err("サムネイルの取得に失敗しました (404 Not Found)".into())
+        });
+        assert_eq!(json_of(gone).0, 404);
+
+        let transient = thumbnail_with_fetch(&db, &thumbs, r#"{"id":"9000"}"#, |_| {
+            Err("サムネイルを取得できません: timeout".into())
+        });
+        assert_eq!(json_of(transient).0, 502);
     }
 }

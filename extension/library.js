@@ -56,22 +56,30 @@
   function createThumbs(getToken) {
     const shared = root.VrcLibManShared;
     const cache = new Map();
+    const ready = new Map();
+    const missing = new Set();
     const queue = [];
     let active = 0;
 
     async function fetchOne(id) {
       const token = getToken();
-      if (!token) return null;
-      const response = await fetch(`${shared.LOCAL_BASE}/library/thumb`, {
-        method: "POST",
-        credentials: "omit",
-        signal: AbortSignal.timeout(8000),
-        headers: shared.localHeaders(token, chrome.runtime.getManifest().version, true),
-        body: JSON.stringify({ id }),
-      });
-      if (!response.ok) return null;
-      const blob = await response.blob();
-      return /^image\/(jpeg|png|webp|gif)$/.test(blob.type) ? URL.createObjectURL(blob) : null;
+      if (!token) return { url: null, retryable: true };
+      let response;
+      try {
+        response = await fetch(`${shared.LOCAL_BASE}/library/thumb`, {
+          method: "POST",
+          credentials: "omit",
+          signal: AbortSignal.timeout(15000),
+          headers: shared.localHeaders(token, chrome.runtime.getManifest().version, true),
+          body: JSON.stringify({ id }),
+        });
+      } catch {
+        return { url: null, retryable: true };
+      }
+      if (!response.ok) return { url: null, retryable: response.status !== 404 };
+      const blob = await response.blob().catch(() => null);
+      const url = blob && /^image\/(jpeg|png|webp|gif)$/.test(blob.type) ? URL.createObjectURL(blob) : null;
+      return { url, retryable: !url };
     }
 
     function pump() {
@@ -85,33 +93,67 @@
       }
     }
 
-    function forget(entry) {
+    function forget(entry, id) {
+      ready.delete(id);
+      missing.delete(id);
       entry.then((url) => url && URL.revokeObjectURL(url));
     }
 
+    function peek(id) {
+      return ready.get(id) || null;
+    }
+
+    function clearMissing() {
+      for (const id of missing) cache.delete(id);
+      missing.clear();
+    }
+
     function load(id) {
+      if (ready.has(id)) return Promise.resolve(ready.get(id));
+      if (missing.has(id)) return Promise.resolve(null);
       if (!cache.has(id)) {
-        cache.set(id, new Promise((resolve) => {
-          queue.push(() => fetchOne(id).catch(() => null).then(resolve));
+        const entry = new Promise((resolve) => {
+          queue.push(() =>
+            fetchOne(id)
+              .catch(() => ({ url: null, retryable: true }))
+              .then(({ url, retryable }) => {
+                if (cache.get(id) !== entry) {
+                  if (url) URL.revokeObjectURL(url);
+                  resolve(null);
+                  return;
+                }
+                if (url) {
+                  ready.set(id, url);
+                  resolve(url);
+                  return;
+                }
+                if (retryable) cache.delete(id);
+                else missing.add(id);
+                resolve(null);
+              })
+          );
           pump();
-        }));
+        });
+        cache.set(id, entry);
         // 古いものから手放す。表示済みの画像は消えない。
         while (cache.size > THUMB_KEEP) {
-          const [oldest, entry] = cache.entries().next().value;
+          const [oldest, evicted] = cache.entries().next().value;
           cache.delete(oldest);
-          forget(entry);
+          forget(evicted, oldest);
         }
       }
       return cache.get(id);
     }
 
     function clear() {
-      for (const entry of cache.values()) forget(entry);
+      for (const [id, entry] of cache.entries()) forget(entry, id);
       cache.clear();
+      ready.clear();
+      missing.clear();
       queue.length = 0;
     }
 
-    return { load, clear };
+    return { load, peek, clearMissing, clear };
   }
 
   // getSavedScope は一覧を読むたびに呼ぶ。作るときにはまだ保存値を読み込んでいないため。
@@ -210,13 +252,21 @@
       }
     }, { rootMargin: "200px" });
 
-    async function showThumb(holder) {
-      const url = await thumbs.load(holder.dataset.thumb);
-      if (url && holder.isConnected) holder.replaceChildren(h("img", { src: url, alt: "", loading: "lazy", decoding: "async" }));
+    function thumbImage(url) {
+      return h("img", { src: url, alt: "", decoding: "async" });
     }
 
-    function thumb(id, has, name = "thumb") {
-      const holder = h("span", { class: name, "aria-hidden": "true" });
+    async function showThumb(holder) {
+      const url = await thumbs.load(holder.dataset.thumb);
+      if (url && holder.isConnected) holder.replaceChildren(thumbImage(url));
+    }
+
+    function thumb(id, has, name = "thumb", fallback = "") {
+      if (has && id) {
+        const readyUrl = thumbs.peek(id);
+        if (readyUrl) return h("span", { class: name, "aria-hidden": "true" }, thumbImage(readyUrl));
+      }
+      const holder = h("span", { class: name, "aria-hidden": "true", text: fallback || undefined });
       if (has && id) {
         holder.dataset.thumb = id;
         watcher.observe(holder);
@@ -241,10 +291,9 @@
     function renderRail() {
       const pageIds = state.follow ? state.pageIds : [];
       avatarRail.replaceChildren(...orderAvatars(state.avatars, pageIds).map((avatar) => {
-        // 画像の無いアバターは、名前の最初の 1 文字を顔の代わりにする。
-        const face = avatar.thumbnailId
-          ? thumb(avatar.thumbnailId, true, "face")
-          : h("span", { class: "face", "aria-hidden": "true", text: [...String(avatar.displayName || "")][0] || "" });
+        // 画像の無いアバターや読み込み前・失敗時は、名前の最初の 1 文字を顔の代わりにする。
+        const initial = [...String(avatar.displayName || "")][0] || "";
+        const face = thumb(avatar.thumbnailId, Boolean(avatar.thumbnailId), "face", initial);
         return cell(`avatar:${avatar.id}`, face, avatar.displayName, avatar.onPage ? "このページ" : String(avatar.itemCount), avatar.onPage);
       }));
       kindRail.replaceChildren(...KINDS.map((kind) => cell(
@@ -416,6 +465,7 @@
     // アバターの並びと、今選んでいる範囲の一覧を読み直す。
     async function refresh() {
       if (!state.reachable) return;
+      thumbs.clearMissing();
       const mine = ++generation;
       const result = await send({ type: "library-avatars" });
       if (mine !== generation) return;
