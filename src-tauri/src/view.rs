@@ -742,6 +742,17 @@ pub struct PanelAvatar {
     pub item_count: u32,
 }
 
+fn has_panel_thumbnail(product: &Product) -> bool {
+    product
+        .thumbnail_path
+        .as_deref()
+        .is_some_and(|path| !path.is_empty())
+        || product
+            .thumbnail_url
+            .as_deref()
+            .is_some_and(crate::thumb::is_allowed_url)
+}
+
 fn panel_item(lookup: &Lookup<'_>, product: &Product, via_base_body: bool) -> PanelItem {
     let flag = lookup.flags.get(product.booth_id.as_str()).copied();
     PanelItem {
@@ -751,10 +762,7 @@ fn panel_item(lookup: &Lookup<'_>, product: &Product, via_base_body: bool) -> Pa
         is_adult: flag.and_then(|flag| flag.is_adult).unwrap_or(false),
         unpublished: flag.and_then(|flag| flag.unpublished).unwrap_or(false),
         via_base_body,
-        has_thumbnail: product
-            .thumbnail_path
-            .as_deref()
-            .is_some_and(|path| !path.is_empty()),
+        has_thumbnail: has_panel_thumbnail(product),
     }
 }
 
@@ -812,6 +820,12 @@ pub fn panel_avatars(snapshot: &Snapshot) -> Vec<PanelAvatar> {
                         body.thumbnail_path
                             .as_deref()
                             .is_some_and(|path| !path.is_empty())
+                    })
+                    .or_else(|| {
+                        classified
+                            .owned
+                            .iter()
+                            .find(|body| has_panel_thumbnail(body))
                     })
                     .map(|body| body.booth_id.clone()),
                 item_count: classified
@@ -1458,7 +1472,13 @@ mod tests {
     fn the_side_panel_lists_an_avatar_like_its_detail_page_and_carries_no_paths() {
         let mut snapshot = with_full_sets(&sample());
         snapshot.products[0].thumbnail_path = Some("/data/thumbs/1.jpg".into());
+        snapshot.products[1].thumbnail_url =
+            Some("https://booth.pximg.net/61a3b2d7/i/2/plum.jpg".into());
+        snapshot.products[2].thumbnail_url = Some("https://example.com/blocked.jpg".into());
         snapshot.products[3].genre = Some("outfit".into());
+        snapshot.products[3].thumbnail_url =
+            Some("https://booth.pximg.net/61a3b2d7/i/4/outfit.jpg".into());
+        snapshot.products[4].thumbnail_url = Some("http://booth.pximg.net/insecure.jpg".into());
         let avatars = panel_avatars(&snapshot);
         assert_eq!(
             avatars
@@ -1471,8 +1491,12 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         let lime = avatars.iter().find(|avatar| avatar.id == "lime").unwrap();
+        let plum_avatar = avatars.iter().find(|avatar| avatar.id == "plum").unwrap();
+        let manuka = avatars.iter().find(|avatar| avatar.id == "manuka").unwrap();
         assert_eq!(lime.thumbnail_id.as_deref(), Some("1"));
         assert_eq!(lime.item_count, 1);
+        assert_eq!(plum_avatar.thumbnail_id.as_deref(), Some("2"));
+        assert_eq!(manuka.thumbnail_id, None);
 
         let sections = panel_avatar_sections(&snapshot, "lime").unwrap();
         let keys: Vec<&str> = sections
@@ -1482,6 +1506,8 @@ mod tests {
         assert_eq!(keys, ["avatar", "outfit", "generic"]);
         assert_eq!(sections[1].label, "衣装");
         assert!(sections[0].items[0].has_thumbnail && !sections[1].items[0].via_base_body);
+        assert!(sections[1].items[0].has_thumbnail);
+        assert!(!sections[2].items[0].has_thumbnail);
         // The shared body lists the same outfit on the sibling, marked as coming through the body.
         let plum = panel_avatar_sections(&snapshot, "plum").unwrap();
         assert!(
@@ -1492,9 +1518,15 @@ mod tests {
                 .via_base_body
         );
         assert!(panel_avatar_sections(&snapshot, "nobody").is_none());
+        let avatars_json = serde_json::to_string(&avatars).unwrap();
         let json = serde_json::to_string(&sections).unwrap();
         assert!(
-            !json.contains("thumbs") && !json.contains("booth.pm"),
+            !avatars_json.contains("thumbs")
+                && !avatars_json.contains("booth.pm")
+                && !avatars_json.contains("pximg.net")
+                && !json.contains("thumbs")
+                && !json.contains("booth.pm")
+                && !json.contains("pximg.net"),
             "no path or URL leaves the app"
         );
     }

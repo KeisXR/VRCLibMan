@@ -13,6 +13,8 @@ pub const AUTH_LOCK_SECS: u64 = 30;
 const MAX_BODY: usize = 16 * 1024 * 1024;
 /// サイドパネルのライブラリの問い合わせ（ID かアバター 1 つ）の本文の上限。
 const LIBRARY_BODY: usize = 4096;
+const LIBRARY_THUMB_WORKERS: usize = 4;
+const LIBRARY_THUMB_QUEUE: usize = 64;
 const TOKEN_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 /// 拡張の manifest.json の `key` から決まる ID。読み込み元のフォルダを移しても変わらないので、
 /// 固定した Origin が別でも受ける（アプリが用意したフォルダへ読み込み直したときにコードを作り直さずに済むため）。
@@ -54,14 +56,67 @@ pub fn display_token(stored: &str) -> String {
     }
 }
 
+fn thumb_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> =
+        std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(crate::thumb::download_client)
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
 pub fn start_receiver(app: AppHandle) -> Result<(), String> {
     let server = tiny_http::Server::http(bind_addr()).map_err(|err| {
         format!("拡張機能との接続を開始できません。アプリを再起動してください: {err}")
     })?;
+    let (thumb_tx, thumb_rx) = std::sync::mpsc::sync_channel::<Request>(LIBRARY_THUMB_QUEUE);
+    let thumb_rx = std::sync::Arc::new(std::sync::Mutex::new(thumb_rx));
+    for _ in 0..LIBRARY_THUMB_WORKERS {
+        let app = app.clone();
+        let thumb_rx = thumb_rx.clone();
+        std::thread::Builder::new()
+            .name("vrclibman-ext-thumb".into())
+            .spawn(move || {
+                loop {
+                    let received = {
+                        let Ok(guard) = thumb_rx.lock() else {
+                            break;
+                        };
+                        guard.recv()
+                    };
+                    let Ok(mut request) = received else {
+                        break;
+                    };
+                    let response = respond(&app, &mut request);
+                    let _ = request.respond(response);
+                }
+            })
+            .map_err(|err| {
+                format!("拡張機能との接続を開始できません。アプリを再起動してください: {err}")
+            })?;
+    }
     std::thread::Builder::new()
         .name("vrclibman-import".into())
         .spawn(move || {
             for mut request in server.incoming_requests() {
+                if request.method().as_str().eq_ignore_ascii_case("POST")
+                    && request.url().split('?').next() == Some("/library/thumb")
+                {
+                    if let Err(
+                        std::sync::mpsc::TrySendError::Full(mut request)
+                        | std::sync::mpsc::TrySendError::Disconnected(mut request),
+                    ) = thumb_tx.try_send(request)
+                    {
+                        let origin = header(&request, "Origin").map(str::to_string);
+                        discard_body(&mut request);
+                        let _ = request.respond(cors_json(
+                            origin.as_deref(),
+                            503,
+                            r#"{"error":"サムネイルの読み込みが混み合っています"}"#.into(),
+                        ));
+                    }
+                    continue;
+                }
                 // AI エージェントのダウンロードは受け取り終わるまで待つので、別のスレッドで答える。
                 // 拡張の受信を止めないため。同時に 1 件だけで、2 件目はすぐ断る。
                 if request.url().split('?').next() == Some("/mcp/download_file") {
@@ -370,11 +425,16 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
             String::new()
         };
         use crate::extension_library::{Reply, Route};
-        // サムネイルはファイルを読むだけなので、データベースのロックを取らない。
+        // サムネイルは保存済みなら DB ロックを取らず、未保存の取得時も外部通信中はロックを離す。
         let reply = if route == Route::Thumb {
-            Ok(crate::extension_library::thumbnail(
+            Ok(crate::extension_library::thumbnail_with_fetch(
+                &state.db,
                 &state.thumbs_dir,
                 &text,
+                |url| {
+                    let client = thumb_client()?;
+                    tauri::async_runtime::block_on(crate::thumb::fetch_card_image(client, url))
+                },
             ))
         } else {
             state
