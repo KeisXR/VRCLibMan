@@ -1,5 +1,30 @@
 # 検証記録
 
+## macOS 内蔵ブラウザの閲覧データ削除（ログアウト）修正（2026-12-09）
+
+対象はブランチ `fix/macos-clear-website-data`（`eb98d09` の上）。macOS 27.2.1（arm64）、Rust 1.99.1、Node v26.13.1 で確かめた。仕様は [内蔵ブラウザ](builtin-browser.md#有効にしたときの動作ログイン状態アカウント表示) と [右パネル](right-panel.md#7-os-ごとの違い)。
+
+### 変えたこと
+
+- `src-tauri/Cargo.toml` の `[target.'cfg(target_os = "macos")'.dependencies]` に `objc2-foundation` の `NSDate` / `NSSet` / `NSUUID` feature と `objc2-web-kit`（`std`, `block2`, `WKWebsiteDataStore`）を追加し、`src-tauri/Cargo.lock` を更新した（`tauri-app` の依存への `objc2-web-kit` 追加のみ）。
+- `src-tauri/src/browser.rs` の `clear_macos_data_store` で、`fetch_data_store_identifiers` による存在確認のあと、`remove_data_store` ループに入る前に `clear_macos_website_data(app).await?` を呼ぶようにした。
+- `clear_macos_website_data` はメインスレッド上で `WKWebsiteDataStore::dataStoreForIdentifier(&NSUUID::from_bytes(BOOTH_DATA_STORE_ID), mtm)` を取得し、`removeDataOfTypes_modifiedSince_completionHandler` で `allWebsiteDataTypes`（1970-01-01 以降）を削除して完了ハンドラの通知を `recv_timeout(10秒)` で待つ。
+- `logout_refuses_a_second_webview_while_the_booth_window_exists` に、`clear_macos_website_data` が `remove_data_store` より前に呼ばれることと、`removeDataOfTypes_modifiedSince_completionHandler` / `allWebsiteDataTypes` / `recv_timeout` の呼び出し・禁止呼び出し不在を検証するソース検査アサーションを追加した。
+
+### 確かめたこと
+
+- `npm run build`：`tsc && vite build` が成功（180 モジュール変換）。
+- `cargo test --manifest-path src-tauri/Cargo.toml --lib`：697 件成功、0 件失敗、7 件無視（`browser::tests::logout_refuses_a_second_webview_while_the_booth_window_exists` を含む）。
+- `cargo fmt --manifest-path src-tauri/Cargo.toml --check`：差分なし（終了コード 0）。
+- `cargo clippy --manifest-path src-tauri/Cargo.toml --lib --tests`：終了コード 0（追加・変更した `clear_macos_data_store` / `clear_macos_website_data` に警告なし。既存の警告 69 件のみ）。
+- `npm test`：484 件中 481 件成功、0 件失敗、3 件スキップ（Chromium 不在による `CHROME_PATH` 未設定の 3 件）。
+
+### 確かめていないこと（未確認）
+
+- 本番 `/Applications/VRCLibMan.app`、本番ライブラリデータ（`~/Library/Application Support/app.vrclibman.desktop`）、本番の BOOTH ログイン状態には触れていない。
+- 実機（および配布・リリースビルド）で、実際に BOOTH へログインした状態から「閲覧データを削除」を実行し、アプリを再起動せずにアカウント確認やページ表示を行っても未ログイン状態のまま復元されないこと。
+- Windows / Linux のテスト実行。
+
 ## `db.rs` の分割と、整形・テストの見直し（2026-11-20）
 
 対象はブランチ `claude/eloquent-gauss-wu42w3`。Linux のコンテナ（Ubuntu 24.04）で確かめた。
