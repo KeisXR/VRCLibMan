@@ -24,6 +24,7 @@ export function Thumb({
   return (
     <img
       className={small ? "thumb small" : "thumb"}
+      loading="lazy"
       src={src}
       alt=""
       draggable={false}

@@ -77,3 +77,45 @@ test("the main window has a content security policy that matches what the app lo
   assert.equal(/unsafe-eval|\*\s|\shttps:(\s|;|$)|\shttp:(\s|;|$)/.test(csp), false, "no scheme-wide or wildcard source");
   assert.equal(policy["style-src"].includes("'unsafe-inline'"), true, "styles only; scripts never get it");
 });
+
+// WebKit reads `loading` when `src` is attached, so `loading="lazy"` must precede `src` on Thumb.
+test("Thumb sets loading=\"lazy\" before src and keeps CSS-controlled dimensions", async () => {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  try {
+    const { Thumb } = await server.ssrLoadModule("/src/ui.tsx");
+    const url = "https://booth.pximg.net/c/300x300_a2_g5/abc/i/123456/def_base_resized.jpg";
+    for (const [props, expectedClass] of [
+      [{ path: null, url, name: "ライム" }, 'class="thumb"'],
+      [{ path: null, url, name: "ライム", small: true }, 'class="thumb small"'],
+    ]) {
+      const html = renderToStaticMarkup(createElement(Thumb, props));
+      assert.match(html, /^<img\b/);
+      assert.ok(html.includes(expectedClass), html);
+      const loadingAt = html.indexOf('loading="lazy"');
+      const srcAt = html.indexOf(`src="${url}"`);
+      assert.ok(loadingAt >= 0, `expected loading="lazy" in ${html}`);
+      assert.ok(srcAt > loadingAt, `expected loading="lazy" before src in ${html}`);
+      assert.doesNotMatch(html, /\b(width|height|decoding)=/);
+    }
+    const placeholder = renderToStaticMarkup(createElement(Thumb, { path: null, url: null, name: "ライム" }));
+    assert.equal(placeholder, '<div class="thumb placeholder">ラ</div>');
+  } finally {
+    await server.close();
+  }
+
+  const ui = readFileSync("src/ui.tsx", "utf8");
+  const thumbStart = ui.indexOf("export function Thumb(");
+  const thumbEnd = ui.indexOf("export function FileMark(");
+  assert.ok(thumbStart >= 0 && thumbEnd > thumbStart);
+  const thumbSource = ui.slice(thumbStart, thumbEnd);
+  const imgStart = thumbSource.indexOf("<img");
+  const imgEnd = thumbSource.indexOf("/>", imgStart);
+  assert.ok(imgStart >= 0 && imgEnd > imgStart);
+  const imgTag = thumbSource.slice(imgStart, imgEnd);
+  const loadingPos = imgTag.indexOf('loading="lazy"');
+  const srcPos = imgTag.indexOf("src={src}");
+  assert.ok(loadingPos >= 0 && srcPos > loadingPos, "JSX puts loading=\"lazy\" before src={src}");
+  assert.doesNotMatch(imgTag, /\b(width|height|decoding)=/);
+});

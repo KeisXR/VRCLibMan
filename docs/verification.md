@@ -1,5 +1,117 @@
 # 検証記録
 
+## macOS 実機での `about:blank` 退避後のダウンロードと遅延読み込みの確認（2026-12-09）
+
+対象はブランチ `perf/reduce-webview-memory`（`1b4d0d3`。コードは `097c6d4` と同一）と比較基準 `eb98d09`（`origin/main` v0.9.8）。Apple Silicon Mac で `npm run build` + `cargo build --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol` の埋め込みバイナリをクリーン起動して確かめた。操作の自動化には環境変数で有効にする一時的な検証口（`read_booth_account` の再実行、1 件の受け取り、メイン画面での読み取り専用スクリプト実行）をデバッグビルドにだけ足し、確認後に削除した（コミットしていない）。ライブラリへの配置・DB 更新・ログアウトは行っていない。
+
+### `about:blank` 退避後のアカウント確認と 1 件のダウンロード（フェーズ 1）
+
+- 起動時のアカウント確認は起動 +2 秒で終わり、`booth-probe` の現在 URL が `about:blank` になった。このときの `booth-probe`（`WebContent`）は Footprint `24 MB`（`WebKit Malloc` Dirty `16 MB` / Reclaimable `246 MB`）、本体 `59 MB`、メイン UI `71 MB`。
+- `about:blank` に退避した状態から 2 回目の `read_booth_account` を実行し、ログイン済みのアカウントが `378 ms` で返った。完了直後は一時的に `accounts.booth.pm` を表示し、3 秒後には再び `about:blank` に戻った。`booth-probe` は `24 MB`（`WebKit Malloc` `16 MB`）のままで、20 秒後も同じだった。
+- `about:blank` の状態のまま、ライブラリにある最も小さいファイル 1 件を `booth_cookie_header` + `receive_without_window` で一時ディレクトリへ受け取った。HTTP 成功で `10,652` バイト（DB の記録サイズと一致、zip の先頭バイト、HTML ではない）を `284 ms` で受信し、ログインページへの転送は起きなかった。受信の前後とも `booth-probe` は `about:blank` で、受信後も `24 MB` のまま。一時ディレクトリはその場で削除した。
+- 不具合は見つからなかった。
+
+### 一覧の `loading="lazy"` と高速スクロール（フェーズ 2-1）
+
+同じ条件で `eb98d09` と `097c6d4` 相当をそれぞれ起動し、アバター一覧 → アセット → 購入履歴 → 対応商品が最も多いアバター詳細（18 件）の順に移って各画面 6 秒後（スクロール前）を測り、`.app-shell .main` を 60 ms ごとに 1 画面分ずつ最下部まで送ったあと（約 4 秒後）を測った。表示域は 768 px、表示密度はコンパクト（`img.thumb` は全件 48×48）。値はメイン UI `WebContent` の Footprint で、画面遷移ごとに累積する。
+
+| 画面（`img.thumb` 数） | 読み込み済み（前） `eb98d09` / `097c6d4` | Footprint 前→後 `eb98d09` | Footprint 前→後 `097c6d4` |
+| --- | ---: | ---: | ---: |
+| アバター一覧（14） | 14 / 14 | 72 → 76 MB | 72 → 76 MB |
+| アセット（100） | 100 / 5 | 101 → 115 MB | 97 → 108 MB |
+| 購入履歴（50） | 50 / 7 | 112 → 116 MB | 105 → 113 MB |
+| アバター詳細（49） | 49 / 5 | 147 → 118 MB | 150 → 115 MB |
+
+- `097c6d4` では、画面外のサムネイルが初期表示で読み込まれず（アセット 95 件、購入履歴 43 件、アバター詳細 44 件が保留）、初期表示時の外部画像要求はアセット `5` 件（`eb98d09` は `100` 件）、購入履歴 `7` 件だった。アバター一覧は画像のあるカードが上から約 2 画面に収まるため、どちらも 14 件すべてを読み込んだ。
+- 高速スクロール中に表示域内で未読み込みだった画像は最大 1 枚で、スクロール終了から約 0.5 秒で表示域内はすべて読み込まれた。読み込み失敗は両コミットとも 0 件、スクロール中の `scrollHeight` は変わらず、サムネイルの寸法も全件 48×48 のままでレイアウトのずれはなかった。
+- アバター詳細でスクロール後も 23 件が未読み込みに残ったが、すべて閉じた「汎用」の `<details>` の中の画像だった（`eb98d09` では閉じたまま読み込まれる）。開いてスクロールすると 49 件すべてが読み込まれ、失敗は 0 件だった。
+- メモリの差は、アセットのスクロール後に `-7 MB`（`Untagged (graphics)` `11 MB` → `6.5 MB`）、購入履歴で `-3〜7 MB`、全画面を回った後で `-3 MB`（`118 MB` → `115 MB`）程度で、Footprint 全体に対しては小さい。`Owned physical footprint (graphics)` の Dirty はどちらも `28〜32 MB`（アバター詳細の表示直後は `59 MB`）で差がなかった。主な効果は画面外の外部画像要求とデコードを表示まで遅らせることにある。
+- 画像は WebKit のキャッシュが温まった状態で測ったため、読み込み待ちの時間は初回取得より短く出ている。
+- 不具合は見つからなかった。
+
+### 確かめていないこと
+
+- Windows（`WebView2`）・Linux（`WebKitGTK`）実機での動作とメモリ計測。
+- 通常密度（非コンパクト）表示と、キャッシュが空の状態での読み込み待ち時間。
+
+## macOS 実機での省メモリ計測比較（2026-12-09）
+
+Apple Silicon Mac 上で、同じ条件のクリーン起動（`npm run build` + `cargo build --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol` による埋め込みバイナリ `src-tauri/target/debug/tauri-app`）で 3 コミットの `footprint` を比較計測した。
+
+### 測定条件
+
+- ライブラリ規模：アバター `926` 件、商品 `161` 件（起動直後は初期画面の「アバター」一覧を表示）
+- 操作条件：BOOTH ログイン済み、起動後は無操作、内蔵ブラウザのタブは開かない
+- 測定時点：起動 +20 秒、起動 +90 秒（`footprint -p` の値）
+
+### クリーン起動のプロセス別メモリ比較
+
+| コミット / 状態 | 時点 | 本体 (`tauri-app`) | `WebKit.GPU` | メイン UI (`WebContent`) | `WebKit.Networking` | `booth-probe` (`WebContent`) | 合計目安 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `eb98d09`（`origin/main` v0.9.8 基準） | +20 秒 | 60 MB | 16 MB | 74 MB | 7,137 KB (約 7.0 MB) | 79 MB (`WebKit Malloc` 64 MB / Reclaimable 196 MB) | 約 236 MB |
+| `eb98d09`（`origin/main` v0.9.8 基準） | +90 秒 | 52 MB | 16 MB | 74 MB | 6,993 KB (約 6.8 MB) | 75 MB (`WebKit Malloc` 59 MB / Reclaimable 200 MB) | 約 224 MB |
+| `274fa9f`（フェーズ 1 のみ） | +20 秒 | 60 MB | 16 MB | 73 MB | 6,977 KB (約 6.8 MB) | 22 MB (`WebKit Malloc` 15 MB / Reclaimable 96 MB) | 約 178 MB |
+| `274fa9f`（フェーズ 1 のみ） | +90 秒 | 45 MB | 16 MB | 73 MB | 6,865 KB (約 6.7 MB) | 22 MB (`WebKit Malloc` 15 MB / Reclaimable 96 MB) | 約 163 MB |
+| `097c6d4`（フェーズ 1 ＋ フェーズ 2-1） | +20 秒 | 50 MB | 16 MB | 72 MB | 7,233 KB (約 7.1 MB) | 54 MB (`WebKit Malloc` 45 MB / Reclaimable 67 MB) | 約 199 MB |
+| `097c6d4`（フェーズ 1 ＋ フェーズ 2-1） | +90 秒 | 54 MB | 16 MB | 72 MB | 7,073 KB (約 6.9 MB) | 54 MB (`WebKit Malloc` 45 MB / Reclaimable 67 MB) | 約 203 MB |
+
+- **フェーズ 1（`about:blank` 退避）の効果**：
+  - `eb98d09` では `booth-probe` が +20 秒〜+90 秒で `79 MB → 75 MB`（`WebKit Malloc` Dirty + Reclaimable 合計約 `260 MB → 259 MB`）を保持したまま残った。
+  - 退避を入れた `274fa9f`・`097c6d4` では、`booth-probe` の Dirty + Reclaimable の総量が `111〜112 MB`（`eb98d09` 比で半分以下）へ縮小し、Footprint は `22 MB`（WebKit `bmalloc` の Dirty→Reclaimable 回収が進んだ場合）〜 `54 MB`（回収前）に下がった。
+  - なお、`274fa9f` の事前測定中（BOOTH ログイン直後の 2 回目確認 `11:57:55-56`）では、2 回目の `accounts.booth.pm` 確認完了と `about:blank` 再退避が成功し、その後の `booth-probe`（PID `52249`）が `30 MB`（`WebKit Malloc` 19 MB / Reclaimable 261 MB）で維持されることも実機で観測した。
+- **フェーズ 2-1（`<Thumb>` の `loading="lazy"`）の初期画面での差**：
+  - 初期画面の「アバター」一覧（926 件・無操作）でのメイン UI `WebContent` は、`eb98d09` / `274fa9f`（`74 MB` / `73 MB`、`WebKit Malloc` `34 MB`、`Owned graphics` `28 MB`、`Untagged graphics` `1.1 MB`）に対し、`097c6d4` は `72 MB`（`WebKit Malloc` `33 MB`、`Owned graphics` `28 MB`、`Untagged graphics` `816 KB`）で、初期表示単体では 1〜2 MB 差にとどまった。
+- **補足（計測開始前の長時間稼働プロセスとの違い）**：
+  - 計測前に確認した長時間稼働中の `/Applications/VRCLibMan.app`（約 561 MB：メイン UI `222 MB`、`WebKit.WebContent` 別プロセス `228 MB` 等）と比べ、クリーン起動では `eb98d09` でも約 `224〜236 MB` であり、残りの増加は長時間の画面遷移・スクロールや BOOTH 閲覧・再読み込みに伴って蓄積する分とみられる。
+
+### 未確認項目
+
+- ログイン済み状態でのアセット 1 件ダウンロード（`booth_cookie_header` 経由の実ダウンロード動作）（のちに上の節で確認済み）
+- 商品数が多い一覧（アバター詳細・アセット・購入履歴）での高速スクロール時の遅延読み込み描画とメモリ増加量の比較（のちに上の節で確認済み）
+- Windows（`WebView2`）・Linux（`WebKitGTK`）実機での動作とメモリ計測
+
+## メイン画面 `<Thumb>` の `loading="lazy"` 追加（2026-12-09）
+
+対象はブランチ `perf/reduce-webview-memory`（全 OS 共通）。macOS 上で型検査・本番ビルド・単体テスト・ヘッドレス Chrome による `npm run dev` 見本画面の確認を行った。
+
+### 変えたこと・期待効果
+
+- `src/ui.tsx` の `<Thumb>` 内の `<img>` に `loading="lazy"` を `src={src}` より前に追加した（WebKit が `src` 設定時に `loading` を参照するため）。寸法は CSS（通常 64px / `density-compact` 48px / `small` 44px）が管理するため `width` / `height` 属性は付けず、`decoding="async"` もちらつき防止と効果切り分けのため付けていない。CSP と `remoteImageUrl` の範囲は変更していない。
+- **期待効果**: 画面外のサムネイル画像のデコード・保持を遅延させ、商品数が多い一覧（アバター一覧・アバター詳細・アセット・購入履歴など）でメイン WebView の画像メモリを抑える。
+- **副次効果**: 未保存サムネイルについて、画面外にある商品の `booth.pm` / `pximg.net` への外部リクエストをスクロール表示時まで遅らせ、初期表示時の外部通信を削減する。
+
+### 確かめたこと
+
+- `npx tsc --noEmit`：エラーなし。
+- `npm run build`：成功。
+- `npm test`：485 件中 482 件成功、失敗 0、スキップ 3（実ブラウザ用の別コマンド 3 件）。`test/media.test.mjs` で `<Thumb>` の `<img>` が `loading="lazy"` を `src` より前に持ち、`width` / `height` / `decoding` を持たないこと、`.thumb` / `.thumb.small` / プレースホルダ描画を確認した。
+- `npm run dev`（`?browser=1`）をヘッドレス Chrome（1440×1000）で開き、アバター一覧（2 件）・アバター詳細（5 件）・アセット（5 件）・購入履歴（22 件）の表示・クリック・スクロールとコンソールエラー 0 件を確認した（確認後に `npm run dev` と Chrome を終了済み）。
+
+### 確かめていないこと
+
+- 実機デスクトップ WebView（`WKWebView`・`WebView2`・`WebKitGTK`）での遅延読み込みとスクロール時の描画、通常密度（非コンパクト）での見本画面表示。
+- 大量商品ライブラリでの実メモリ削減量と、クリーン起動した実機での `footprint` 計測比較（稼働中の `/Applications/VRCLibMan.app` を保護するため未実施）。
+
+## macOS 常駐 `booth-probe` の `about:blank` 退避（2026-12-09）
+
+対象はブランチ `perf/reduce-webview-memory`（`origin/main` `eb98d09` v0.9.8 ベース）。macOS（Rust 1.99.1）で単体テストと書式検査を行った。
+
+### 変えたこと
+
+- `src-tauri/src/browser.rs` に `probe_park_script`（`location.replace("about:blank")`）・`probe_load_url_counts`（`about` スキームを除外）・`park_resident_probe` を追加し、macOS 常駐の `booth-probe` が `read_booth_account` の結果を得た後（`ProbeTurn` 解放前、`Blocked` を除く全経路）に `about:blank` へ移るようにした。既存の `reload_resident_probe`・`probe_reload_script`・非常駐 OS の `drop_probe_after_account_read` 経路は変更していない。
+- `open_profile_probe` の `on_page_load` で `probe_load_url_counts(payload.url())` を通った `PageLoadEvent::Finished` だけを完了扱いとし、退避先 `about:blank` の完了で `PROBE_LOAD_GEN` / `PROBE_FINISHED_EPOCH` が進まないようにした。
+- `docs/builtin-browser.md` の確認用 WebView 契約に、読み終えたら `about:blank` へ移してページ側のメモリを解放する旨を追記した。
+
+### 確かめたこと
+
+- `cargo fmt --manifest-path src-tauri/Cargo.toml --check`：差分なし。
+- `cargo test --manifest-path src-tauri/Cargo.toml --lib`：699 件成功、失敗 0（無視 7）。`browser::tests::resident_probe_parks_on_about_blank_after_account_read_and_ignores_about_loads`（`probe_load_url_counts`、`park_resident_probe` の契約、`read_booth_account` の呼び出し位置）と `quiet::tests::parked_about_blank_stays_pending_and_never_turns_into_logged_out`（`about:blank` を未ログインに誤判定しないこと）を含み、既存の `booth-probe` テストもすべて通った。
+
+### 確かめていないこと
+
+- 実際の `WKWebView` での `booth-probe` の `about:blank` 退避と、2 回目以降の `read_booth_account` による再読込の動作。
+- クリーン起動した実機での `footprint` 計測と `origin/main` との比較（稼働中の `/Applications/VRCLibMan.app` を保護するため未実施）。
+
 ## macOS 内蔵ブラウザの閲覧データ削除（ログアウト）修正（2026-12-09）
 
 対象はブランチ `fix/macos-clear-website-data`（`eb98d09` の上）。macOS 27.2.1（arm64）、Rust 1.99.1、Node v26.13.1 で確かめた。仕様は [内蔵ブラウザ](builtin-browser.md#有効にしたときの動作ログイン状態アカウント表示) と [右パネル](right-panel.md#7-os-ごとの違い)。

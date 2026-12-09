@@ -1043,6 +1043,14 @@ fn probe_reload_script() -> String {
     )
 }
 
+fn probe_park_script() -> &'static str {
+    "location.replace(\"about:blank\")"
+}
+
+fn probe_load_url_counts(url: &Url) -> bool {
+    url.scheme() != "about"
+}
+
 /// 隠した窓。visible は false、タスクバーに出さない、フォーカスしない。タブ一覧には入れない。
 /// macOS では既に生きている確認用を二本目として作り直さない。
 /// 新しく作ったときは、その世代の読み込み完了だけを区別する番号を返す。
@@ -1078,7 +1086,11 @@ fn open_profile_probe(app: &AppHandle, url: Url) -> Result<Option<u64>, String> 
             if PROBE_EPOCH.load(Ordering::SeqCst) != epoch {
                 return;
             }
-            if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+            // 退避先の about:blank の完了は BOOTH 読み込み完了に数えない。
+            // booth_cookie_header の Created で about:blank を開く経路は読み込み完了を待たないため影響がない。
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished)
+                && probe_load_url_counts(payload.url())
+            {
                 PROBE_FINISHED_EPOCH.store(epoch, Ordering::SeqCst);
                 publish_probe_load();
             }
@@ -1689,6 +1701,9 @@ pub async fn read_booth_account(app: AppHandle) -> Result<crate::quiet::BoothAcc
     {
         destroy_probe(&app).await;
     }
+    if resident && !matches!(plan, AccountProbePlan::Blocked) {
+        park_resident_probe(&app).await;
+    }
     match &result {
         Ok(_) => browser_log(&app, "アカウントを確認しました"),
         Err(_) => browser_log(&app, "アカウントを確認できません"),
@@ -1788,6 +1803,21 @@ async fn rebuild_probe_and_read(
 ) -> Result<crate::quiet::BoothAccount, String> {
     destroy_probe(app).await;
     open_and_read_once(app, started).await
+}
+
+/// 読み終えた常駐 `booth-probe` を `about:blank` へ移し、ページ側のメモリを解放する。
+/// 確認の成否は変えず、消去中やプロセス終了後は触らない。
+async fn park_resident_probe(app: &AppHandle) {
+    let _ = dispatch_ui(app.clone(), |handle| {
+        if !SESSION_CLEARING.load(Ordering::SeqCst)
+            && !probe_process_is_dead()
+            && let Some(window) = handle.get_webview(PROBE_LABEL)
+        {
+            let _ = window.eval(probe_park_script());
+        }
+        Ok(())
+    })
+    .await;
 }
 
 async fn probe_window_is_gone(app: &AppHandle) -> bool {
@@ -3727,6 +3757,53 @@ mod tests {
         assert_eq!(reloads.last(), Some(&"main"));
         assert!(probe_process_is_dead());
         PROBE_PROCESS_DEAD.store(false, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn resident_probe_parks_on_about_blank_after_account_read_and_ignores_about_loads() {
+        assert!(!probe_load_url_counts(
+            &Url::parse("about:blank").expect("about:blank parses")
+        ));
+        assert!(probe_load_url_counts(
+            &Url::parse(LIBRARY_URL).expect("library URL parses")
+        ));
+        assert_eq!(probe_park_script(), "location.replace(\"about:blank\")");
+
+        let production = include_str!("browser.rs")
+            .split("mod tests")
+            .next()
+            .unwrap();
+        let probe = bounded_function(production, "fn open_profile_probe");
+        assert!(probe.contains("probe_load_url_counts(payload.url())"));
+
+        let park = bounded_function(production, "async fn park_resident_probe");
+        assert!(park.contains("dispatch_ui"));
+        assert!(park.contains("SESSION_CLEARING"));
+        assert!(park.contains("probe_process_is_dead"));
+        assert!(park.contains("PROBE_LABEL"));
+        assert!(park.contains("probe_park_script"));
+        assert!(park.contains("window.eval("));
+        for forbidden in [
+            ".show(",
+            "set_focus",
+            "booth_view",
+            "active_view",
+            ".build(",
+            ".destroy()",
+            "eval_with_callback",
+        ] {
+            assert!(!park.contains(forbidden), "{forbidden} in {park}");
+        }
+
+        let read = bounded_function(production, "pub async fn read_booth_account");
+        let result_at = read.find("let result = match plan").expect("result");
+        let drop_at = read
+            .find("drop_probe_after_account_read")
+            .expect("non-resident drop");
+        let park_at = read.find("park_resident_probe(&app).await").expect("park");
+        assert!(result_at < park_at);
+        assert!(drop_at < park_at);
+        assert!(read.contains("resident && !matches!(plan, AccountProbePlan::Blocked)"));
     }
 
     fn bounded_function<'a>(source: &'a str, name: &str) -> &'a str {
