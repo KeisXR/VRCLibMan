@@ -18,6 +18,7 @@ import type {
 } from "../types";
 import { ProgressTrack, errorText } from "../ui";
 import { formatBytes } from "../media";
+import { NOTICE_DURATION_MS } from "../notice";
 import { selectMatchedExisting } from "../existingImport";
 import { SettingRow } from "../components/SettingRow";
 import { SettingsLink } from "../components/SettingsLink";
@@ -92,8 +93,14 @@ export function ImportPage({
   const [extractStats, setExtractStats] = useState<{ boothSettled: number; ruleFilled: number } | null>(null);
   const [receiverStatus, setReceiverStatus] = useState("確認中");
   const [pairingCode, setPairingCode] = useState("");
-  const [codeCopied, setCodeCopied] = useState(false);
+  const [codeCopied, setCodeCopied] = useState(0);
   const [manageOpen, setManageOpen] = useState(false);
+
+  useEffect(() => {
+    if (!codeCopied) return;
+    const timer = window.setTimeout(() => setCodeCopied(0), NOTICE_DURATION_MS);
+    return () => window.clearTimeout(timer);
+  }, [codeCopied]);
   const [manageFilter, setManageFilter] = useState<ManagedProductFilter>("all");
 
   /** 「2. 分類」から、商品の管理を未分類の商品だけにして開く。 */
@@ -419,12 +426,12 @@ export function ImportPage({
                   type="button"
                   onClick={() =>
                     void navigator.clipboard.writeText(pairingCode).then(
-                      () => setCodeCopied(true),
+                      () => setCodeCopied((count) => count + 1),
                       (err: unknown) => fail(errorText(err)),
                     )
                   }
                 >
-                  {codeCopied ? "コピーしました" : "コードをコピー"}
+                  {codeCopied > 0 ? "コピーしました" : "コードをコピー"}
                 </button>
               </div>
             </SettingRow>

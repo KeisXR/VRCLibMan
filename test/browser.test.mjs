@@ -37,7 +37,8 @@ test("browser controls preserve per-tab history, saved bookmarks, and navigation
     appType: "custom",
   });
   let root;
-  const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
+  const rawSetTimeout = globalThis.setTimeout;
+  const tick = () => new Promise((resolve) => rawSetTimeout(resolve, 10));
   try {
     const { api } = await server.ssrLoadModule("/src/api.ts");
     const { BrowserChrome } = await server.ssrLoadModule(
@@ -266,6 +267,68 @@ test("browser controls preserve per-tab history, saved bookmarks, and navigation
           await assert.rejects(api.browserAction({ kind: "navigate", url }));
         }
         assert.equal((await api.browserState()).tabs[0].url, previous);
+      },
+    );
+
+    await t.test(
+      "transient status messages dismiss after NOTICE_DURATION_MS while alerts stay",
+      async () => {
+        const { NOTICE_DURATION_MS } = await server.ssrLoadModule("/src/notice.ts");
+        const realSetTimeout = window.setTimeout;
+        const realClearTimeout = window.clearTimeout;
+        let now = 1_000_000;
+        let nextId = 1;
+        const timers = new Map();
+        window.setTimeout = (fn, ms) => {
+          const id = nextId++;
+          timers.set(id, { at: now + Math.max(0, ms ?? 0), fn });
+          return id;
+        };
+        window.clearTimeout = (id) => {
+          timers.delete(id);
+        };
+        const advance = async (ms) => {
+          const until = now + ms;
+          for (;;) {
+            const due = [...timers.entries()].filter(([, t]) => t.at <= until).sort((a, b) => a[1].at - b[1].at)[0];
+            if (!due) break;
+            timers.delete(due[0]);
+            now = due[1].at;
+            await act(async () => {
+              due[1].fn();
+              await tick();
+            });
+          }
+          now = until;
+        };
+        try {
+          await click(byLabel("このページをブックマーク"));
+          await click(button("保存"));
+          await wait(() => document.querySelector(".browser-status")?.textContent === "ブックマークを保存しました");
+          await advance(NOTICE_DURATION_MS - 1);
+          assert.equal(document.querySelector(".browser-status")?.textContent, "ブックマークを保存しました");
+          await advance(1);
+          assert.equal(document.querySelector(".browser-status"), null, "transient bookmark message disappears");
+
+          const original = api.browserAction;
+          api.browserAction = async () => {
+            throw new Error("消えないエラー");
+          };
+          await click(byLabel("購入ライブラリを開く"));
+          await wait(() => document.querySelector('[role="alert"]')?.textContent.includes("消えないエラー"));
+          api.browserAction = original;
+          await advance(60_000);
+          assert.match(document.querySelector('[role="alert"]')?.textContent ?? "", /消えないエラー/);
+
+          await click(byLabel("saved.exampleを編集"));
+          await click(button("削除"));
+          await wait(() => !byLabel("saved.exampleを編集"));
+          await advance(NOTICE_DURATION_MS);
+          assert.equal(document.querySelector(".browser-status"), null);
+        } finally {
+          window.setTimeout = realSetTimeout;
+          window.clearTimeout = realClearTimeout;
+        }
       },
     );
 

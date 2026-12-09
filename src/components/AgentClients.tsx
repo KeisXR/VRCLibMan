@@ -59,6 +59,8 @@ export function changeMessage(change: AgentChange, done: string, unchanged: stri
   return `${change.label}${done}${backup}`;
 }
 
+type AgentRunResult = string | { message: string; persist?: boolean };
+
 /** 設定 → Unity →「AI エージェント連携」の、エージェントごとの設定と SKILL。 */
 export function AgentClients({ onNotify, onFail }: { onNotify: (message: string, action?: undefined, options?: NotifyOptions) => void; onFail: (message: string) => void }) {
   const [agents, setAgents] = useState<AgentClient[] | null>(null);
@@ -77,10 +79,12 @@ export function AgentClients({ onNotify, onFail }: { onNotify: (message: string,
 
   useEffect(() => { void load(); }, [load]);
 
-  async function run(work: () => Promise<string>) {
+  async function run(work: () => Promise<AgentRunResult>) {
     setBusy(true);
     try {
-      onNotify(await work(), undefined, { persist: true });
+      const result = await work();
+      if (typeof result === "string") onNotify(result);
+      else onNotify(result.message, undefined, result.persist ? { persist: true } : undefined);
     } catch (err) {
       onFail(errorText(err));
     } finally {
@@ -122,7 +126,10 @@ export function AgentClients({ onNotify, onFail }: { onNotify: (message: string,
         }
       }
       if (failed.length && !done.length) throw new Error(failed.join("\n"));
-      return [done.length ? `${done.length} 件に設定しました（${done.join("、")}）。各エージェントを起動し直すと使えます` : "", ...failed].filter(Boolean).join("\n");
+      return {
+        message: [done.length ? `${done.length} 件に設定しました（${done.join("、")}）。各エージェントを起動し直すと使えます` : "", ...failed].filter(Boolean).join("\n"),
+        persist: failed.length > 0,
+      };
     });
   }
 

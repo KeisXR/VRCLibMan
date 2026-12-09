@@ -14,11 +14,68 @@ function send(message) {
   return chrome.runtime.sendMessage(message).catch((error) => ({ error: error.message || String(error) }));
 }
 
+const NOTICE_DURATION_MS = 3000;
+const NOTICE_RESUME_MIN_MS = 1500;
+let noticeToken = 0;
+let noticeTimer = null;
+let noticeClock = null;
+
+function clearNoticeTimer() {
+  if (noticeTimer !== null && typeof clearTimeout === "function") clearTimeout(noticeTimer);
+  noticeTimer = null;
+}
+
+function tabHidden() {
+  return typeof document !== "undefined" && document.visibilityState === "hidden";
+}
+
+function clockRemaining(clock, now) {
+  if (clock.runningSince === null) return clock.remaining;
+  return Math.max(0, clock.remaining - Math.max(0, now - clock.runningSince));
+}
+
+function scheduleNotice() {
+  clearNoticeTimer();
+  const clock = noticeClock;
+  if (!clock || clock.runningSince === null || typeof setTimeout !== "function") return;
+  const token = clock.token;
+  const wait = Math.max(0, clockRemaining(clock, Date.now()));
+  noticeTimer = setTimeout(() => {
+    noticeTimer = null;
+    if (!noticeClock || noticeClock.token !== token || noticeClock.runningSince === null) return;
+    if (clockRemaining(noticeClock, Date.now()) <= 0) say("");
+    else scheduleNotice();
+  }, wait);
+}
+
+function setNoticeHold(hold, active) {
+  if (!noticeClock) return;
+  const now = Date.now();
+  if (active) {
+    if (noticeClock.holds.has(hold)) return;
+    noticeClock.remaining = clockRemaining(noticeClock, now);
+    noticeClock.runningSince = null;
+    noticeClock.holds.add(hold);
+    clearNoticeTimer();
+    return;
+  }
+  if (!noticeClock.holds.has(hold)) return;
+  noticeClock.holds.delete(hold);
+  if (noticeClock.holds.size === 0) {
+    noticeClock.remaining = Math.max(noticeClock.remaining, NOTICE_RESUME_MIN_MS);
+    noticeClock.runningSince = now;
+    scheduleNotice();
+  }
+}
+
 function clearCardNotes() {
   for (const note of document.querySelectorAll(".card-status")) note.remove();
 }
 
 function say(text, tone = "", sourceEl = null) {
+  const token = ++noticeToken;
+  clearNoticeTimer();
+  noticeClock = null;
   clearCardNotes();
   const message = text || "";
   statusLine.textContent = message;
@@ -34,10 +91,32 @@ function say(text, tone = "", sourceEl = null) {
     inline.textContent = message;
     card.append(inline);
   }
+  if (message && tone !== "warn") {
+    const hidden = tabHidden();
+    noticeClock = {
+      token,
+      remaining: NOTICE_DURATION_MS,
+      runningSince: hidden ? null : Date.now(),
+      holds: new Set(hidden ? ["inactive"] : []),
+    };
+    scheduleNotice();
+  }
 }
 
 if (statusClose) {
   statusClose.addEventListener("click", () => say(""));
+}
+if (statusBar && typeof statusBar.addEventListener === "function") {
+  statusBar.addEventListener("mouseenter", () => setNoticeHold("hover", true));
+  statusBar.addEventListener("mouseleave", () => setNoticeHold("hover", false));
+  statusBar.addEventListener("focusin", () => setNoticeHold("focus", true));
+  statusBar.addEventListener("focusout", (event) => {
+    const next = event.relatedTarget;
+    if (!next || !statusBar.contains(next)) setNoticeHold("focus", false);
+  });
+}
+if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+  document.addEventListener("visibilitychange", () => setNoticeHold("inactive", tabHidden()));
 }
 
 function showConnection(result, stored) {

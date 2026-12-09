@@ -60,6 +60,12 @@ let poller = null;
 let pageGeneration = 0;
 let libraryLoadedAt = 0;
 let libraryTimer = null;
+let routeTimer = null;
+
+function clearRouteTimer() {
+  if (routeTimer !== null && typeof clearTimeout === "function") clearTimeout(routeTimer);
+  routeTimer = null;
+}
 
 function send(message) {
   return chrome.runtime.sendMessage(message).catch((error) => ({ error: error.message || String(error) }));
@@ -443,6 +449,7 @@ function render() {
 
 if (routeInput) {
   routeInput.onchange = async () => {
+    clearRouteTimer();
     const result = await send({ type: "set-route", enabled: routeInput.checked });
     if (result?.error) {
       state.routeMessage = result.error;
@@ -456,6 +463,17 @@ if (routeInput) {
     }
     state.stored.routeDownloads = result?.enabled === true;
     render();
+    clearRouteTimer();
+    if (state.routeMessage && state.routeTone !== "warn" && typeof setTimeout === "function") {
+      const timer = setTimeout(() => {
+        if (routeTimer !== timer) return;
+        routeTimer = null;
+        state.routeMessage = "";
+        state.routeTone = "";
+        render();
+      }, 3000);
+      routeTimer = timer;
+    }
   };
 }
 
