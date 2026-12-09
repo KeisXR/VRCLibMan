@@ -604,6 +604,7 @@ async fn clear_macos_data_store(app: &AppHandle) -> Result<(), String> {
     if !ids.iter().any(|id| id == &BOOTH_DATA_STORE_ID) {
         return Ok(());
     }
+    clear_macos_website_data(app).await?;
     for _ in 0..8 {
         match app.remove_data_store(BOOTH_DATA_STORE_ID).await {
             Ok(()) => return Ok(()),
@@ -617,6 +618,41 @@ async fn clear_macos_data_store(app: &AppHandle) -> Result<(), String> {
         }
     }
     Err("ログイン状態を消せませんでした。ブラウザを閉じてからもう一度押してください".into())
+}
+
+#[cfg(target_os = "macos")]
+async fn clear_macos_website_data(app: &AppHandle) -> Result<(), String> {
+    use objc2_foundation::{NSDate, NSUUID};
+    use objc2_web_kit::WKWebsiteDataStore;
+
+    let (sender, receiver) = std::sync::mpsc::channel();
+    dispatch_ui(app.clone(), move |_| {
+        let mtm =
+            objc2::MainThreadMarker::new().ok_or_else(|| "ログイン状態を消せません".to_string())?;
+        let finished = block2::RcBlock::new(move || {
+            let _ = sender.send(());
+        });
+        unsafe {
+            let store = WKWebsiteDataStore::dataStoreForIdentifier(
+                &NSUUID::from_bytes(BOOTH_DATA_STORE_ID),
+                mtm,
+            );
+            store.removeDataOfTypes_modifiedSince_completionHandler(
+                &WKWebsiteDataStore::allWebsiteDataTypes(mtm),
+                &NSDate::dateWithTimeIntervalSince1970(0.0),
+                &finished,
+            );
+        }
+        Ok(())
+    })
+    .await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        receiver
+            .recv_timeout(Duration::from_secs(10))
+            .map_err(|_| "ログイン状態の削除が完了しませんでした".to_string())
+    })
+    .await
+    .map_err(|_| "ログイン状態を消せませんでした".to_string())?
 }
 
 static SESSION_CLEARING: AtomicBool = AtomicBool::new(false);
@@ -3500,11 +3536,23 @@ mod tests {
         assert!(!folder.contains("dispatch_ui"));
 
         let macos = function_body(logout, "fn clear_macos_data_store");
-        assert!(macos.contains("remove_data_store"));
+        let clear_website = macos
+            .find("clear_macos_website_data")
+            .expect("clear website data before removing store");
+        let remove_store = macos.find("remove_data_store").expect("remove data store");
+        assert!(clear_website < remove_store);
         assert!(macos.contains("BOOTH_DATA_STORE_ID"));
         assert!(!macos.contains(".build("));
         assert!(!macos.contains(".destroy()"));
         assert!(!macos.contains(".cookies("));
+
+        let macos_website = function_body(logout, "fn clear_macos_website_data");
+        assert!(macos_website.contains("removeDataOfTypes_modifiedSince_completionHandler"));
+        assert!(macos_website.contains("allWebsiteDataTypes"));
+        assert!(macos_website.contains("recv_timeout"));
+        assert!(!macos_website.contains(".build("));
+        assert!(!macos_website.contains(".destroy()"));
+        assert!(!macos_website.contains(".cookies("));
 
         let commands = include_str!("commands.rs");
         let command = function_body(commands, "fn clear_booth_session");

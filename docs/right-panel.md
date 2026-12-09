@@ -572,7 +572,7 @@ interface RightPanelTab { id: string; kind: RightPanelKind | "web"; tabId?: stri
 | 別窓のタイトルバー | `decorations(false)`。タブ列がタイトルバーを兼ね、HTML のウィンドウ操作ボタンを出す | `TitleBarStyle::Overlay` と `hidden_title(true)`。標準ボタン用に `.browser-titlebar.macos { padding-left: 84px }` | `decorations(false)`（Windows と同じ） |
 | 別窓のメニュー | `hide_menu`（ショートカットは残る） | アプリ、編集、ブラウザのメニューを表示 | `hide_menu`。非表示ではアクセラレータが効かないため、子 WebView のキー入力をネイティブで受けて `dispatch_shortcut` へ渡す |
 | 枠のリサイズ | `set_resizable(true)` | 標準 | 子 WebView に自前の枠リサイズ処理（端から 5px）。`install_view_handlers` で1つのビューに1回だけ |
-| データの保存先 | `data_directory(session_dir)` | `data_store_identifier(BOOTH_DATA_STORE_ID)` | `data_directory`。ログアウト用に `remember_profile` で WebsiteDataManager を持つ |
+| データの保存先 | `data_directory(session_dir)` | `data_store_identifier(BOOTH_DATA_STORE_ID)`。ログアウト時は全ビューを閉じたあと `WKWebsiteDataStore` の中身（Cookie を含む全種類）の削除完了を待ってから `remove_data_store` する | `data_directory`。ログアウト用に `remember_profile` で WebsiteDataManager を持つ |
 | そのほか | 同期 IPC の中で窓を作らない（WebView2 は再入できない）。async コマンドと `dispatch_ui` を使う | WebContent プロセスが終了したら、確認用以外の WebView を再読み込み（`on_web_content_process_terminate`） | メイン WebView の親が `gtk::Box` でなければエラー |
 
 ### 7.1 macOS の座標（#105 → #112 → #132）
