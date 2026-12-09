@@ -1,5 +1,41 @@
 # 検証記録
 
+## macOS 実機での省メモリ計測比較（2026-12-09）
+
+Apple Silicon Mac 上で、同じ条件のクリーン起動（`npm run build` + `cargo build --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol` による埋め込みバイナリ `src-tauri/target/debug/tauri-app`）で 3 コミットの `footprint` を比較計測した。
+
+### 測定条件
+
+- ライブラリ規模：アバター `926` 件、商品 `161` 件（起動直後は初期画面の「アバター」一覧を表示）
+- 操作条件：BOOTH ログイン済み、起動後は無操作、内蔵ブラウザのタブは開かない
+- 測定時点：起動 +20 秒、起動 +90 秒（`footprint -p` の値）
+
+### クリーン起動のプロセス別メモリ比較
+
+| コミット / 状態 | 時点 | 本体 (`tauri-app`) | `WebKit.GPU` | メイン UI (`WebContent`) | `WebKit.Networking` | `booth-probe` (`WebContent`) | 合計目安 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `eb98d09`（`origin/main` v0.9.8 基準） | +20 秒 | 60 MB | 16 MB | 74 MB | 7,137 KB (約 7.0 MB) | 79 MB (`WebKit Malloc` 64 MB / Reclaimable 196 MB) | 約 236 MB |
+| `eb98d09`（`origin/main` v0.9.8 基準） | +90 秒 | 52 MB | 16 MB | 74 MB | 6,993 KB (約 6.8 MB) | 75 MB (`WebKit Malloc` 59 MB / Reclaimable 200 MB) | 約 224 MB |
+| `274fa9f`（フェーズ 1 のみ） | +20 秒 | 60 MB | 16 MB | 73 MB | 6,977 KB (約 6.8 MB) | 22 MB (`WebKit Malloc` 15 MB / Reclaimable 96 MB) | 約 178 MB |
+| `274fa9f`（フェーズ 1 のみ） | +90 秒 | 45 MB | 16 MB | 73 MB | 6,865 KB (約 6.7 MB) | 22 MB (`WebKit Malloc` 15 MB / Reclaimable 96 MB) | 約 163 MB |
+| `097c6d4`（フェーズ 1 ＋ フェーズ 2-1） | +20 秒 | 50 MB | 16 MB | 72 MB | 7,233 KB (約 7.1 MB) | 54 MB (`WebKit Malloc` 45 MB / Reclaimable 67 MB) | 約 199 MB |
+| `097c6d4`（フェーズ 1 ＋ フェーズ 2-1） | +90 秒 | 54 MB | 16 MB | 72 MB | 7,073 KB (約 6.9 MB) | 54 MB (`WebKit Malloc` 45 MB / Reclaimable 67 MB) | 約 203 MB |
+
+- **フェーズ 1（`about:blank` 退避）の効果**：
+  - `eb98d09` では `booth-probe` が +20 秒〜+90 秒で `79 MB → 75 MB`（`WebKit Malloc` Dirty + Reclaimable 合計約 `260 MB → 259 MB`）を保持したまま残った。
+  - 退避を入れた `274fa9f`・`097c6d4` では、`booth-probe` の Dirty + Reclaimable の総量が `111〜112 MB`（`eb98d09` 比で半分以下）へ縮小し、Footprint は `22 MB`（WebKit `bmalloc` の Dirty→Reclaimable 回収が進んだ場合）〜 `54 MB`（回収前）に下がった。
+  - なお、`274fa9f` の事前測定中（BOOTH ログイン直後の 2 回目確認 `11:57:55-56`）では、2 回目の `accounts.booth.pm` 確認完了と `about:blank` 再退避が成功し、その後の `booth-probe`（PID `52249`）が `30 MB`（`WebKit Malloc` 19 MB / Reclaimable 261 MB）で維持されることも実機で観測した。
+- **フェーズ 2-1（`<Thumb>` の `loading="lazy"`）の初期画面での差**：
+  - 初期画面の「アバター」一覧（926 件・無操作）でのメイン UI `WebContent` は、`eb98d09` / `274fa9f`（`74 MB` / `73 MB`、`WebKit Malloc` `34 MB`、`Owned graphics` `28 MB`、`Untagged graphics` `1.1 MB`）に対し、`097c6d4` は `72 MB`（`WebKit Malloc` `33 MB`、`Owned graphics` `28 MB`、`Untagged graphics` `816 KB`）で、初期表示単体では 1〜2 MB 差にとどまった。
+- **補足（計測開始前の長時間稼働プロセスとの違い）**：
+  - 計測前に確認した長時間稼働中の `/Applications/VRCLibMan.app`（約 561 MB：メイン UI `222 MB`、`WebKit.WebContent` 別プロセス `228 MB` 等）と比べ、クリーン起動では `eb98d09` でも約 `224〜236 MB` であり、残りの増加は長時間の画面遷移・スクロールや BOOTH 閲覧・再読み込みに伴って蓄積する分とみられる。
+
+### 未確認項目
+
+- ログイン済み状態でのアセット 1 件ダウンロード（`booth_cookie_header` 経由の実ダウンロード動作）
+- 商品数が多い一覧（アバター詳細・アセット・購入履歴）での高速スクロール時の遅延読み込み描画とメモリ増加量の比較
+- Windows（`WebView2`）・Linux（`WebKitGTK`）実機での動作とメモリ計測
+
 ## メイン画面 `<Thumb>` の `loading="lazy"` 追加（2026-12-09）
 
 対象はブランチ `perf/reduce-webview-memory`（全 OS 共通）。macOS 上で型検査・本番ビルド・単体テスト・ヘッドレス Chrome による `npm run dev` 見本画面の確認を行った。
