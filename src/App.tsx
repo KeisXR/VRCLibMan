@@ -1,5 +1,5 @@
 import { useAssetUpdateNotice } from "./useAssetUpdateNotice";
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, appVersion, isTauri, listenBoothUsed, listenProgress, onRefresh } from "./api";
 import { AvatarsPage } from "./pages/AvatarsPage";
 import { AvatarDetailPage } from "./pages/AvatarDetailPage";
@@ -32,6 +32,8 @@ import { AppUpdaterProvider, useStartupUpdateCheck } from "./useAppUpdater";
 import { SidebarAssetUpdateButton, useSidebarAssetUpdate } from "./components/SidebarAssetUpdateButton";
 import { SidebarUpdaterBadge } from "./components/SidebarUpdaterBadge";
 import { SidebarDownloads } from "./components/SidebarDownloads";
+import { SidebarAvatars, useSidebarAvatars } from "./components/SidebarAvatars";
+import { sidebarAvatarCurrent } from "./sidebarAvatars";
 import { useUnityOpen } from "./components/UnityOpenDialog";
 import { DownloadsProvider, useDownloadBoard } from "./useDownloads";
 import { AssetUpdatePrompt } from "./components/AssetUpdatePrompt";
@@ -497,9 +499,12 @@ export default function App() {
   const toggleGenre = useCallback(() => setGenreCollapsed(!genreCollapsedSaved), [setGenreCollapsed, genreCollapsedSaved]);
   const showGenreIconsNow = useCallback(() => setGenreCollapsed(true), [setGenreCollapsed]);
   const showGenreIcons = layout.genreCanCollapse ? showGenreIconsNow : undefined;
+  const sidebarAvatars = useSidebarAvatars(revision, fail);
+  // An avatar that has its own row in 「よく使うアバター」 is marked there, not on 「アバター」.
+  const sidebarAvatarId = sidebarAvatarCurrent(sidebarAvatars.ids, sidebarAvatars.cards, route.page === "avatar" ? (route.id ?? null) : null);
   const navItems: { href: string; label: string; icon: NavIconName; active: boolean; count?: number; group: 0 | 1 | 2 | 3 }[] = [
     { href: "#/search", label: "検索", icon: "search", active: route.page === "search", group: 0 },
-    { href: "#/", label: "アバター", icon: "avatars", active: route.page === "avatars" || route.page === "avatar", count: stats?.ownedAvatars ?? 0, group: 1 },
+    { href: "#/", label: "アバター", icon: "avatars", active: route.page === "avatars" || (route.page === "avatar" && sidebarAvatarId === null), count: stats?.ownedAvatars ?? 0, group: 1 },
     { href: "#/assets", label: "アセット", icon: "assets", active: route.page === "assets", group: 1 },
     { href: "#/worlds", label: "ワールド", icon: "worlds", active: route.page === "worlds", group: 1 },
     { href: "#/projects", label: "プロジェクト", icon: "projects", active: route.page === "projects", group: 2 },
@@ -702,7 +707,8 @@ export default function App() {
               const updateLabel = item.icon === "log" ? pendingUpdateLabel : undefined;
               const label = updateLabel ? `${item.label}（未確認のアセット更新 ${pendingAssetUpdates} 件）` : undefined;
               return (
-                <div key={item.icon} className="nav-item-slot">
+                <Fragment key={item.icon}>
+                <div className="nav-item-slot">
                   {index > 0 && isNewGroup && (
                     <div className="nav-sep" role="separator" aria-hidden="true" />
                   )}
@@ -722,6 +728,8 @@ export default function App() {
                     {updateLabel && <span className="count nav-log-count" aria-hidden="true">{pendingAssetUpdates}</span>}
                   </a>
                 </div>
+                {item.icon === "worlds" && <SidebarAvatars state={sidebarAvatars} collapsed={collapsed} currentId={sidebarAvatarId} />}
+                </Fragment>
               );
             })}
           </nav>

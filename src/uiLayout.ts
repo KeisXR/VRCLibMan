@@ -1,6 +1,6 @@
 import { RIGHT_PANEL_SEPARATOR, fitRightPanelWidth, rightPanelMaxWidth } from "./rightPanel";
 
-export const UI_RAIL_WIDTH = { min: 180, max: 360, default: 232 };
+export const UI_RAIL_WIDTH = { min: 180, max: 360, default: 212 };
 /** Width of the icon-only left sidebar. It is fixed and not resizable. */
 export const UI_RAIL_COLLAPSED_WIDTH = 60;
 export const UI_GENRE_WIDTH = { min: 160, max: 320, default: 200 };

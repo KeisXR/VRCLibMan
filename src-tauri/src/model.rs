@@ -344,6 +344,8 @@ pub struct Settings {
     pub avatar_hero: String,
     /// Right panel tab kinds and the active index, as normalized JSON. Never holds a URL.
     pub right_panel_tabs: String,
+    /// Avatar ids the user put in the sidebar ("よく使うアバター"), in the order they were added.
+    pub sidebar_avatars: Vec<String>,
     pub check_update_on_startup: bool,
     pub ui_update_dismissed_version: String,
 }
@@ -392,6 +394,8 @@ pub struct SettingsInput {
     #[serde(default = "default_right_panel_tabs")]
     pub right_panel_tabs: String,
     #[serde(default)]
+    pub sidebar_avatars: Vec<String>,
+    #[serde(default)]
     pub check_update_on_startup: bool,
     #[serde(default)]
     pub ui_update_dismissed_version: String,
@@ -426,6 +430,7 @@ pub struct SettingsPatch {
     pub preview_pane_width: Option<u32>,
     pub avatar_hero: Option<String>,
     pub right_panel_tabs: Option<String>,
+    pub sidebar_avatars: Option<Vec<String>>,
     pub check_update_on_startup: Option<bool>,
     pub ui_update_dismissed_version: Option<String>,
 }
@@ -486,6 +491,11 @@ impl SettingsPatch {
                     .as_deref()
                     .unwrap_or(&current.right_panel_tabs),
             ),
+            sidebar_avatars: normalize_sidebar_avatars(
+                self.sidebar_avatars
+                    .as_deref()
+                    .unwrap_or(&current.sidebar_avatars),
+            ),
             check_update_on_startup: self
                 .check_update_on_startup
                 .unwrap_or(current.check_update_on_startup),
@@ -501,8 +511,10 @@ fn default_booth_link_target() -> String {
     "external".into()
 }
 
+pub(crate) const DEFAULT_UI_RAIL_WIDTH: u32 = 212;
+
 fn default_ui_rail_width() -> u32 {
-    232
+    DEFAULT_UI_RAIL_WIDTH
 }
 
 fn default_ui_genre_width() -> u32 {
@@ -611,6 +623,41 @@ pub(crate) fn normalize_right_panel_tabs(raw: &str) -> String {
     };
     serde_json::to_string(&RightPanelTabs { tabs, active })
         .unwrap_or_else(|_| default_right_panel_tabs())
+}
+
+/// Enough for any real library; it only bounds what a broken caller can store.
+const SIDEBAR_AVATARS_MAX: usize = 200;
+const SIDEBAR_AVATAR_ID_MAX_CHARS: usize = 200;
+
+/// Trims the ids, drops empty, oversized and repeated ones, and keeps the order they were added in.
+/// Whether an id still names an owned avatar is decided when the sidebar is drawn.
+pub(crate) fn normalize_sidebar_avatars(ids: &[String]) -> Vec<String> {
+    let mut kept: Vec<String> = Vec::new();
+    for id in ids {
+        let id = id.trim();
+        if id.is_empty() || id.chars().count() > SIDEBAR_AVATAR_ID_MAX_CHARS {
+            continue;
+        }
+        if kept.iter().any(|existing| existing == id) {
+            continue;
+        }
+        kept.push(id.to_string());
+        if kept.len() >= SIDEBAR_AVATARS_MAX {
+            break;
+        }
+    }
+    kept
+}
+
+/// The stored form is a JSON array of ids. Anything else reads as an empty list.
+pub(crate) fn parse_sidebar_avatars(raw: &str) -> Vec<String> {
+    serde_json::from_str::<Vec<String>>(raw)
+        .map(|ids| normalize_sidebar_avatars(&ids))
+        .unwrap_or_default()
+}
+
+pub(crate) fn sidebar_avatars_json(ids: &[String]) -> String {
+    serde_json::to_string(&normalize_sidebar_avatars(ids)).unwrap_or_else(|_| "[]".into())
 }
 
 #[derive(Debug, Clone, Serialize)]

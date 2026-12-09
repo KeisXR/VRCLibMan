@@ -32,7 +32,7 @@ pub(crate) fn settings(connection: &Connection) -> Result<Settings, String> {
         ui_rail_width: crate::model::clamp_ui_rail_width(
             setting(connection, "ui_rail_width")?
                 .and_then(|value| value.parse().ok())
-                .unwrap_or(232),
+                .unwrap_or(crate::model::DEFAULT_UI_RAIL_WIDTH),
         ),
         ui_rail_collapsed: setting(connection, "ui_rail_collapsed")?.as_deref() == Some("1"),
         ui_genre_width: crate::model::clamp_ui_genre_width(
@@ -58,11 +58,58 @@ pub(crate) fn settings(connection: &Connection) -> Result<Settings, String> {
         right_panel_tabs: crate::model::normalize_right_panel_tabs(
             &setting(connection, "right_panel_tabs")?.unwrap_or_default(),
         ),
+        sidebar_avatars: sidebar_avatars(connection)?,
         check_update_on_startup: setting(connection, "check_update_on_startup")?.as_deref()
             == Some("1"),
         ui_update_dismissed_version: setting(connection, "ui_update_dismissed_version")?
             .unwrap_or_default(),
     })
+}
+
+const SIDEBAR_AVATARS_KEY: &str = "sidebar_avatars";
+
+fn sidebar_avatars(connection: &Connection) -> Result<Vec<String>, String> {
+    Ok(crate::model::parse_sidebar_avatars(
+        &setting(connection, SIDEBAR_AVATARS_KEY)?.unwrap_or_default(),
+    ))
+}
+
+/// A merged avatar keeps its place in the sidebar under the id it was merged into.
+pub(super) fn merge_sidebar_avatar(
+    connection: &Connection,
+    from_id: &str,
+    into_id: &str,
+) -> Result<(), String> {
+    let current = sidebar_avatars(connection)?;
+    if !current.iter().any(|id| id == from_id) {
+        return Ok(());
+    }
+    let next: Vec<String> = current
+        .iter()
+        .map(|id| if id == from_id { into_id } else { id.as_str() }.to_string())
+        .collect();
+    set_setting(
+        connection,
+        SIDEBAR_AVATARS_KEY,
+        &crate::model::sidebar_avatars_json(&next),
+    )
+}
+
+/// A deleted avatar leaves the sidebar, so a later avatar with the same id does not appear there.
+pub(super) fn remove_sidebar_avatar(connection: &Connection, id: &str) -> Result<(), String> {
+    let current = sidebar_avatars(connection)?;
+    if !current.iter().any(|existing| existing == id) {
+        return Ok(());
+    }
+    let next: Vec<String> = current
+        .into_iter()
+        .filter(|existing| existing != id)
+        .collect();
+    set_setting(
+        connection,
+        SIDEBAR_AVATARS_KEY,
+        &crate::model::sidebar_avatars_json(&next),
+    )
 }
 
 pub(super) fn normalize_booth_link_target(value: &str) -> String {
@@ -240,6 +287,11 @@ pub(super) fn save_settings_values(
         connection,
         "right_panel_tabs",
         &crate::model::normalize_right_panel_tabs(&input.right_panel_tabs),
+    )?;
+    set_setting(
+        connection,
+        SIDEBAR_AVATARS_KEY,
+        &crate::model::sidebar_avatars_json(&input.sidebar_avatars),
     )?;
     set_setting(
         connection,

@@ -1144,7 +1144,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       assert.equal(rail().querySelector('a[href="#/search"]'), null, "expanded sidebar uses the top search box instead of a duplicate link");
       assert.deepEqual(
         [...rail().querySelectorAll(".nav-group-label")].map((node) => node.textContent),
-        ["ライブラリ", "作業・記録", "管理"],
+        ["ライブラリ", "よく使うアバター", "作業・記録", "管理"],
       );
       for (const link of links()) {
         assert.equal(link.querySelector("svg.nav-icon")?.getAttribute("aria-hidden"), "true");
@@ -1166,6 +1166,8 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       assert.match(document.querySelector(".app-shell").getAttribute("style") ?? "", /grid-template-columns:\s*60px 6px/);
       // Labels stay in the DOM as the links' names and appear as tooltips.
       assert.equal(links().length, 9);
+      // With no avatar added, the icon-only sidebar leaves 「よく使うアバター」 out.
+      assert.equal(rail().querySelector(".nav-pins"), null);
       assert.equal(rail().querySelector('a[href="#/search"]')?.getAttribute("title"), "検索");
       const assets = rail().querySelector('a[href="#/assets"]');
       assert.equal(assets.querySelector(".nav-label").textContent, "アセット");

@@ -2089,6 +2089,7 @@ fn fresh_database_keeps_saved_settings_and_starts_setup() {
             preview_pane_width: 300,
             avatar_hero: crate::model::DEFAULT_AVATAR_HERO.into(),
             right_panel_tabs: crate::model::DEFAULT_RIGHT_PANEL_TABS.into(),
+            sidebar_avatars: Vec::new(),
             check_update_on_startup: false,
             ui_update_dismissed_version: String::new(),
         },
@@ -2143,7 +2144,7 @@ fn rail_collapsed_defaults_off_and_keeps_other_layout_settings() {
     )
     .unwrap();
     assert!(saved.ui_rail_collapsed);
-    assert_eq!(saved.ui_rail_width, 232);
+    assert_eq!(saved.ui_rail_width, 212);
     let widened = update_settings(
         &connection,
         &crate::model::SettingsPatch {
@@ -2228,7 +2229,7 @@ fn preview_pane_defaults_off_without_a_schema_change() {
     .unwrap();
     assert!(saved.preview_pane);
     assert_eq!(saved.preview_pane_width, 420);
-    assert_eq!(saved.ui_rail_width, 232);
+    assert_eq!(saved.ui_rail_width, 212);
     let kept = update_settings(
         &connection,
         &crate::model::SettingsPatch {
@@ -2434,6 +2435,7 @@ fn builtin_browser_stays_off_until_the_user_enables_it() {
             preview_pane_width: 300,
             avatar_hero: crate::model::DEFAULT_AVATAR_HERO.into(),
             right_panel_tabs: crate::model::DEFAULT_RIGHT_PANEL_TABS.into(),
+            sidebar_avatars: Vec::new(),
             check_update_on_startup: false,
             ui_update_dismissed_version: String::new(),
         },
@@ -4179,6 +4181,7 @@ fn free_url_and_routed_download_do_not_fetch_booth() {
             preview_pane_width: 300,
             avatar_hero: crate::model::DEFAULT_AVATAR_HERO.into(),
             right_panel_tabs: crate::model::DEFAULT_RIGHT_PANEL_TABS.into(),
+            sidebar_avatars: Vec::new(),
             check_update_on_startup: false,
             ui_update_dismissed_version: String::new(),
         },
@@ -4208,6 +4211,7 @@ fn free_url_and_routed_download_do_not_fetch_booth() {
             preview_pane_width: 300,
             avatar_hero: crate::model::DEFAULT_AVATAR_HERO.into(),
             right_panel_tabs: crate::model::DEFAULT_RIGHT_PANEL_TABS.into(),
+            sidebar_avatars: Vec::new(),
             check_update_on_startup: false,
             ui_update_dismissed_version: String::new(),
         },
@@ -4332,6 +4336,7 @@ fn browser_settings(
             preview_pane_width: 300,
             avatar_hero: crate::model::DEFAULT_AVATAR_HERO.into(),
             right_panel_tabs: crate::model::DEFAULT_RIGHT_PANEL_TABS.into(),
+            sidebar_avatars: Vec::new(),
             check_update_on_startup: false,
             ui_update_dismissed_version: String::new(),
         },
@@ -4613,6 +4618,7 @@ fn launch_at_login_is_stored_only_with_background_mode() {
         preview_pane_width: 300,
         avatar_hero: crate::model::DEFAULT_AVATAR_HERO.into(),
         right_panel_tabs: crate::model::DEFAULT_RIGHT_PANEL_TABS.into(),
+        sidebar_avatars: Vec::new(),
         check_update_on_startup: false,
         ui_update_dismissed_version: String::new(),
     };
@@ -4819,6 +4825,7 @@ fn startup_sweep_moves_only_the_staged_file_without_network() {
             preview_pane_width: 300,
             avatar_hero: crate::model::DEFAULT_AVATAR_HERO.into(),
             right_panel_tabs: crate::model::DEFAULT_RIGHT_PANEL_TABS.into(),
+            sidebar_avatars: Vec::new(),
             check_update_on_startup: false,
             ui_update_dismissed_version: String::new(),
         },
@@ -6238,4 +6245,100 @@ fn section_items(detail: &crate::view::AvatarDetail, category: &str) -> Vec<(Str
                 .map(|item| (item.booth_id.clone(), item.via_base_body))
         })
         .collect()
+}
+
+fn pin_patch(ids: &[&str]) -> crate::model::SettingsPatch {
+    crate::model::SettingsPatch {
+        sidebar_avatars: Some(ids.iter().map(|id| id.to_string()).collect()),
+        ..crate::model::SettingsPatch::default()
+    }
+}
+
+fn plain_avatars(connection: &Connection, ids: &[&str]) {
+    for id in ids {
+        connection
+            .execute(
+                "INSERT INTO avatars (id, display_name, base_body, aliases_json, is_builtin, owned, notes)
+                 VALUES (?1, ?1, NULL, '[]', 0, 1, '')",
+                params![id],
+            )
+            .unwrap();
+    }
+}
+
+#[test]
+fn sidebar_avatars_start_empty_and_keep_the_order_they_were_added_in() {
+    let connection = open_memory().unwrap();
+    let version: i64 = connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    let fresh = settings(&connection).unwrap();
+    assert!(fresh.sidebar_avatars.is_empty());
+    assert_eq!(fresh.ui_rail_width, 212);
+
+    let saved =
+        update_settings(&connection, &pin_patch(&[" pin-b ", "pin-a", "", "pin-b"])).unwrap();
+    assert_eq!(saved.sidebar_avatars, ["pin-b", "pin-a"]);
+    // A patch for another setting leaves the list alone.
+    let other = update_settings(
+        &connection,
+        &crate::model::SettingsPatch {
+            ui_rail_collapsed: Some(true),
+            ..crate::model::SettingsPatch::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(other.sidebar_avatars, ["pin-b", "pin-a"]);
+    assert_eq!(
+        setting(&connection, "sidebar_avatars").unwrap().as_deref(),
+        Some(r#"["pin-b","pin-a"]"#)
+    );
+    let cleared = update_settings(&connection, &pin_patch(&[])).unwrap();
+    assert!(cleared.sidebar_avatars.is_empty());
+}
+
+#[test]
+fn sidebar_avatars_ignore_a_broken_stored_value_and_oversized_input() {
+    let connection = open_memory().unwrap();
+    set_setting(&connection, "sidebar_avatars", "not json").unwrap();
+    assert!(settings(&connection).unwrap().sidebar_avatars.is_empty());
+    set_setting(&connection, "sidebar_avatars", r#"{"a":1}"#).unwrap();
+    assert!(settings(&connection).unwrap().sidebar_avatars.is_empty());
+
+    let long = "x".repeat(201);
+    let many: Vec<String> = (0..260).map(|index| format!("pin-{index}")).collect();
+    let mut input: Vec<&str> = vec![long.as_str()];
+    input.extend(many.iter().map(String::as_str));
+    let saved = update_settings(&connection, &pin_patch(&input)).unwrap();
+    assert_eq!(saved.sidebar_avatars.len(), 200);
+    assert_eq!(saved.sidebar_avatars[0], "pin-0");
+    assert_eq!(saved.sidebar_avatars[199], "pin-199");
+}
+
+#[test]
+fn merging_or_deleting_an_avatar_updates_the_sidebar_list() {
+    let mut connection = open_memory().unwrap();
+    plain_avatars(&connection, &["pin-a", "pin-b", "pin-c", "pin-d"]);
+    update_settings(&connection, &pin_patch(&["pin-a", "pin-b", "pin-c"])).unwrap();
+
+    // The merged avatar keeps its place under the id it was merged into.
+    merge_avatars(&mut connection, "pin-a", "pin-d").unwrap();
+    assert_eq!(
+        settings(&connection).unwrap().sidebar_avatars,
+        ["pin-d", "pin-b", "pin-c"]
+    );
+    // Merging into an avatar that is already listed leaves one entry, at the earlier place.
+    merge_avatars(&mut connection, "pin-c", "pin-d").unwrap();
+    assert_eq!(
+        settings(&connection).unwrap().sidebar_avatars,
+        ["pin-d", "pin-b"]
+    );
+    delete_avatar(&mut connection, "pin-b").unwrap();
+    assert_eq!(settings(&connection).unwrap().sidebar_avatars, ["pin-d"]);
+
+    // An avatar that is not listed changes nothing.
+    plain_avatars(&connection, &["pin-e"]);
+    delete_avatar(&mut connection, "pin-e").unwrap();
+    assert_eq!(settings(&connection).unwrap().sidebar_avatars, ["pin-d"]);
 }

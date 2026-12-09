@@ -651,6 +651,7 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
                         preview_pane_width: settings.preview_pane_width,
                         avatar_hero: crate::model::DEFAULT_AVATAR_HERO.into(),
                         right_panel_tabs: settings.right_panel_tabs,
+                        sidebar_avatars: settings.sidebar_avatars,
                         check_update_on_startup: settings.check_update_on_startup,
                         ui_update_dismissed_version: settings.ui_update_dismissed_version,
                     },

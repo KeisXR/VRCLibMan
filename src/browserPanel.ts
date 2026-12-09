@@ -15,6 +15,7 @@ export const BROWSER_PANEL_COVER_SELECTORS = [
   ".account-popover",
   ".product-actions-panel",
   ".avatar-add-panel",
+  ".nav-pin-popover",
   ".preview-overlay",
   ".setup-screen",
   ".setup-guide",

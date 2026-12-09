@@ -3,33 +3,34 @@
  *
  * 正本は src/styles.css。このファイルはほかのプロジェクトへ持ち出すための写しで、
  * アプリからは読み込んでいない。src/styles.css の変数を変えたら、ここも同じ値に合わせる。
- * 値はすべて src/styles.css からそのまま写している（行番号は 2026-11-03 時点の main）。
+ * 値はすべて src/styles.css からそのまま写している。
  *
  * ダークモードは OS 設定（prefers-color-scheme）だけで切り替わる。手動の切替クラスはない。
  */
 
-/* ---- ライト（src/styles.css 1〜44 行） ---- */
+/* ---- ライト（src/styles.css 先頭の :root） ---- */
 :root {
   color-scheme: light;
 
   /* 面 */
-  --bg: #f5f6f8;                /* ページ背景 */
-  --sidebar: #eceef1;           /* 左サイドバー・ジャンル列 */
-  --divider: #e1e3e9;           /* サイドバーとメインの境目 */
-  --surface: #ffffff;           /* カード・パネル・選択中のタブ */
-  --surface-secondary: #f7f7f9; /* 入力欄・チップ・バッジの地 */
-  --sunken: #f7f7f9;            /* 進捗の溝・ログ・アドレス欄 */
+  --bg: #ffffff;                /* ページ背景・ジャンル列 */
+  --sidebar: #f7f7f8;           /* 左サイドバー */
+  --divider: #ebebef;           /* 列の境目（--line と同じ色） */
+  --surface: #ffffff;           /* カード・パネル・入力欄・線のボタン */
+  --surface-secondary: #f4f4f6; /* チップ・バッジ・画像の下地 */
+  --sunken: #f4f4f6;            /* 進捗の溝・ログ・アドレス欄 */
 
   /* 文字 */
-  --text: #20222b;
-  --text-secondary: #686c78;    /* 補足・未選択のナビやタブ。白地で約 5.2:1、--bg で約 4.8:1、--sidebar で約 4.5:1 */
+  --text: #1c1d22;
+  --text-secondary: #666a75;    /* 補足・アイコン・未選択のタブ。白地で約 5.4:1、--sidebar で約 5.0:1 */
+  --nav-text: #3f4149;          /* 選んでいないナビの行（サイドバー・ジャンル列・設定のカテゴリ）。--sidebar で約 9.5:1 */
   --avatar-hero-sub: #5d616c;
-  --text-note: #4e525d;         /* 操作の結果・前提条件・失敗の説明（.note-strong）。白地で約 7.8:1、--bg で約 7.2:1 */
+  --text-note: #4e525d;         /* 操作の結果・前提条件・失敗の説明（.note-strong）。白地で約 7.8:1 */
   --muted: var(--text-secondary);
-  --faint: #a0a4ae;             /* 件数ゼロ・小見出し・欠けている状態 */
+  --faint: #9a9da7;             /* 件数ゼロ・ナビのグループ名・欠けている状態。白地で約 2.7:1 なので本文には使わない */
 
   /* 主ボタン（無彩色。黒地に白文字、ダークでは反転） */
-  --button: #20222b;
+  --button: #1c1d22;
   --button-text: #ffffff;
   --button-hover: #000000;
   --accent: var(--button);
@@ -41,24 +42,27 @@
   --warn: #8a6a12;
   --danger: #9d3b32;
 
-  /* 線・ホバー・影・トグル */
-  --line: #e9eaf0;
-  --border: #e9eaf0;
-  --control-border: #d4d7e0;    /* 副ボタン・全画面の単独入力欄・選択欄の控えめな枠線 */
-  --hover: #f4f5f8;
+  /* 線・ホバー・選択・影・トグル */
+  --line: #ebebef;              /* 面を囲む線・区切り線 */
+  --border: #ebebef;
+  --control-border: #dcdde3;    /* 入力欄・線のボタンの枠（面の線より一段濃い） */
+  --hover: #f1f1f4;
+  --selected: rgba(28, 29, 34, 0.06); /* 選択中のナビ・タブ・チップの地。下の色に重ねる */
   --row-hover: rgba(32, 34, 43, 0.028);
   --toggle-border: #6d7280;     /* WinUI 3 調トグルの OFF 枠 */
   --toggle-hover: rgba(32, 34, 43, 0.05);
   --toggle-knob-off: #585c68;
   --winui-ease: cubic-bezier(0.1, 0.9, 0.2, 1);
-  --shadow: 0 4px 16px rgba(0, 0, 0, 0.06);
+  --ring: 0 0 0 1px var(--line); /* 置いてある面を囲む 1px の線 */
+  --shadow: 0 0 0 1px rgba(15, 16, 20, 0.05), 0 8px 28px rgba(15, 16, 20, 0.12); /* 浮いている層（メニュー・ダイアログ・浮かぶパネル）だけ */
 
   /* 角丸 */
-  --radius-sm: 10px;       /* タブ・小さな行操作・ナビの行 */
-  --radius-control: 12px;  /* 文字ボタン・検索欄・入力欄・バナー */
-  --radius: 18px;          /* カード・パネル・空表示 */
-  --radius-lg: 20px;       /* ドロップ領域・セットアップカード */
-  --radius-pill: 9999px;   /* 状態バッジ・チップ・丸いアイコンボタン */
+  --radius-xs: 5px;        /* 状態の札・チップ・バッジ */
+  --radius-sm: 6px;        /* タブ・小さな行操作・ナビの行・小さなサムネイル */
+  --radius-control: 8px;   /* ボタン・検索欄・入力欄・バナー・サムネイル */
+  --radius: 10px;          /* カード・パネル・空表示 */
+  --radius-lg: 12px;       /* ドロップ領域・セットアップカード */
+  --radius-pill: 9999px;   /* 数のバッジ・丸いアイコンボタン・トグル・進捗 */
 
   /* 動き */
   --motion: 160ms;
@@ -69,33 +73,34 @@
   --space-3: 12px;
   --space-4: 16px;
   --space-5: 24px;
-  --space-6: 40px;
+  --space-6: 32px;
 
   /* レイアウト */
-  --sidebar-width: 232px;
+  --sidebar-width: 212px;
   --sidebar-collapsed-width: 60px;
   --content-max: 1120px;
 
   /* 文字（OS の UI フォント。日本語は Yu Gothic UI / Hiragino Sans / Noto Sans JP / Meiryo） */
   --font: -apple-system, system-ui, "Segoe UI Variable", "Segoe UI", "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", "Meiryo", sans-serif;
   font-family: var(--font);
-  font-size: 15px;
-  line-height: 1.55;
+  font-size: 14px;
+  line-height: 1.5;
 }
 
-/* ---- ダーク（src/styles.css 46〜69 行） ---- */
+/* ---- ダーク（src/styles.css の最初の prefers-color-scheme: dark） ---- */
 @media (prefers-color-scheme: dark) {
   :root {
     color-scheme: dark;
-    --bg: #121214;
-    --sidebar: #17171a;
-    --divider: #2e2e34;
-    --surface: #1c1c1f;
-    --surface-secondary: #26262b;
-    --sunken: #26262b;
-    --text: #f3f3f5;
+    --bg: #18181b;
+    --sidebar: #121214;
+    --divider: #29292e;
+    --surface: #18181b;
+    --surface-secondary: #222226;
+    --sunken: #222226;
+    --text: #f1f1f3;
     --text-secondary: #9b9ba6;
-  --avatar-hero-sub: #b4b4be;
+    --nav-text: #c9c9d1;
+    --avatar-hero-sub: #b4b4be;
     --text-note: #c4c4cc;
     --faint: #7e7e88;
     --button: #f5f5f7;
@@ -104,20 +109,21 @@
     --good: #8fceab;
     --warn: #e2c36a;
     --danger: #f0a8a2;
-    --line: #2e2e34;
-    --border: #2e2e34;
-    --control-border: #3a3a44;
-    --hover: #2a2a30;
+    --line: #29292e;
+    --border: #29292e;
+    --control-border: #36363d;
+    --hover: #232327;
+    --selected: rgba(255, 255, 255, 0.08);
     --row-hover: rgba(255, 255, 255, 0.03);
     --toggle-border: #8b8b96;
     --toggle-hover: rgba(255, 255, 255, 0.06);
     --toggle-knob-off: #cfcfd8;
-    --shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+    --shadow: 0 0 0 1px rgba(255, 255, 255, 0.07), 0 10px 32px rgba(0, 0, 0, 0.55);
   }
 }
 
 /* ---- 線のアクセント（朱）と選択枠（src/styles.css「線のアクセント」ブロック） ----
- * 面は塗らず、選択・見出し・進捗・フォーカスに細い線だけ使う。
+ * 面は塗らず、選択・進捗・フォーカスに細い線だけ使う。見出しには付けない。
  * 曲線（角丸の辺に沿って曲がる線）にアクセントを付けない。許すのは全周の枠、
  * 直線の縦棒と、角丸の内側に置く独立した直線の下線だけ。縦棒と下線の両端は丸くてよい（--accent-cap、2px まで）。進捗バーは例外。
  * --selection-outline は商品カードと確認画面のタブの 1px 中立色の全周枠。 */
@@ -126,8 +132,7 @@
   --line-selection: rgba(166, 54, 31, 0.55);
   --selection-outline: #7c808b;
   --accent-line: 2px;        /* 下線の太さ */
-  --accent-bar: 3px;         /* 縦棒の幅（ナビ・設定見出し） */
-  --accent-bar-lg: 4px;      /* 縦棒の幅（ページ見出し） */
+  --accent-bar: 3px;         /* 縦棒の幅（ナビ・設定のカテゴリ） */
   --accent-inset: var(--radius-sm); /* 下線の左右の余白。角丸の半径以上にして曲線に触れない */
   --accent-offset: 3px;      /* 下線の下端からの位置 */
   --accent-cap: 2px;         /* 縦棒と下線の端の丸み。--accent-line と同じ値で、2px まで */
@@ -144,7 +149,7 @@
  *   height: var(--accent-line); border-radius: var(--accent-cap); background: var(--line-accent);
  * } */
 
-/* ---- 任意: 土台の決まり（src/styles.css 86〜95 行と「線のアクセント」ブロックのフォーカス） ----
+/* ---- 任意: 土台の決まり（src/styles.css の :focus-visible・動きを減らす設定と「線のアクセント」ブロックのフォーカス） ----
  * 変数ではないが方針の一部なので、そのまま使えるように写している。不要なら消してよい。 */
 :focus-visible {
   outline: 2px solid var(--text);

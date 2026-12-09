@@ -146,7 +146,8 @@ flowchart LR
 
 ```
 [role="menu"], [role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open],
-.account-popover, .product-actions-panel, .avatar-add-panel, .preview-overlay, .setup-screen
+.account-popover, .product-actions-panel, .avatar-add-panel, .nav-pin-popover, .preview-overlay,
+.setup-screen, .setup-guide
 ```
 
 `coveringRects` は、表示域そのものを含む層を数えません。浮かぶパネル（`.right-panel-float`）はこの一覧に入っておらず、中のページを隠しません。
@@ -688,18 +689,18 @@ settings はキーと値の表です。どのキーも `INSERT OR IGNORE` で足
 
 | 変数 | ライト | ダーク | 右パネルでの用途 |
 | --- | --- | --- | --- |
-| `--bg` | `#f5f6f8` | `#121214` | パネルの地 |
-| `--surface` | `#fff` | `#1c1c1f` | 選択中のタブ、操作バー、ページの表示域 |
-| `--surface-secondary` | `#f7f7f9` | `#26262b` | 押された・開いたアイコン |
-| `--sunken` | `#f7f7f9` | `#26262b` | アドレス欄 |
-| `--text` / `--text-secondary` | `#20222b` / `#686c78` | `#f3f3f5` / `#9b9ba6` | 選択中 / 通常のタブ |
-| `--line` | `#e9eaf0` | `#2e2e34` | 本文のカードの枠、選択中のタブの輪郭、ツール行の下の線、移動ボタンのまとまりとアドレス欄の枠 |
-| `--hover` | `#f4f5f8` | `#2a2a30` | ホバー |
-| `--button` | `#20222b` | `#f5f5f7` | 並べ替えの挿入線 |
-| `--shadow` | `0 4px 16px rgba(0,0,0,.06)` | `0 4px 16px rgba(0,0,0,.28)` | 選択中のタブ、浮かぶパネル |
-| `--radius-sm` / `--radius-pill` / `--radius` | 10px / 9999px / 18px | 同じ | タブ / × とアイコン / 浮かぶパネル |
+| `--bg` | `#ffffff` | `#18181b` | パネルの地 |
+| `--surface` | `#ffffff` | `#18181b` | 選択中のタブ、操作バー、ページの表示域 |
+| `--surface-secondary` | `#f4f4f6` | `#222226` | 押された・開いたアイコン |
+| `--sunken` | `#f4f4f6` | `#222226` | アドレス欄 |
+| `--text` / `--text-secondary` | `#1c1d22` / `#666a75` | `#f1f1f3` / `#9b9ba6` | 選択中 / 通常のタブ |
+| `--line` | `#ebebef` | `#29292e` | 本文のカードの枠、選択中のタブの輪郭、ツール行の下の線、移動ボタンのまとまりとアドレス欄の枠 |
+| `--hover` | `#f1f1f4` | `#232327` | ホバー |
+| `--button` | `#1c1d22` | `#f5f5f7` | 並べ替えの挿入線 |
+| `--shadow` | `0 0 0 1px rgba(15,16,20,.05), 0 8px 28px rgba(15,16,20,.12)` | `0 0 0 1px rgba(255,255,255,.07), 0 10px 32px rgba(0,0,0,.55)` | 浮かぶパネル、＋メニュー（選択中のタブには使わない） |
+| `--radius-sm` / `--radius-pill` / `--radius` | 6px / 9999px / 10px | 同じ | タブ / × とアイコン / 浮かぶパネル |
 | `--motion` | 160ms | 同じ | 背景、色、透明度の変化 |
-| `--space-1`〜`--space-6` | 4 / 8 / 12 / 16 / 24 / 40 | 同じ | 余白 |
+| `--space-1`〜`--space-6` | 4 / 8 / 12 / 16 / 24 / 32 | 同じ | 余白 |
 
 ダークは `@media (prefers-color-scheme: dark)` で切り替えます。OS の設定に従い、アプリにダークの切り替えはありません。
 
@@ -716,7 +717,7 @@ ChatGPT アプリのサイドパネルにならい、タブ列はアプリの地
   - タブが入りきらないときは、縦のホイールも横のスクロールに回し（動かす向きの端に着いたら回さない）、選んだタブを帯の中の見える位置へ寄せます。続きのある側の端は 24px の `mask-image` でぼかします（`data-more-start` / `data-more-end`、計算は `src/scrollEdges.ts`）。
 - `.right-panel-tab`
   - 角丸は `--radius-sm`、文字は `--text-secondary` です。ホバーで `--hover` と `--text` になります。
-  - 選択中は `--surface`、`font-weight: 650`、`--line` の 1px の輪郭と弱い影です。
+  - 選択中は `--surface`、`font-weight: 600`、`--line` の 1px の輪郭と弱い影（`0 1px 2px rgba(0,0,0,.04)`）です。
   - どのタブにも最低幅があります。選んでいないタブは 36px、選択中は 72px で、それ以上は縮めず、入りきらない分は帯を横にスクロールさせます。以前は選択中のタブだけを縮めない指定（`flex-shrink: 0`）だったため、1180×800 の既定幅で 3 タブにすると、ほかのタブが幅 0 まで潰れて中のボタンが重なり、プレビューを押すとファイルが選ばれていました。
   - ヘッダー（`.right-panel-head`、`container-type: inline-size`）が 480px 未満のときは、選んでいないタブをアイコンだけにし、× も置きません。名前の 1 文字だけが切れて残ると読めず、× はアイコンと押し間違えるためです。名前は視覚的に隠して読み上げに残し、各タブの `title` にも入れます。閉じるときは選んでから閉じます。480px 以上では、選んでいないタブも最低幅 72px で名前と × を出します。
   - どのタブも幅の上限は 240px で、タブ欄がそれより狭いときはタブ欄の幅です（`max-width: min(240px, 100%)`）。ページのタイトルが長くてもラベルが省略記号で切れ、× はタブ欄の内側に残って押せ、ほかのタブも潰れません。上限が無いと、縮まない選択中のタブが × ごとスクロールバーの無いタブ欄の外へはみ出し、ほかのタブは幅0になっていました。
