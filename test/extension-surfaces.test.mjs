@@ -13,21 +13,44 @@ function load(context, files) {
   for (const file of files) runInContext(readFileSync(`extension/${file}`, "utf8"), context, { filename: file });
 }
 
-async function optionsHarness({ connection = { status: 200, hasToken: true } } = {}) {
+async function optionsHarness({ connection = { status: 200, hasToken: true }, fakeTimers = false, sendImpl = null } = {}) {
   const { window } = parseHTML(readFileSync("extension/options.html", "utf8"));
   const local = { pairingToken: "ABCD-2345", routeDownloads: false, autoPurchase: true, showBadges: true, followPageAvatar: true };
+  let now = 1_000_000;
+  let nextTimer = 1;
+  const timers = new Map();
+  const trackedTimers = new Set();
+  let visibility = "visible";
+  Object.defineProperty(window.document, "visibilityState", { configurable: true, get: () => visibility });
+  class FakeDate extends Date {
+    static now() { return now; }
+  }
+  const vmSetTimeout = fakeTimers
+    ? (fn, ms) => { const id = nextTimer++; timers.set(id, { at: now + Math.max(0, ms ?? 0), fn }); return id; }
+    : (fn, ms) => {
+        const id = setTimeout(() => { trackedTimers.delete(id); fn(); }, ms);
+        trackedTimers.add(id);
+        return id;
+      };
+  const vmClearTimeout = fakeTimers
+    ? (id) => { timers.delete(id); }
+    : (id) => { trackedTimers.delete(id); clearTimeout(id); };
   const context = createContext({
     document: window.document,
     Node: window.Node,
     window: { confirm: () => true },
     URL,
-    Date,
-    setTimeout,
+    Date: fakeTimers ? FakeDate : Date,
+    setTimeout: vmSetTimeout,
+    clearTimeout: vmClearTimeout,
     chrome: {
       runtime: {
         getManifest: () => ({ version: "0.0.0" }),
         // 実際の chrome と同じく、答えは次のタスクで返す（イベントの配信が終わってから）。
-        sendMessage: (message) => new Promise((resolve) => setTimeout(() => resolve(message.type === "connection" ? connection : { ok: true, enabled: message.enabled }), 0)),
+        sendMessage: (message) => new Promise((resolve) => setTimeout(() => {
+          if (sendImpl) resolve(sendImpl(message));
+          else resolve(message.type === "connection" ? connection : { ok: true, enabled: message.enabled });
+        }, 0)),
       },
       storage: {
         onChanged: { addListener() {} },
@@ -44,6 +67,7 @@ async function optionsHarness({ connection = { status: 200, hasToken: true } } =
   const document = window.document;
   const cardOf = (selector) => document.querySelector(selector).closest(".card");
   return {
+    window,
     document,
     local,
     cardNote: (selector) => cardOf(selector).querySelector(".card-status")?.textContent ?? null,
@@ -53,40 +77,223 @@ async function optionsHarness({ connection = { status: 200, hasToken: true } } =
       document.querySelector(selector).checked = checked;
       document.querySelector(selector).dispatchEvent(new window.Event("change"));
     },
+    advance: async (ms) => {
+      const until = now + ms;
+      for (;;) {
+        const due = [...timers.entries()].filter(([, t]) => t.at <= until).sort((a, b) => a[1].at - b[1].at)[0];
+        if (!due) break;
+        timers.delete(due[0]);
+        now = due[1].at;
+        due[1].fn();
+        await ticks();
+      }
+      now = until;
+    },
+    setVisibility: (next) => {
+      visibility = next;
+      document.dispatchEvent(new window.Event("visibilitychange"));
+    },
+    cleanup: () => {
+      for (const id of trackedTimers) clearTimeout(id);
+      trackedTimers.clear();
+      timers.clear();
+    },
   };
 }
 
 test("the settings page puts each result under the card that was used, after the awaited work", async () => {
   const h = await optionsHarness();
-  h.document.querySelector("#token").value = "WXYZ-6789";
-  h.click("#save-token");
-  await ticks();
-  assert.equal(h.local.pairingToken, "WXYZ-6789");
-  assert.equal(h.cardNote("#save-token"), "ペアリングコードを保存し、VRCLibMan に接続しました");
-  assert.equal(h.document.querySelector("#save-token").textContent, "接続する");
-  // 次の操作の結果は、そのカードの下だけに出る（前のカードの結果は消える）。
-  h.change("#auto-purchase", false);
-  await ticks();
-  assert.equal(h.local.autoPurchase, false);
-  assert.equal(h.cardNote("#auto-purchase"), "購入完了ページの自動登録をオフにしました");
-  assert.deepEqual(h.notes(), ["購入完了ページの自動登録をオフにしました"]);
-  h.change("#route-downloads", true);
-  await ticks();
-  assert.equal(h.cardNote("#route-downloads"), "ダウンロードしたファイルを自動整理します");
-  h.change("#follow-page-avatar", false);
-  await ticks();
-  assert.equal(h.cardNote("#follow-page-avatar"), "ページを移っても、選んだアバターのままにします");
-  // 上の帯も同じ文を出す。
-  assert.equal(h.document.querySelector("#status").textContent, "ページを移っても、選んだアバターのままにします");
+  try {
+    h.document.querySelector("#token").value = "WXYZ-6789";
+    h.click("#save-token");
+    await ticks();
+    assert.equal(h.local.pairingToken, "WXYZ-6789");
+    assert.equal(h.cardNote("#save-token"), "ペアリングコードを保存し、VRCLibMan に接続しました");
+    assert.equal(h.document.querySelector("#save-token").textContent, "接続する");
+    // 次の操作の結果は、そのカードの下だけに出る（前のカードの結果は消える）。
+    h.change("#auto-purchase", false);
+    await ticks();
+    assert.equal(h.local.autoPurchase, false);
+    assert.equal(h.cardNote("#auto-purchase"), "購入完了ページの自動登録をオフにしました");
+    assert.deepEqual(h.notes(), ["購入完了ページの自動登録をオフにしました"]);
+    h.change("#route-downloads", true);
+    await ticks();
+    assert.equal(h.cardNote("#route-downloads"), "ダウンロードしたファイルを自動整理します");
+    h.change("#follow-page-avatar", false);
+    await ticks();
+    assert.equal(h.cardNote("#follow-page-avatar"), "ページを移っても、選んだアバターのままにします");
+    // 上の帯も同じ文を出す。
+    assert.equal(h.document.querySelector("#status").textContent, "ページを移っても、選んだアバターのままにします");
+  } finally {
+    h.cleanup();
+  }
 });
 
 test("a connection that cannot be confirmed is not reported as confirmed", async () => {
   const h = await optionsHarness({ connection: { status: 401, hasToken: true } });
-  h.click("#save-token");
-  await ticks();
-  const note = h.cardNote("#save-token");
-  assert.ok(note, "the pairing card shows the result");
-  assert.doesNotMatch(note, /確認しました|接続しました/);
+  try {
+    h.click("#save-token");
+    await ticks();
+    const note = h.cardNote("#save-token");
+    assert.ok(note, "the pairing card shows the result");
+    assert.doesNotMatch(note, /確認しました|接続しました/);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("the settings page auto-dismisses good notices after 3s, pauses on hover/focus/hidden, and keeps warn notices", async () => {
+  const h = await optionsHarness({ fakeTimers: true });
+  try {
+    const statusBar = h.document.querySelector("#status-bar");
+    const closeBtn = h.document.querySelector("#status-close");
+    const fire = (el, type, init = {}) => {
+      const event = new h.window.Event(type, { bubbles: true });
+      Object.assign(event, init);
+      el.dispatchEvent(event);
+    };
+
+    // 通常の成功通知は 3000ms で上の帯とカード直下の両方が消える。
+    h.change("#auto-purchase", false);
+    await ticks();
+    assert.equal(statusBar.hidden, false);
+    assert.equal(h.cardNote("#auto-purchase"), "購入完了ページの自動登録をオフにしました");
+    await h.advance(2999);
+    assert.equal(statusBar.hidden, false);
+    assert.equal(h.cardNote("#auto-purchase"), "購入完了ページの自動登録をオフにしました");
+    await h.advance(1);
+    assert.equal(statusBar.hidden, true);
+    assert.deepEqual(h.notes(), []);
+
+    // ホバー中・フォーカス中は止まり、離れると最低 1500ms 残る。
+    h.change("#show-badges", false);
+    await ticks();
+    await h.advance(2500);
+    fire(statusBar, "mouseenter");
+    await h.advance(10_000);
+    assert.equal(statusBar.hidden, false, "hover keeps status bar visible");
+    fire(closeBtn, "focusin", { relatedTarget: null });
+    fire(statusBar, "mouseleave");
+    await h.advance(10_000);
+    assert.equal(statusBar.hidden, false, "focus keeps status bar visible after mouse leaves");
+    fire(closeBtn, "focusout", { relatedTarget: h.document.body });
+    await h.advance(1499);
+    assert.equal(statusBar.hidden, false, "leaving gives at least 1500ms");
+    await h.advance(1);
+    assert.equal(statusBar.hidden, true);
+
+    // タブが非表示の間は進まず、戻ってから残り時間だけ進む。
+    h.setVisibility("hidden");
+    h.change("#follow-page-avatar", false);
+    await ticks();
+    await h.advance(60_000);
+    assert.equal(statusBar.hidden, false, "hidden tab pauses countdown");
+    h.setVisibility("visible");
+    await h.advance(2999);
+    assert.equal(statusBar.hidden, false);
+    await h.advance(1);
+    assert.equal(statusBar.hidden, true);
+
+    // 連続で操作しても古いタイマーが新しい通知を消さない。
+    h.change("#auto-purchase", true);
+    await ticks();
+    await h.advance(2500);
+    h.change("#follow-page-avatar", true);
+    await ticks();
+    await h.advance(500);
+    assert.equal(statusBar.hidden, false, "old timer does not clear new notice");
+    assert.equal(h.document.querySelector("#status").textContent, "見ている商品の対応アバターを先頭に出して選びます");
+    await h.advance(2499);
+    assert.equal(statusBar.hidden, false);
+    await h.advance(1);
+    assert.equal(statusBar.hidden, true);
+
+    // 手動「閉じる」で消せる。
+    h.change("#route-downloads", true);
+    await ticks();
+    assert.equal(statusBar.hidden, false);
+    h.click("#status-close");
+    assert.equal(statusBar.hidden, true);
+    assert.deepEqual(h.notes(), []);
+  } finally {
+    h.cleanup();
+  }
+
+  // warn 通知は時間経過では消えず、閉じるまで残る。
+  const hWarn = await optionsHarness({ connection: { status: 401, hasToken: true }, fakeTimers: true });
+  try {
+    hWarn.click("#save-token");
+    await ticks();
+    assert.equal(hWarn.document.querySelector("#status-bar").hidden, false);
+    assert.ok(hWarn.cardNote("#save-token"));
+    await hWarn.advance(10 * 60_000);
+    assert.equal(hWarn.document.querySelector("#status-bar").hidden, false, "warn notice persists");
+    assert.ok(hWarn.cardNote("#save-token"));
+    hWarn.click("#status-close");
+    assert.equal(hWarn.document.querySelector("#status-bar").hidden, true);
+    assert.deepEqual(hWarn.notes(), []);
+  } finally {
+    hWarn.cleanup();
+  }
+});
+
+test("sidepanel auto-dismisses successful route-downloads status after 3s and keeps errors", async () => {
+  const { window } = parseHTML(readFileSync("extension/sidepanel.html", "utf8"));
+  window.HTMLElement.prototype.scrollIntoView = () => {};
+  const stored = { pairingToken: "ABCD-2345", routeDownloads: false, pendingDeliveries: [], downloadIntents: [], importHistory: [] };
+  let nextTimer = 1;
+  const timers = new Map();
+  let nextReply = { ok: true, enabled: true };
+  const context = createContext({
+    document: window.document,
+    Node: window.Node,
+    window,
+    URL,
+    Date,
+    setTimeout: (fn, ms) => { const id = nextTimer++; timers.set(id, { ms, fn }); return id; },
+    clearTimeout: (id) => { timers.delete(id); },
+    ResizeObserver: class { observe() {} disconnect() {} },
+    IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} },
+    chrome: {
+      runtime: {
+        getManifest: () => ({ version: "0.9.8" }),
+        getURL: (p) => `chrome-extension://test/${p}`,
+        openOptionsPage() {},
+        sendMessage: (msg) => new Promise((resolve) => setTimeout(() => resolve(msg.type === "connection" ? { hasToken: true, status: 200 } : nextReply), 0)),
+      },
+      storage: {
+        onChanged: { addListener() {} },
+        local: { get: async (d) => ({ ...d, ...stored }), set: async (v) => Object.assign(stored, v) },
+        session: { get: async () => ({ job: null, panelView: "" }), remove: async () => {} },
+      },
+      tabs: { query: async () => [], onActivated: { addListener() {} }, onUpdated: { addListener() {} } },
+      downloads: { search: async () => [] },
+    },
+  });
+  load(context, ["shared.js", "companion.js", "ui.js", "pagecards.js", "library.js", "sidepanel.js"]);
+  await ticks(20);
+  const routeInput = window.document.querySelector("#route-downloads");
+  const routeStatus = window.document.querySelector("#route-status");
+
+  routeInput.checked = true;
+  routeInput.dispatchEvent(new window.Event("change"));
+  await ticks(10);
+  assert.equal(routeStatus.hidden, false);
+  assert.equal(routeStatus.textContent, "ダウンロードしたファイルを自動整理します");
+  const routeTimers = [...timers.entries()].filter(([, t]) => t.ms === 3000);
+  assert.equal(routeTimers.length, 1);
+  timers.delete(routeTimers[0][0]);
+  routeTimers[0][1].fn();
+  assert.equal(routeStatus.hidden, true);
+  assert.equal(routeStatus.textContent, "");
+
+  nextReply = { ok: false, enabled: false, error: "アプリに接続できません" };
+  routeInput.checked = true;
+  routeInput.dispatchEvent(new window.Event("change"));
+  await ticks(10);
+  assert.equal(routeStatus.hidden, false);
+  assert.equal(routeStatus.textContent, "アプリに接続できません");
+  assert.equal([...timers.values()].filter((t) => t.ms === 3000).length, 0, "warn route status does not schedule auto-dismiss");
 });
 
 function libraryHarness() {

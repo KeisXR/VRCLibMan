@@ -10,6 +10,7 @@ import type { BrowserAction, BrowserBookmark, BrowserState } from "../types";
 import { errorText } from "../ui";
 import { tabKeyTarget } from "../keyboard";
 import { readableAddress } from "../browserAddress";
+import { NOTICE_DURATION_MS } from "../notice";
 import { BrowserTitleBar } from "./BrowserTitleBar";
 import {
   ArrowGlyph,
@@ -64,7 +65,11 @@ export function BrowserChrome({
   const state = stored ?? emptyState;
   const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
-  const [message, setMessage] = useState("");
+  const [message, setMessage] = useState<{ id: number; text: string } | null>(null);
+  const messageSeq = useRef(0);
+  const flashMessage = useCallback((text: string) => {
+    setMessage({ id: ++messageSeq.current, text });
+  }, []);
   const [address, setAddress] = useState("");
   const [addressFocused, setAddressFocused] = useState(false);
   const [edit, setEdit] = useState<BookmarkEdit | null>(null);
@@ -85,7 +90,7 @@ export function BrowserChrome({
   const active = pageTabs.find((tab) => tab.id === selectedId) ?? state.tabs.find((tab) => tab.id === selectedId);
   const disabled = working || state.busy;
   const zoom = active?.zoomFactor ?? 1;
-  const statusMessage = error || message || loadError || (state.busy
+  const statusMessage = error || message?.text || loadError || (state.busy
     ? "インポートまたはダウンロード中"
     : active?.loading ? "読み込み中…"
       : !state.open ? "ブラウザを開くか、URLを入力してください" : "");
@@ -124,6 +129,15 @@ export function BrowserChrome({
       if (!embedded) document.body.classList.remove("browser-toolbar-window");
     };
   }, [embedded]);
+
+  useEffect(() => {
+    if (!message) return;
+    const { id } = message;
+    const timer = window.setTimeout(() => {
+      setMessage((current) => (current?.id === id ? null : current));
+    }, NOTICE_DURATION_MS);
+    return () => window.clearTimeout(timer);
+  }, [message]);
 
   useEffect(() => {
     const switched = activeId.current !== (active?.id ?? null);
@@ -202,7 +216,7 @@ export function BrowserChrome({
       targeted = { ...command, hostId: command.hostId ?? hostIdForCommand };
     setWorking(true);
     setError("");
-    setMessage("");
+    setMessage(null);
     try {
       // The result is numbered like every state, so a slower read cannot put the old one back.
       applyBrowserState(await api.browserAction(targeted));
@@ -262,7 +276,7 @@ export function BrowserChrome({
         await api.saveBrowserBookmark(edit.originalUrl, edit.title, edit.url),
       );
       setEdit(null);
-      setMessage("ブックマークを保存しました");
+      flashMessage("ブックマークを保存しました");
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -276,7 +290,7 @@ export function BrowserChrome({
     try {
       applyBrowserState(await api.deleteBrowserBookmark(edit.originalUrl));
       setEdit(null);
-      setMessage("ブックマークを削除しました");
+      flashMessage("ブックマークを削除しました");
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -292,7 +306,7 @@ export function BrowserChrome({
     setError("");
     try {
       const result = await api.importBoothPage();
-      setMessage(`${result.inserted} 件追加、${result.updated} 件更新しました`);
+      flashMessage(`${result.inserted} 件追加、${result.updated} 件更新しました`);
       onImported?.();
     } catch (err) {
       setError(errorText(err));

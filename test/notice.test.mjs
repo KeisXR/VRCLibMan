@@ -78,6 +78,8 @@ test("banners: notices auto-dismiss, errors stay until closed", async () => {
   let nextTimer = 1;
   const timers = new Map();
   const realNow = Date.now;
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
   Date.now = () => now;
   window.setTimeout = (fn, ms) => { const id = nextTimer++; timers.set(id, { at: now + Math.max(0, ms ?? 0), fn }); return id; };
   window.clearTimeout = (id) => { timers.delete(id); };
@@ -321,6 +323,8 @@ test("banners: notices auto-dismiss, errors stay until closed", async () => {
     assert.equal(errorEl(), null);
   } finally {
     if (root) await act(async () => root.unmount());
+    window.setTimeout = realSetTimeout;
+    window.clearTimeout = realClearTimeout;
     Date.now = realNow;
     await server.close();
   }
@@ -339,6 +343,8 @@ test("banners slide out before they are removed, unless motion is reduced", asyn
   let nextTimer = 1;
   const timers = new Map();
   const realNow = Date.now;
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
   Date.now = () => now;
   window.setTimeout = (fn, ms) => { const id = nextTimer++; timers.set(id, { at: now + Math.max(0, ms ?? 0), fn }); return id; };
   window.clearTimeout = (id) => { timers.delete(id); };
@@ -460,6 +466,8 @@ test("banners slide out before they are removed, unless motion is reduced", asyn
     assert.equal(noticeEl(), null, "reduced motion removes the notice at once");
   } finally {
     if (root) await act(async () => root.unmount());
+    window.setTimeout = realSetTimeout;
+    window.clearTimeout = realClearTimeout;
     Date.now = realNow;
     delete window.matchMedia;
     await server.close();
@@ -492,4 +500,200 @@ test("failures that go through notify are marked to stay", () => {
   assert.match(timer, /left: var\(--radius-control\);\s*right: var\(--radius-control\);/);
   assert.doesNotMatch(timer, /accent/);
   assert.match(css, /prefers-reduced-motion: reduce\) \{\s*\.banner-timer \{ display: none; \}/);
+});
+
+test("AgentClients auto-dismisses normal successes and only persists partial batch failures", async () => {
+  const { parseHTML } = await import("linkedom");
+  const { window } = parseHTML('<html><body><div id="root"></div></body></html>');
+  window.location = new URL("http://localhost:1420/#/settings");
+  window.confirm = () => true;
+  for (const name of ["window", "document", "location", "HTMLElement", "Element", "Node", "Event", "CustomEvent", "EventTarget", "FocusEvent", "MouseEvent"]) {
+    if (window[name] !== undefined) Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: window[name] });
+  }
+  const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { userAgent: "test", clipboard: { writeText: async () => {} } } });
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+  const { act, createElement } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
+  let root;
+  let originalApi;
+  let apiRef;
+  try {
+    await server.ssrLoadModule("/src/preview/api.ts");
+    const { api } = await server.ssrLoadModule("/src/api.ts");
+    apiRef = api;
+    originalApi = { ...api };
+    const { AgentClients } = await server.ssrLoadModule("/src/components/AgentClients.tsx");
+
+    let failSecond = false;
+    const clients = [
+      { id: "a1", label: "Agent One", installed: true, verified: true, automatic: true, config: "none", skill: "none", configPath: "/a1.json", note: "", manual: "{}" },
+      { id: "a2", label: "Agent Two", installed: true, verified: true, automatic: true, config: "none", skill: "unsupported", configPath: "/a2.json", note: "", manual: "{}" },
+    ];
+    api.agentClients = async () => clients.map((item) => ({ ...item }));
+    api.changeAgentConfig = async (id, enable) => {
+      if (failSecond && id === "a2") throw new Error("書き込みに失敗しました");
+      const target = clients.find((item) => item.id === id);
+      return { id, label: target.label, changed: [enable ? "add" : "remove"], backups: [] };
+    };
+    api.changeAgentSkill = async (id) => {
+      const target = clients.find((item) => item.id === id);
+      return { id, label: target.label, changed: ["skill"], backups: [] };
+    };
+
+    const notices = [];
+    const errors = [];
+    root = createRoot(document.getElementById("root"));
+    await act(async () => {
+      root.render(createElement(AgentClients, {
+        onNotify: (message, action, options) => notices.push({ message, action, options }),
+        onFail: (message) => errors.push(message),
+      }));
+      await tick();
+    });
+    const findBtn = (text) => [...document.querySelectorAll("button")].find((btn) => btn.textContent.trim() === text);
+    for (let i = 0; i < 40 && !findBtn("設定する"); i++) await act(tick);
+
+    await act(async () => {
+      findBtn("設定する").dispatchEvent(new window.Event("click", { bubbles: true }));
+      await tick();
+    });
+    assert.equal(notices.length, 1);
+    assert.match(notices[0].message, /Agent Oneに設定しました/);
+    assert.equal(notices[0].options?.persist, undefined, "single agent config success auto-dismisses");
+
+    await act(async () => {
+      findBtn("手順書（SKILL）を入れる").dispatchEvent(new window.Event("click", { bubbles: true }));
+      await tick();
+    });
+    assert.equal(notices.length, 2);
+    assert.match(notices[1].message, /手順書（SKILL）を入れました/);
+    assert.equal(notices[1].options?.persist, undefined, "skill install success auto-dismisses");
+
+    await act(async () => {
+      findBtn("見つかった 2 件に設定").dispatchEvent(new window.Event("click", { bubbles: true }));
+      await tick();
+    });
+    assert.equal(notices.length, 3);
+    assert.match(notices[2].message, /2 件に設定しました/);
+    assert.equal(notices[2].options?.persist, undefined, "all-success batch configure auto-dismisses");
+
+    failSecond = true;
+    await act(async () => {
+      findBtn("見つかった 2 件に設定").dispatchEvent(new window.Event("click", { bubbles: true }));
+      await tick();
+    });
+    assert.equal(notices.length, 4);
+    assert.match(notices[3].message, /1 件に設定しました/);
+    assert.match(notices[3].message, /Agent Two：書き込みに失敗しました/);
+    assert.equal(notices[3].options?.persist, true, "partial batch failure stays until dismissed");
+    assert.deepEqual(errors, []);
+  } finally {
+    if (apiRef && originalApi) Object.assign(apiRef, originalApi);
+    if (root) await act(async () => root.unmount());
+    if (prevNavigator) Object.defineProperty(globalThis, "navigator", prevNavigator);
+    await server.close();
+  }
+});
+
+test("BoothImportSettings and ExtensionInstructions reset copy labels after NOTICE_DURATION_MS", async () => {
+  const { parseHTML } = await import("linkedom");
+  const { window } = parseHTML('<html><body><div id="root"></div></body></html>');
+  window.location = new URL("http://localhost:1420/#/settings");
+  for (const name of ["window", "document", "location", "HTMLElement", "Element", "Node", "Event", "CustomEvent", "EventTarget"]) {
+    if (window[name] !== undefined) Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: window[name] });
+  }
+  const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { userAgent: "test", clipboard: { writeText: async () => {} } } });
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+  let now = 1_000_000;
+  let nextTimer = 1;
+  const timers = new Map();
+  const realNow = Date.now;
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+
+  const { act, createElement } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  Date.now = () => now;
+  window.setTimeout = (fn, ms) => { const id = nextTimer++; timers.set(id, { at: now + Math.max(0, ms ?? 0), fn }); return id; };
+  window.clearTimeout = (id) => { timers.delete(id); };
+  const tick = () => new Promise((resolve) => realSetTimeout(resolve, 10));
+  const advance = async (ms) => {
+    const until = now + ms;
+    for (;;) {
+      const due = [...timers.entries()].filter(([, t]) => t.at <= until).sort((a, b) => a[1].at - b[1].at)[0];
+      if (!due) break;
+      timers.delete(due[0]);
+      now = due[1].at;
+      await act(async () => { due[1].fn(); });
+    }
+    now = until;
+  };
+  let root;
+  let originalApi;
+  let apiRef;
+  try {
+    await server.ssrLoadModule("/src/preview/api.ts");
+    const { api } = await server.ssrLoadModule("/src/api.ts");
+    apiRef = api;
+    originalApi = { ...api };
+    const { NOTICE_DURATION_MS } = await server.ssrLoadModule("/src/notice.ts");
+    const { BoothImportSettings } = await server.ssrLoadModule("/src/components/BoothImportSettings.tsx");
+
+    api.integrationStatus = async () => ({
+      mode: "extension",
+      paired: true,
+      expectedExtensionVersion: "0.9.8",
+      extensionVersion: "0.9.8",
+      extensionLastSeenAt: "2026-12-01T00:00:00.000Z",
+      browserImport: null,
+      extensionImport: null,
+    });
+    api.extensionLink = async () => ({ listening: true, port: 17321, token: "ABCD-2345", error: null });
+    api.extensionPackage = async () => ({ path: "C:/ext", bundledVersion: "0.9.8", installedVersion: "0.9.8", upToDate: true });
+
+    root = createRoot(document.getElementById("root"));
+    await act(async () => {
+      root.render(createElement(BoothImportSettings, { onFail: () => {} }));
+      await tick();
+    });
+    const findBtn = (text) => [...document.querySelectorAll("button")].find((btn) => btn.textContent.trim() === text);
+    for (let i = 0; i < 40 && (!findBtn("パスをコピー") || !findBtn("コードをコピー")); i++) await act(tick);
+
+    const pathBtn = findBtn("パスをコピー");
+    assert.ok(pathBtn);
+    await act(async () => {
+      pathBtn.dispatchEvent(new window.Event("click", { bubbles: true }));
+      await tick();
+    });
+    assert.equal(pathBtn.textContent, "コピーしました");
+    await advance(NOTICE_DURATION_MS - 1);
+    assert.equal(pathBtn.textContent, "コピーしました");
+    await advance(1);
+    assert.equal(pathBtn.textContent, "パスをコピー");
+
+    const codeBtn = findBtn("コードをコピー");
+    assert.ok(codeBtn);
+    await act(async () => {
+      codeBtn.dispatchEvent(new window.Event("click", { bubbles: true }));
+      await tick();
+    });
+    assert.equal(codeBtn.textContent, "コピーしました");
+    await advance(NOTICE_DURATION_MS);
+    assert.equal(codeBtn.textContent, "コードをコピー");
+  } finally {
+    if (apiRef && originalApi) Object.assign(apiRef, originalApi);
+    if (root) await act(async () => root.unmount());
+    window.setTimeout = realSetTimeout;
+    window.clearTimeout = realClearTimeout;
+    Date.now = realNow;
+    if (prevNavigator) Object.defineProperty(globalThis, "navigator", prevNavigator);
+    await server.close();
+  }
 });

@@ -6,6 +6,7 @@ import { SettingRow } from "../components/SettingRow";
 import { SettingsLink } from "../components/SettingsLink";
 import { ProjectSyncWorkspace } from "../components/projectSync/ProjectSyncWorkspace";
 import {
+  checkHasAttention,
   checkLines,
   connectedText,
   pairedText,
@@ -50,12 +51,11 @@ export function ProjectSyncPage({ focus = null, focusRequest = 0 }: { focus?: st
   const forgetting = useRef(false);
 
   const reportResult = useCallback(
-    (ok: boolean, text: string, lines: string[] = []) => {
+    (ok: boolean, text: string, lines: string[] = [], persist = false) => {
       if (!shell) return;
       const body = [text, ...lines].filter(Boolean).join("\n");
       if (!body) return;
       if (ok) {
-        const persist = lines.length > 0 || body.includes("\n");
         shell.notify(body, undefined, persist ? { persist: true } : undefined);
       } else {
         shell.fail(body);
@@ -95,7 +95,12 @@ export function ProjectSyncPage({ focus = null, focusRequest = 0 }: { focus?: st
     try {
       const outcome = await api.projectSyncPair(serverUrl.trim(), username.trim() || null, secret, allowPlainHttp);
       showToken(outcome);
-      reportResult(true, withNote(pairedText(outcome), outcome.unencrypted_note), checkLines(outcome.check));
+      reportResult(
+        true,
+        withNote(pairedText(outcome), outcome.unencrypted_note),
+        checkLines(outcome.check),
+        Boolean(outcome.unencrypted_note) || checkHasAttention(outcome.check),
+      );
     } catch (err) {
       reportResult(false, errorText(err));
     } finally {
@@ -112,7 +117,12 @@ export function ProjectSyncPage({ focus = null, focusRequest = 0 }: { focus?: st
     try {
       const state = await api.projectSyncConnect(secret, allowPlainHttp);
       showToken(state);
-      reportResult(true, withNote(connectedText(state), state.unencrypted_note), checkLines(state.check));
+      reportResult(
+        true,
+        withNote(connectedText(state), state.unencrypted_note),
+        checkLines(state.check),
+        Boolean(state.unencrypted_note) || checkHasAttention(state.check),
+      );
     } catch (err) {
       reportResult(false, errorText(err));
     } finally {

@@ -67,6 +67,18 @@ export function transportText(transport: string): string | null {
   return TRANSPORT_LABELS[transport] ?? null;
 }
 
+/** 要対応・未確認・接続不可・認証不可など、自動で消さずに残すべき確認結果か。 */
+export function checkHasAttention(check: ProjectSyncAccessReport | null | undefined): boolean {
+  if (!check) return false;
+  return (
+    !check.reachable ||
+    check.token_valid === false ||
+    (check.problems ?? []).length > 0 ||
+    (check.notes ?? []).length > 0 ||
+    check.root_url_status === "unknown"
+  );
+}
+
 /** 登録でわかったこと（届くか、トークン、権限、ROOT_URL）。同期エンジンの画面の `checkText` と同じ言い方。 */
 export function checkLines(check: ProjectSyncAccessReport | null | undefined): string[] {
   if (!check) return [];

@@ -512,3 +512,96 @@ test("the feature stays apart from the projects page and remote sync", () => {
   const page = readFileSync("src/pages/ProjectSyncPage.tsx", "utf8");
   assert.doesNotMatch(page, /localStorage|sessionStorage|console\./, "nothing typed is stored or logged");
 });
+
+test("checkHasAttention flags problems, notes, unreachable, invalid token, and unknown root_url_status", async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  try {
+    const { checkHasAttention } = await server.ssrLoadModule("/src/projectSync.ts");
+    const ok = {
+      reachable: true,
+      token_valid: true,
+      login: "alice",
+      can_read_repository: true,
+      can_write_repository: true,
+      can_create_repository: true,
+      root_url_status: "ok",
+      server_root_url: "https://forgejo.example.test/",
+      problems: [],
+      notes: [],
+    };
+    assert.equal(checkHasAttention(null), false);
+    assert.equal(checkHasAttention(undefined), false);
+    assert.equal(checkHasAttention(ok), false);
+    assert.equal(checkHasAttention({ ...ok, root_url_status: "mismatch" }), false);
+    assert.equal(checkHasAttention({ ...ok, reachable: false }), true);
+    assert.equal(checkHasAttention({ ...ok, token_valid: false }), true);
+    assert.equal(checkHasAttention({ ...ok, problems: ["権限が足りません"] }), true);
+    assert.equal(checkHasAttention({ ...ok, notes: ["確認中"] }), true);
+    assert.equal(checkHasAttention({ ...ok, root_url_status: "unknown" }), true);
+  } finally {
+    await server.close();
+  }
+});
+
+test("clean server registration notice auto-dismisses, while unencrypted or attention results persist", async () => {
+  const window = setupDom("http://127.0.0.1:1420/#/project-sync");
+  let pairResponse;
+  const page = await renderPage(window, (api) => {
+    api.projectSyncTokenState = async () => ({ ...blankToken });
+    api.projectSyncPair = async () => pairResponse();
+  });
+  try {
+    const form = document.querySelector("#project-sync-pair");
+    const [urlInput, passInput, userInput] = form.querySelectorAll("input");
+    const cleanCheck = {
+      reachable: true,
+      token_valid: true,
+      login: "alice",
+      can_read_repository: true,
+      can_write_repository: true,
+      can_create_repository: true,
+      root_url_status: "ok",
+      server_root_url: "https://forgejo.example.test/",
+      problems: [],
+      notes: [],
+    };
+    pairResponse = () => ({
+      ...blankToken,
+      server_url: "https://forgejo.example.test/",
+      username: "alice",
+      registered: true,
+      transport: "https",
+      check: cleanCheck,
+      token_name: "vcc-git-sync-https",
+    });
+    await page.typeInto(urlInput, "https://forgejo.example.test/");
+    await page.typeInto(passInput, "ABCDE-FGHJK");
+    await page.typeInto(userInput, "alice");
+    await page.submit(form);
+    await page.wait(() => page.banner("notice").includes("vcc-git-sync-https"), "for clean https notice");
+    const cleanBanner = document.querySelector(".banner.notice");
+    assert.equal(cleanBanner.getAttribute("data-notice-persist"), null, "clean registration auto-dismisses");
+    assert.ok(cleanBanner.querySelector(".banner-timer"), "clean registration shows countdown timer");
+
+    pairResponse = () => ({
+      ...blankToken,
+      server_url: "http://forgejo.example.test:3000/",
+      username: "alice",
+      registered: true,
+      transport: "allowed-http",
+      plain_http_allowed: true,
+      unencrypted_note: "この接続は暗号化されていません。",
+      check: { ...cleanCheck, problems: ["権限が不足しています"] },
+      token_name: "vcc-git-sync-http",
+    });
+    await page.typeInto(urlInput, "http://forgejo.example.test:3000/");
+    await page.typeInto(passInput, "ABCDE-FGHJK");
+    await page.submit(form);
+    await page.wait(() => page.banner("notice").includes("vcc-git-sync-http"), "for attention notice");
+    const persistBanner = document.querySelector(".banner.notice");
+    assert.equal(persistBanner.getAttribute("data-notice-persist"), "true", "attention notice stays until closed");
+    assert.equal(persistBanner.querySelector(".banner-timer"), null, "persistent notice has no countdown timer");
+  } finally {
+    await page.close();
+  }
+});

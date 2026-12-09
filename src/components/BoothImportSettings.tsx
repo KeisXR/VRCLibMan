@@ -8,6 +8,7 @@ import type {
   IntegrationStatus,
 } from "../types";
 import { errorText } from "../ui";
+import { NOTICE_DURATION_MS } from "../notice";
 import { ImportMethodWizard } from "./ImportMethodWizard";
 import { confirmAction } from "../confirm";
 
@@ -28,7 +29,12 @@ export function ExtensionInstructions({ collapsible = false }: { collapsible?: b
   const [pkg, setPkg] = useState<ExtensionPackage | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState(0);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(0), NOTICE_DURATION_MS);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
   useEffect(() => {
     let alive = true;
     void api.extensionPackage().then(
@@ -65,12 +71,12 @@ export function ExtensionInstructions({ collapsible = false }: { collapsible?: b
                 type="button"
                 onClick={() =>
                   void navigator.clipboard.writeText(pkg.path).then(
-                    () => setCopied(true),
+                    () => setCopied((count) => count + 1),
                     (err: unknown) => setError(errorText(err)),
                   )
                 }
               >
-                {copied ? "コピーしました" : "パスをコピー"}
+                {copied > 0 ? "コピーしました" : "パスをコピー"}
               </button>
               <button className="button secondary" type="button" onClick={() => void revealInFolder(pkg.path).catch((err: unknown) => setError(errorText(err)))}>
                 フォルダを開く
@@ -160,9 +166,15 @@ export function BoothImportSettings({
 }) {
   const [state, setState] = useState<IntegrationStatus | null>(null);
   const [link, setLink] = useState<ExtensionLink | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState(0);
   const [chosen, setChosen] = useState(!requireChoice);
   const [choosing, setChoosing] = useState(false);
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(0), NOTICE_DURATION_MS);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
 
   async function load() {
     const next = await api.integrationStatus();
@@ -225,7 +237,7 @@ export function BoothImportSettings({
     }
     setState({ ...state, mode });
     setChosen(true);
-    setCopied(false);
+    setCopied(0);
     setChoosing(false);
     onChange?.(mode);
     onReady?.(true);
@@ -246,7 +258,7 @@ export function BoothImportSettings({
       return;
     try {
       setLink(await api.regenerateExtensionToken());
-      setCopied(false);
+      setCopied(0);
       await load();
     } catch (err) {
       onFail(errorText(err));
@@ -323,12 +335,12 @@ export function BoothImportSettings({
                   type="button"
                   onClick={() =>
                     void navigator.clipboard.writeText(link.token).then(
-                      () => setCopied(true),
+                      () => setCopied((count) => count + 1),
                       (err: unknown) => onFail(errorText(err)),
                     )
                   }
                 >
-                  {copied ? "コピーしました" : "コードをコピー"}
+                  {copied > 0 ? "コピーしました" : "コードをコピー"}
                 </button>
                 <button
                   className="button secondary"
