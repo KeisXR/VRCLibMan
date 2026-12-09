@@ -1,5 +1,27 @@
 # 検証記録
 
+## メイン画面 `<Thumb>` の `loading="lazy"` 追加（2026-12-09）
+
+対象はブランチ `perf/reduce-webview-memory`（全 OS 共通）。macOS 上で型検査・本番ビルド・単体テスト・ヘッドレス Chrome による `npm run dev` 見本画面の確認を行った。
+
+### 変えたこと・期待効果
+
+- `src/ui.tsx` の `<Thumb>` 内の `<img>` に `loading="lazy"` を `src={src}` より前に追加した（WebKit が `src` 設定時に `loading` を参照するため）。寸法は CSS（通常 64px / `density-compact` 48px / `small` 44px）が管理するため `width` / `height` 属性は付けず、`decoding="async"` もちらつき防止と効果切り分けのため付けていない。CSP と `remoteImageUrl` の範囲は変更していない。
+- **期待効果**: 画面外のサムネイル画像のデコード・保持を遅延させ、商品数が多い一覧（アバター一覧・アバター詳細・アセット・購入履歴など）でメイン WebView の画像メモリを抑える。
+- **副次効果**: 未保存サムネイルについて、画面外にある商品の `booth.pm` / `pximg.net` への外部リクエストをスクロール表示時まで遅らせ、初期表示時の外部通信を削減する。
+
+### 確かめたこと
+
+- `npx tsc --noEmit`：エラーなし。
+- `npm run build`：成功。
+- `npm test`：485 件中 482 件成功、失敗 0、スキップ 3（実ブラウザ用の別コマンド 3 件）。`test/media.test.mjs` で `<Thumb>` の `<img>` が `loading="lazy"` を `src` より前に持ち、`width` / `height` / `decoding` を持たないこと、`.thumb` / `.thumb.small` / プレースホルダ描画を確認した。
+- `npm run dev`（`?browser=1`）をヘッドレス Chrome（1440×1000）で開き、アバター一覧（2 件）・アバター詳細（5 件）・アセット（5 件）・購入履歴（22 件）の表示・クリック・スクロールとコンソールエラー 0 件を確認した（確認後に `npm run dev` と Chrome を終了済み）。
+
+### 確かめていないこと
+
+- 実機デスクトップ WebView（`WKWebView`・`WebView2`・`WebKitGTK`）での遅延読み込みとスクロール時の描画、通常密度（非コンパクト）での見本画面表示。
+- 大量商品ライブラリでの実メモリ削減量と、クリーン起動した実機での `footprint` 計測比較（稼働中の `/Applications/VRCLibMan.app` を保護するため未実施）。
+
 ## macOS 常駐 `booth-probe` の `about:blank` 退避（2026-12-09）
 
 対象はブランチ `perf/reduce-webview-memory`（`origin/main` `eb98d09` v0.9.8 ベース）。macOS（Rust 1.99.1）で単体テストと書式検査を行った。
