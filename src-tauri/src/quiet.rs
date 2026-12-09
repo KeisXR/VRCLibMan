@@ -855,6 +855,31 @@ mod tests {
     }
 
     #[test]
+    fn parked_about_blank_stays_pending_and_never_turns_into_logged_out() {
+        let blank = r#"{"ready":false,"status":"pending","loggedIn":false,"displayName":"","pixivId":"","avatarUrl":"","href":"about:blank","fresh":true}"#;
+        assert_eq!(reading(blank), AccountReading::Pending);
+        assert!(parse_account_eval(blank).is_err());
+
+        let mut streak = 1;
+        for elapsed_ms in [0, 200, 400, 11_999] {
+            assert_eq!(
+                advance_account_poll(
+                    classify_account_eval(blank),
+                    &mut streak,
+                    elapsed_ms,
+                    12_000
+                ),
+                AccountPoll::Wait
+            );
+            assert_eq!(streak, 0);
+        }
+        assert_eq!(
+            advance_account_poll(classify_account_eval(blank), &mut streak, 12_000, 12_000),
+            AccountPoll::Stop
+        );
+    }
+
+    #[test]
     fn account_poll_stops_on_failure_and_requires_a_stable_login_page() {
         let mut streak = 0;
         assert_eq!(

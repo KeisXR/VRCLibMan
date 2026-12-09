@@ -1,5 +1,25 @@
 # 検証記録
 
+## macOS 常駐 `booth-probe` の `about:blank` 退避（2026-12-09）
+
+対象はブランチ `perf/reduce-webview-memory`（`origin/main` `eb98d09` v0.9.8 ベース）。macOS（Rust 1.99.1）で単体テストと書式検査を行った。
+
+### 変えたこと
+
+- `src-tauri/src/browser.rs` に `probe_park_script`（`location.replace("about:blank")`）・`probe_load_url_counts`（`about` スキームを除外）・`park_resident_probe` を追加し、macOS 常駐の `booth-probe` が `read_booth_account` の結果を得た後（`ProbeTurn` 解放前、`Blocked` を除く全経路）に `about:blank` へ移るようにした。既存の `reload_resident_probe`・`probe_reload_script`・非常駐 OS の `drop_probe_after_account_read` 経路は変更していない。
+- `open_profile_probe` の `on_page_load` で `probe_load_url_counts(payload.url())` を通った `PageLoadEvent::Finished` だけを完了扱いとし、退避先 `about:blank` の完了で `PROBE_LOAD_GEN` / `PROBE_FINISHED_EPOCH` が進まないようにした。
+- `docs/builtin-browser.md` の確認用 WebView 契約に、読み終えたら `about:blank` へ移してページ側のメモリを解放する旨を追記した。
+
+### 確かめたこと
+
+- `cargo fmt --manifest-path src-tauri/Cargo.toml --check`：差分なし。
+- `cargo test --manifest-path src-tauri/Cargo.toml --lib`：699 件成功、失敗 0（無視 7）。`browser::tests::resident_probe_parks_on_about_blank_after_account_read_and_ignores_about_loads`（`probe_load_url_counts`、`park_resident_probe` の契約、`read_booth_account` の呼び出し位置）と `quiet::tests::parked_about_blank_stays_pending_and_never_turns_into_logged_out`（`about:blank` を未ログインに誤判定しないこと）を含み、既存の `booth-probe` テストもすべて通った。
+
+### 確かめていないこと
+
+- 実際の `WKWebView` での `booth-probe` の `about:blank` 退避と、2 回目以降の `read_booth_account` による再読込の動作。
+- クリーン起動した実機での `footprint` 計測と `origin/main` との比較（稼働中の `/Applications/VRCLibMan.app` を保護するため未実施）。
+
 ## `db.rs` の分割と、整形・テストの見直し（2026-11-20）
 
 対象はブランチ `claude/eloquent-gauss-wu42w3`。Linux のコンテナ（Ubuntu 24.04）で確かめた。
