@@ -180,7 +180,7 @@ const store: Store = {
     backgroundMode: false,
     launchAtLogin: false,
     classificationDismissedVersion: 0,
-    uiRailWidth: 232,
+    uiRailWidth: 212,
     uiRailCollapsed: false,
     uiGenreWidth: 200,
     uiGenreCollapsed: false,
@@ -189,6 +189,7 @@ const store: Store = {
     previewPaneWidth: 300,
     avatarHero: "small",
     rightPanelTabs: '{"tabs":["preview"],"active":0}',
+    sidebarAvatars: [],
     checkUpdateOnStartup: false,
     uiUpdateDismissedVersion: "",
   },
@@ -2398,6 +2399,7 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
       if (avatar.isBuiltin) throw new Error("初期データのアバターは削除できません");
       store.avatars = store.avatars.filter((item) => item.id !== avatar.id);
       store.links = store.links.filter((link) => link.avatarId !== avatar.id);
+      store.settings.sidebarAvatars = store.settings.sidebarAvatars.filter((id) => id !== avatar.id);
       return undefined as T;
     }
     // 見本には画像の保存先が無い。画面からは chooseHeroImage が先に案内する。
@@ -2438,6 +2440,7 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
         .map((link) => (link.avatarId === from.id ? { ...link, avatarId: into.id } : link))
         .filter((link, index, all) => all.findIndex((other) => other.productId === link.productId && other.avatarId === link.avatarId) === index);
       store.avatars = store.avatars.filter((item) => item.id !== from.id);
+      store.settings.sidebarAvatars = [...new Set(store.settings.sidebarAvatars.map((id) => (id === from.id ? into.id : id)))];
       return undefined as T;
     }
     case "restore_seed":

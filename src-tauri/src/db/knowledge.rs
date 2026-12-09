@@ -101,6 +101,7 @@ pub(super) fn delete_avatar_unlogged(connection: &mut Connection, id: &str) -> R
     connection
         .execute("DELETE FROM avatars WHERE id = ?1", params![id])
         .sql()?;
+    super::settings::remove_sidebar_avatar(connection, id)?;
     reresolve_products(connection)?;
     Ok(())
 }
@@ -220,6 +221,7 @@ pub(super) fn merge_avatars_unlogged(
     }
     crate::purchased_editions::merge_avatar(&tx, from_id, into_id)?;
     super::unity_projects::merge_unity_project_avatar(&tx, from_id, into_id)?;
+    super::settings::merge_sidebar_avatar(&tx, from_id, into_id)?;
     tx.execute("DELETE FROM avatars WHERE id = ?1", params![from_id])
         .sql()?;
     tx.commit().sql()?;

@@ -154,10 +154,48 @@ test("tab underline is the straight ::after line, not a curved shadow", () => {
   assert.ok(rules.some((r) => r.selectors.includes(".tab.active::after") && inBlock(r)));
 });
 
+test("(e) headings carry no accent line", () => {
+  // 見出しは大きさと太さで示す。朱の棒や下線を付けない（docs/design/README.md「線のアクセント」）。
+  const onHeadings = accentDecls.filter((d) => d.rule.selectors.some((s) => /(?:^|[\s>+~])h[1-6](?![\w-])/.test(s)));
+  assert.deepEqual(onHeadings.map((d) => `${d.rule.selector} { ${d.prop}: ${d.value} }`), []);
+});
+
 test("tokens.css carries the same accent variables", () => {
-  for (const name of ["--line-accent", "--line-selection", "--selection-outline", "--accent-line", "--accent-bar", "--accent-bar-lg", "--accent-inset", "--accent-offset", "--accent-cap"]) {
+  for (const name of ["--line-accent", "--line-selection", "--selection-outline", "--accent-line", "--accent-bar", "--accent-inset", "--accent-offset", "--accent-cap"]) {
     const value = (source) => source.match(new RegExp(`${name}:\\s*([^;]+);`))?.[1].trim();
     assert.ok(value(tokens), `tokens.css に ${name} がある`);
     assert.equal(value(tokens), value(css), `${name} の値が styles.css と同じ`);
+  }
+});
+
+/** :root の変数と土台の文字指定を、ライトとダークに分けて集める。 */
+function rootValues(source) {
+  const text = source.replace(/\/\*[\s\S]*?\*\//g, "");
+  const out = { light: {}, dark: {} };
+  const pattern = /(@media\s*\(prefers-color-scheme:\s*dark\)\s*\{\s*)?:root\s*\{([^}]*)\}/g;
+  for (let m = pattern.exec(text); m; m = pattern.exec(text)) {
+    const bucket = m[1] ? out.dark : out.light;
+    for (const decl of m[2].split(";")) {
+      const at = decl.indexOf(":");
+      if (at < 0) continue;
+      const prop = decl.slice(0, at).trim();
+      if (prop.startsWith("--") || prop === "font-size" || prop === "line-height") bucket[prop] = decl.slice(at + 1).trim().replace(/\s+/g, " ");
+    }
+  }
+  return out;
+}
+
+test("every value in tokens.css is the one styles.css uses, in light and dark", () => {
+  // AGENTS.md: src/styles.css の変数を変えたら docs/design/tokens.css も揃える。
+  const copy = rootValues(tokens);
+  const source = rootValues(css);
+  for (const mode of ["light", "dark"]) {
+    assert.ok(Object.keys(copy[mode]).length > 20, `tokens.css の ${mode} の変数を読めている`);
+    for (const [name, value] of Object.entries(copy[mode])) {
+      assert.equal(value, source[mode][name], `${mode} の ${name} が styles.css と同じ`);
+    }
+  }
+  for (const name of ["--ring", "--shadow", "--selected", "--nav-text", "--radius-xs"]) {
+    assert.ok(copy.light[name], `tokens.css に ${name} がある`);
   }
 });

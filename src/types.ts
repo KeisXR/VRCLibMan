@@ -338,6 +338,8 @@ export interface Settings {
   avatarHero: "large" | "small" | "off";
   /** 右パネルのタブの種類と並び、選択中の位置（JSON）。URL は含めない。開閉は previewPane、幅は previewPaneWidth を引き継ぐ。 */
   rightPanelTabs: string;
+  /** サイドバーの「よく使うアバター」に入れたアバターの id。追加した順。 */
+  sidebarAvatars: string[];
   checkUpdateOnStartup: boolean;
   uiUpdateDismissedVersion: string;
 }
