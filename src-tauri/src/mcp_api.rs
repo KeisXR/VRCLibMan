@@ -322,18 +322,7 @@ pub(crate) fn gate(
     expected: &str,
     locked: bool,
 ) -> Result<Route, (u16, &'static str)> {
-    if origin.is_some() {
-        return Err((403, "AI エージェント連携は、ブラウザからは使えません"));
-    }
-    if !method.eq_ignore_ascii_case("POST") {
-        return Err((405, "この操作には対応していません"));
-    }
-    if !enabled {
-        return Err((
-            403,
-            "VRCLibMan の設定で「AI エージェント連携」をオンにしてください",
-        ));
-    }
+    hello_gate(method, origin, enabled)?;
     if locked {
         return Err((
             429,
@@ -360,6 +349,84 @@ pub(crate) fn gate(
         404,
         "この操作には対応していません。アプリを更新してください",
     ))
+}
+
+/// `gate` の前半（Origin・POST・設定）。コードを使わない `/mcp/hello` も同じ条件で断る。
+pub(crate) fn hello_gate(
+    method: &str,
+    origin: Option<&str>,
+    enabled: bool,
+) -> Result<(), (u16, &'static str)> {
+    if origin.is_some() {
+        return Err((403, "AI エージェント連携は、ブラウザからは使えません"));
+    }
+    if !method.eq_ignore_ascii_case("POST") {
+        return Err((405, "この操作には対応していません"));
+    }
+    if !enabled {
+        return Err((
+            403,
+            "VRCLibMan の設定で「AI エージェント連携」をオンにしてください",
+        ));
+    }
+    Ok(())
+}
+
+// ---- 受信口が本物であることの証明（`/mcp/hello`・`/unity/hello`） ----
+//
+// アプリが止まっている間は、同じ PC の別のプロセス（別の OS ユーザーも含む）が 17321 番を先に開けられる。
+// `--mcp` と Unity のエディタ拡張は、コードを Bearer で送る前に、乱数（nonce）を送って
+// `HMAC-SHA256(鍵 = コードの文字列のバイト列, 文 = ラベル || nonce)` を返させ、合うときだけコードを送る。
+// コードは 128 ビットの乱数なので、HMAC を見せても総当たりの手がかりにはならない（拡張の 40 ビットの
+// ペアリングコードには、この経路を作らない）。
+
+/// `/mcp/hello` の証明のラベル。Unity とは別にして、片方の証明をもう片方に使い回させない。
+pub(crate) const PROOF_LABEL: &[u8] = b"vrclibman-mcp-server-proof-v1";
+/// nonce のバイト数（送るときは 16 進数 64 文字）。
+pub(crate) const NONCE_BYTES: usize = 32;
+
+/// HMAC-SHA256（RFC 2104）。sha2 はすでに依存に入っているので、hmac の crate は足さない。
+pub(crate) fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut block = [0u8; 64];
+    if key.len() > block.len() {
+        block[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        block[..key.len()].copy_from_slice(key);
+    }
+    let mut inner = Sha256::new();
+    inner.update(block.map(|byte| byte ^ 0x36));
+    for part in parts {
+        inner.update(part);
+    }
+    let inner = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update(block.map(|byte| byte ^ 0x5c));
+    outer.update(inner);
+    outer.finalize().into()
+}
+
+/// 受信口が返す証明。`token` は保存してあるコードの文字列そのまま。
+pub(crate) fn server_proof(label: &[u8], token: &str, nonce: &[u8; NONCE_BYTES]) -> [u8; 32] {
+    hmac_sha256(token.as_bytes(), &[label, nonce])
+}
+
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// 16 進数 64 文字を 32 バイトに戻す。長さか文字が違えば `None`。
+pub(crate) fn decode_hex32(text: &str) -> Option<[u8; 32]> {
+    let bytes = text.as_bytes();
+    if bytes.len() != 64 {
+        return None;
+    }
+    let digit = |byte: u8| (byte as char).to_digit(16).map(|value| value as u8);
+    let mut out = [0u8; 32];
+    for (index, pair) in bytes.chunks_exact(2).enumerate() {
+        out[index] = digit(pair[0])? << 4 | digit(pair[1])?;
+    }
+    Some(out)
 }
 
 pub(crate) fn constant_eq(left: &[u8], right: &[u8]) -> bool {
@@ -1412,6 +1479,42 @@ mod tests {
 
     fn bearer() -> String {
         format!("Bearer {TOKEN}")
+    }
+
+    #[test]
+    fn hmac_matches_rfc_4231_and_proofs_are_bound_to_nonce_label_and_token() {
+        // RFC 4231 のテストケース 2 と 6（鍵がブロックより長い）。
+        assert_eq!(
+            hex(&hmac_sha256(
+                b"Jefe",
+                &[b"what do ya want ", b"for nothing?"]
+            )),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+        assert_eq!(
+            hex(&hmac_sha256(
+                &[0xaa; 131],
+                &[b"Test Using Larger Than Block-Size Key - Hash Key First"]
+            )),
+            "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+        );
+        let token = "0123456789abcdef0123456789abcdef";
+        let nonce = [7u8; NONCE_BYTES];
+        let proof = server_proof(PROOF_LABEL, token, &nonce);
+        assert_ne!(proof, server_proof(PROOF_LABEL, token, &[8u8; NONCE_BYTES]));
+        assert_ne!(
+            proof,
+            server_proof(crate::unity_bridge::PROOF_LABEL, token, &nonce)
+        );
+        assert_ne!(
+            proof,
+            server_proof(PROOF_LABEL, "0123456789abcdef0123456789abcdee", &nonce)
+        );
+        assert_eq!(decode_hex32(&hex(&proof)), Some(proof));
+        assert_eq!(decode_hex32(&hex(&proof).to_uppercase()), Some(proof));
+        assert_eq!(decode_hex32(&hex(&proof)[..62]), None);
+        assert_eq!(decode_hex32(&format!("{}zz", &hex(&proof)[..62])), None);
+        assert_eq!(decode_hex32(&format!("{}+1", &hex(&proof)[..62])), None);
     }
 
     #[test]

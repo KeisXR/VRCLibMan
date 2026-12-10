@@ -85,7 +85,12 @@ fn db(state: &AppState) -> Result<MutexGuard<'_, rusqlite::Connection>, String> 
 use crate::progress::ProgressGuard;
 
 #[tauri::command]
-pub fn import_export(state: State<'_, AppState>, json: String) -> Result<ImportReport, String> {
+pub fn import_export(
+    view: tauri::Webview,
+    state: State<'_, AppState>,
+    json: String,
+) -> Result<ImportReport, String> {
+    main_view_only(&view)?;
     let mut connection = db(&state)?;
     db::import_export_json(&mut connection, &json)
 }
@@ -751,24 +756,16 @@ pub fn get_settings(state: State<'_, AppState>) -> Result<Settings, String> {
     db::settings(&connection)
 }
 
-/// Off the UI thread: a save waits for the database and the disk, and the native pages in the
-/// right panel are placed on the UI thread. The frontend keeps settings calls in order (`inSettingsOrder`).
-#[tauri::command(async)]
-pub fn save_settings(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    settings: SettingsInput,
-) -> Result<(), String> {
-    let saved = {
-        let connection = db(&state)?;
-        db::save_settings(&connection, &settings)?;
-        db::settings(&connection)?
-    };
-    crate::browser_surface::sync_force_dark(&app, saved.browser_force_dark);
-    crate::remote_sync::wake(&app);
-    crate::presence::remember_background(&app, saved.background_mode);
-    apply_presence_on_ui(&app, saved.background_mode, saved.launch_at_login)?;
-    Ok(())
+fn remote_outside_app_data(app: &AppHandle, remote: &str) -> Result<(), String> {
+    let remote = remote.trim();
+    if remote.is_empty() {
+        return Ok(());
+    }
+    let data = app
+        .path()
+        .app_data_dir()
+        .map_err(|err| format!("アプリのデータフォルダを確認できません: {err}"))?;
+    crate::remote_sync::validate_remote_outside_app_data(remote, &data)
 }
 
 /// The tray icon and the main window belong to the UI thread (on Windows a tray icon can only be
@@ -795,13 +792,20 @@ fn apply_presence_on_ui(
         .map_err(|_| "画面の処理を完了できませんでした。もう一度お試しください".to_string())?
 }
 
-/// Off the UI thread like `save_settings`; the right panel saves its tabs and width here.
+/// Off the UI thread: a save waits for the database and the disk, and the native pages in the
+/// right panel are placed on the UI thread. The frontend keeps settings calls in order
+/// (`inSettingsOrder`). The right panel saves its tabs and width here.
 #[tauri::command(async)]
 pub fn update_settings(
+    view: tauri::Webview,
     app: AppHandle,
     state: State<'_, AppState>,
     patch: crate::model::SettingsPatch,
 ) -> Result<Settings, String> {
+    main_view_only(&view)?;
+    if let Some(remote) = &patch.remote_library_folder {
+        remote_outside_app_data(&app, remote)?;
+    }
     let presence_changed = patch.background_mode.is_some() || patch.launch_at_login.is_some();
     let (before, saved) = {
         let connection = db(&state)?;
@@ -1194,6 +1198,19 @@ fn find_unity_project(
         .into_iter()
         .find(|project| project.id == project_id)
         .ok_or_else(|| "プロジェクトが見つかりません。一覧を読み直してください".into())
+}
+
+/// Commands that change the library, settings or files answer the main window only. The
+/// browser toolbars (`booth-toolbar*`) have no use for them.
+fn main_view_only(view: &tauri::Webview) -> Result<(), String> {
+    if !is_main_view_label(view.label()) {
+        return Err("この画面からは変更できません".into());
+    }
+    Ok(())
+}
+
+fn is_main_view_label(label: &str) -> bool {
+    label == "main"
 }
 
 fn require_main(view: &tauri::Webview) -> Result<(), String> {
@@ -2428,10 +2445,12 @@ pub fn list_staged_downloads(state: State<'_, AppState>) -> Result<Vec<StagedLef
 
 #[tauri::command]
 pub fn route_staged_download(
+    view: tauri::Webview,
     app: AppHandle,
     state: State<'_, AppState>,
     path: String,
 ) -> Result<(), String> {
+    main_view_only(&view)?;
     let source = std::path::PathBuf::from(path.trim());
     {
         let mut connection = db(&state)?;
@@ -2502,12 +2521,14 @@ fn finish_copy(progress: &ProgressGuard, filename: &str, result: &Result<CopyRes
 
 #[tauri::command]
 pub async fn pull_remote_file(
+    view: tauri::Webview,
     app: AppHandle,
     booth_id: String,
     variation: String,
     filename: String,
     overwrite: Option<bool>,
 ) -> Result<CopyResult, String> {
+    main_view_only(&view)?;
     let label = filename.clone();
     let progress = ProgressGuard::new(app.clone(), "copy");
     progress.update(
@@ -2559,12 +2580,14 @@ pub async fn pull_remote_file(
 
 #[tauri::command]
 pub async fn push_remote_file(
+    view: tauri::Webview,
     app: AppHandle,
     booth_id: String,
     variation: String,
     filename: String,
     overwrite: Option<bool>,
 ) -> Result<CopyResult, String> {
+    main_view_only(&view)?;
     let label = filename.clone();
     let progress = ProgressGuard::new(app.clone(), "copy");
     progress.update(
@@ -2775,7 +2798,11 @@ pub fn set_purchase_gift(
 }
 
 #[tauri::command]
-pub async fn clear_booth_session(app: tauri::AppHandle) -> Result<(), String> {
+pub async fn clear_booth_session(
+    view: tauri::Webview,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    main_view_only(&view)?;
     crate::browser::clear_session(&app).await
 }
 
@@ -3000,17 +3027,18 @@ pub async fn open_local_path(app: tauri::AppHandle, path: String) -> Result<(), 
         if !known {
             return Err("ライブラリに登録されていない場所は開けません".to_string());
         }
-        if std::fs::symlink_metadata(&path).is_err() {
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
             return Err("ファイルが見つかりません。フォルダを調べ直してください".to_string());
-        }
+        };
         // 開くと実行される種類（プログラム、スクリプト、ショートカット）は既定のアプリへ渡さない。
         // 登録済みでも、押しただけで動かさないため。代わりに保存先のフォルダで示す。
-        if crate::library_files::runs_when_opened(Path::new(&path)) {
+        // リンク（シンボリックリンク）も、行き先が何か分からないので同じく開かない。
+        if reveal_instead_of_opening(Path::new(&path), &meta) {
             return Err(
                 if tauri_plugin_opener::reveal_item_in_dir(&path).is_ok() {
-                    "プログラムやショートカットは、ここからは開きません。保存先のフォルダを開きました"
+                    "プログラムやショートカット、Web ページ、リンクは、ここからは開きません。保存先のフォルダを開きました"
                 } else {
-                    "プログラムやショートカットは、ここからは開きません。保存先のフォルダで確認してください"
+                    "プログラムやショートカット、Web ページ、リンクは、ここからは開きません。保存先のフォルダで確認してください"
                 }
                 .to_string(),
             );
@@ -3020,6 +3048,11 @@ pub async fn open_local_path(app: tauri::AppHandle, path: String) -> Result<(), 
     })
     .await
     .map_err(|err| format!("ファイルを開けません: {err}"))?
+}
+
+/// A link is not followed: what it points at was never checked.
+fn reveal_instead_of_opening(path: &Path, meta: &std::fs::Metadata) -> bool {
+    meta.file_type().is_symlink() || crate::library_files::runs_when_opened(path)
 }
 
 #[tauri::command]
@@ -3082,10 +3115,12 @@ pub fn classification_feedback(
 
 #[tauri::command]
 pub fn save_classification_feedback(
+    view: tauri::Webview,
     state: State<'_, AppState>,
     scope: String,
     path: String,
 ) -> Result<(), String> {
+    main_view_only(&view)?;
     let json = {
         let connection = db(&state)?;
         db::classification_feedback_json(&connection, &scope)?
@@ -3107,10 +3142,12 @@ pub fn attach_product_to_avatar(
 #[tauri::command]
 #[allow(non_snake_case)]
 pub fn link_file(
+    view: tauri::Webview,
     state: State<'_, AppState>,
     path: String,
     productId: Option<String>,
 ) -> Result<(), String> {
+    main_view_only(&view)?;
     let connection = db(&state)?;
     db::link_file(&connection, &path, productId.as_deref())
 }
@@ -3122,7 +3159,12 @@ pub fn save_avatar(state: State<'_, AppState>, avatar: AvatarInput) -> Result<St
 }
 
 #[tauri::command]
-pub fn delete_avatar(state: State<'_, AppState>, id: String) -> Result<(), String> {
+pub fn delete_avatar(
+    view: tauri::Webview,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    main_view_only(&view)?;
     let mut connection = db(&state)?;
     db::delete_avatar(&mut connection, &id)?;
     let _ = crate::hero_image::prune(&connection, &state.hero_images_dir);
@@ -3187,10 +3229,12 @@ pub fn delete_base_body(state: State<'_, AppState>, id: String) -> Result<(), St
 #[tauri::command]
 #[allow(non_snake_case)]
 pub fn merge_avatars(
+    view: tauri::Webview,
     state: State<'_, AppState>,
     fromId: String,
     intoId: String,
 ) -> Result<(), String> {
+    main_view_only(&view)?;
     let mut connection = db(&state)?;
     db::merge_avatars(&mut connection, &fromId, &intoId)?;
     let _ = crate::hero_image::prune(&connection, &state.hero_images_dir);
@@ -3394,6 +3438,21 @@ pub fn catalog_info(state: State<'_, AppState>) -> Result<CatalogInfo, String> {
     db::catalog_info(&connection)
 }
 
+const CATALOG_LIMIT: usize = 8_000_000;
+
+fn declared_too_large(content_length: Option<u64>, limit: usize) -> bool {
+    content_length.is_some_and(|length| length > limit as u64)
+}
+
+/// Add `chunk` unless the total would pass `limit`; `false` means stop reading.
+fn append_within(buffer: &mut Vec<u8>, chunk: &[u8], limit: usize) -> bool {
+    if buffer.len().saturating_add(chunk.len()) > limit {
+        return false;
+    }
+    buffer.extend_from_slice(chunk);
+    true
+}
+
 #[tauri::command]
 pub async fn refresh_avatar_catalog(
     app: AppHandle,
@@ -3414,14 +3473,22 @@ pub async fn refresh_avatar_catalog(
             response.status()
         ));
     }
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|err| format!("プロファイル一覧を読めません: {err}"))?;
-    if bytes.len() > 8_000_000 {
+    // The size is checked while reading: a reply is never held in full before it is measured.
+    if declared_too_large(response.content_length(), CATALOG_LIMIT) {
         return Err("プロファイル一覧が大きすぎます".into());
     }
-    let text = String::from_utf8(bytes.to_vec())
+    let mut response = response;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|err| format!("プロファイル一覧を読めません: {err}"))?
+    {
+        if !append_within(&mut bytes, &chunk, CATALOG_LIMIT) {
+            return Err("プロファイル一覧が大きすぎます".into());
+        }
+    }
+    let text = String::from_utf8(bytes)
         .map_err(|_| "プロファイル一覧の文字コードを読めません".to_string())?;
     let parsed = crate::catalog::parse_catalog_json(&text)?;
     let mut connection = db(&state)?;
@@ -4208,7 +4275,7 @@ mod settings_thread_tests {
     #[test]
     fn settings_saves_run_off_the_ui_thread_but_change_the_tray_on_it() {
         let source = include_str!("commands.rs").replace("\r\n", "\n");
-        for name in ["pub fn save_settings(", "pub fn update_settings("] {
+        for name in ["pub fn update_settings("] {
             let at = source.find(name).unwrap();
             assert!(
                 source[..at]
@@ -4288,5 +4355,74 @@ mod settings_thread_tests {
                 .0,
             409
         );
+    }
+}
+
+#[cfg(test)]
+mod security_boundary_tests {
+    use super::*;
+
+    #[test]
+    fn the_catalog_is_refused_by_its_declared_or_read_size() {
+        assert!(declared_too_large(Some(8_000_001), CATALOG_LIMIT));
+        assert!(!declared_too_large(Some(8_000_000), CATALOG_LIMIT));
+        assert!(!declared_too_large(None, CATALOG_LIMIT));
+        let mut buffer = Vec::new();
+        assert!(append_within(&mut buffer, &[0; 6], 10));
+        assert!(append_within(&mut buffer, &[0; 4], 10));
+        assert!(!append_within(&mut buffer, &[0; 1], 10));
+        assert_eq!(buffer.len(), 10, "the chunk past the cap is not kept");
+    }
+
+    #[test]
+    fn a_link_or_a_page_is_shown_in_its_folder_instead_of_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let package = dir.path().join("body.zip");
+        std::fs::write(&package, b"pkg").unwrap();
+        let meta = std::fs::symlink_metadata(&package).unwrap();
+        assert!(!reveal_instead_of_opening(&package, &meta));
+        let page = dir.path().join("readme.html");
+        std::fs::write(&page, b"<p>").unwrap();
+        let meta = std::fs::symlink_metadata(&page).unwrap();
+        assert!(reveal_instead_of_opening(&page, &meta));
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link.zip");
+            std::os::unix::fs::symlink(&package, &link).unwrap();
+            let meta = std::fs::symlink_metadata(&link).unwrap();
+            assert!(reveal_instead_of_opening(&link, &meta));
+        }
+    }
+
+    #[test]
+    fn changing_commands_answer_only_the_main_window() {
+        assert!(is_main_view_label("main"));
+        for label in [
+            "booth-toolbar",
+            "booth-toolbar-1",
+            "booth-tab-1",
+            "booth-probe",
+            "",
+        ] {
+            assert!(!is_main_view_label(label), "{label}");
+        }
+        let source = include_str!("commands.rs").replace("\r\n", "\n");
+        for name in [
+            "pub async fn pull_remote_file(",
+            "pub async fn push_remote_file(",
+            "pub fn route_staged_download(",
+            "pub fn save_classification_feedback(",
+            "pub fn update_settings(",
+            "pub fn import_export(",
+            "pub async fn clear_booth_session(",
+            "pub fn delete_avatar(",
+            "pub fn merge_avatars(",
+            "pub fn link_file(",
+        ] {
+            let at = source.find(name).unwrap();
+            let body = &source[at..];
+            let body = &body[..body.find("\n}\n").unwrap()];
+            assert!(body.contains("main_view_only(&view)?;"), "{name}");
+        }
     }
 }

@@ -78,6 +78,66 @@ pub(crate) fn validate_root(value: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Checked whenever the remote folder is set, with automatic sync on or off. Empty means the
+/// feature is off. The folder must not be the library folder, inside it, or hold it: a copy
+/// would then land in the library itself, or a pull would read the library back into itself.
+pub(crate) fn validate_remote_folder(value: &str, library: &str) -> Result<(), String> {
+    if value.is_empty() {
+        return Ok(());
+    }
+    validate_root(value)?;
+    let library = library.trim();
+    if library.is_empty() {
+        return Ok(());
+    }
+    let remote = folder_forms(Path::new(value));
+    let library = folder_forms(Path::new(library));
+    if remote.iter().any(|remote| {
+        library
+            .iter()
+            .any(|library| remote.starts_with(library) || library.starts_with(remote))
+    }) {
+        return Err(
+            "リモートライブラリには、ライブラリのフォルダ、その中、またはそれを含むフォルダは指定できません"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// The app's own data (the database, the browser's sign-in) never becomes a copy target.
+pub(crate) fn validate_remote_outside_app_data(value: &str, app_data: &Path) -> Result<(), String> {
+    if value.is_empty() {
+        return Ok(());
+    }
+    let remote = folder_forms(Path::new(value));
+    let app_data = folder_forms(app_data);
+    if remote
+        .iter()
+        .any(|remote| app_data.iter().any(|data| remote.starts_with(data)))
+    {
+        return Err(
+            "リモートライブラリには、アプリのデータフォルダとその中は指定できません".into(),
+        );
+    }
+    Ok(())
+}
+
+/// A folder as typed and as resolved (links followed). Windows compares names without case.
+fn folder_forms(path: &Path) -> Vec<PathBuf> {
+    let mut forms = vec![path.to_path_buf()];
+    if let Some(resolved) = library_files::canonical_or_nearest(path) {
+        forms.push(resolved);
+    }
+    if cfg!(windows) {
+        forms = forms
+            .into_iter()
+            .map(|form| PathBuf::from(form.to_string_lossy().to_lowercase()))
+            .collect();
+    }
+    forms
+}
+
 // v11. Files that automatic sync copied to, or found in, one remote folder. A sync client,
 // another device, or the user may later rename, move, or delete the remote copy. Copying it
 // again on every pass recreated the product folder each time, and Nextcloud kept renaming the
@@ -352,6 +412,40 @@ mod tests {
             status: Mutex::new(Status::default()),
         });
         app
+    }
+
+    #[test]
+    fn the_remote_folder_stays_apart_from_the_library_and_the_app_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().join("library");
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(library.join("123456")).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        let text = |path: &Path| path.display().to_string();
+        let library_text = text(&library);
+        assert!(validate_remote_folder("", &library_text).is_ok());
+        assert!(validate_remote_folder("relative", "").is_err());
+        assert!(validate_remote_folder(&text(&library), &library_text).is_err());
+        assert!(validate_remote_folder(&text(&library.join("123456")), &library_text).is_err());
+        assert!(validate_remote_folder(&text(&library.join("new")), &library_text).is_err());
+        assert!(validate_remote_folder(&text(dir.path()), &library_text).is_err());
+        assert!(validate_remote_folder(&text(&dir.path().join("remote")), &library_text).is_ok());
+        assert!(validate_remote_folder(&text(&dir.path().join("library2")), &library_text).is_ok());
+        assert!(validate_remote_outside_app_data(&text(&data), &data).is_err());
+        assert!(validate_remote_outside_app_data(&text(&data.join("thumbs")), &data).is_err());
+        assert!(validate_remote_outside_app_data(&text(&dir.path().join("remote")), &data).is_ok());
+        assert!(validate_remote_outside_app_data("", &data).is_ok());
+        #[cfg(unix)]
+        {
+            // A link that leads into the library is judged by where it leads.
+            let alias = dir.path().join("alias");
+            std::os::unix::fs::symlink(&library, &alias).unwrap();
+            assert!(validate_remote_folder(&text(&alias), &library_text).is_err());
+            assert!(validate_remote_folder(&text(&alias.join("x")), &library_text).is_err());
+            let data_alias = dir.path().join("data-alias");
+            std::os::unix::fs::symlink(&data, &data_alias).unwrap();
+            assert!(validate_remote_outside_app_data(&text(&data_alias), &data).is_err());
+        }
     }
 
     #[test]

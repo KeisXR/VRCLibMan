@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { api } from "../../api";
 import {
+  defaultCloneDest,
   formatLocalTime,
   formatSize,
-  joinPath,
   type ProjectSyncCloneOutcome,
   type ProjectSyncServerView,
 } from "../../projectSyncProjects";
@@ -41,14 +41,15 @@ export function ProjectSyncServer({
   onOpenFolder: (path: string) => void;
   onError: (text: string) => void;
 }) {
-  const [dests, setDests] = useState<Record<string, string>>({});
+  // リポジトリ名はサーバーから届くので、普通のオブジェクトのキーにしない（継承した値を拾わないように Map で持つ）。
+  const [dests, setDests] = useState<ReadonlyMap<string, string>>(() => new Map());
   const busy = Boolean(cloneBusy) || disabled;
-  const destFor = (name: string) => dests[name] ?? (view ? joinPath(view.clone_root, name) : name);
+  const destFor = (name: string) => dests.get(name) ?? (view ? defaultCloneDest(view.clone_root, name) : "");
 
   async function choose(name: string) {
     try {
       const folder = await api.projectSyncChooseFolder("clone 先のフォルダを選ぶ（存在しないか空のフォルダ）");
-      if (folder) setDests((current) => ({ ...current, [name]: folder }));
+      if (folder) setDests((current) => new Map(current).set(name, folder));
     } catch (err) {
       onError(errorText(err));
     }
@@ -100,10 +101,10 @@ export function ProjectSyncServer({
                     spellCheck={false}
                     value={destFor(name)}
                     disabled={busy}
-                    onChange={(event) => setDests((current) => ({ ...current, [name]: event.target.value }))}
+                    onChange={(event) => { const value = event.target.value; setDests((current) => new Map(current).set(name, value)); }}
                   />
                   <button className="button secondary" type="button" disabled={busy} onClick={() => void choose(name)}>選ぶ…</button>
-                  <button className="button primary project-sync-clone" type="button" disabled={busy} onClick={() => onClone(name, destFor(name).trim())}>
+                  <button className="button primary project-sync-clone" type="button" disabled={busy || !destFor(name).trim()} onClick={() => onClone(name, destFor(name).trim())}>
                     clone して同期を始める
                   </button>
                 </div>

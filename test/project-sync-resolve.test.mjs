@@ -276,6 +276,36 @@ test("all on one side picks every conflicting file; a declined confirmation send
   assert.ok(document.querySelector("#project-sync-conflict"), "the screen stays open");
 });
 
+test("a conflicting file named like an Object property still needs a choice", async (t) => {
+  // Paths come from the peer. A plain object would answer `constructor` with Object's own function
+  // and count the file as decided; nothing may be sent for a file the user did not choose.
+  const shared = row("SharedWorld", SANDBOX);
+  const files = ["constructor", "toString", "__proto__"].map((path) => ({ ...conflictView().files[0], path }));
+  const a = await mount(t, {
+    projectSyncProjects: () => registry([shared]),
+    projectSyncSyncStatus: () => snapshot([status(shared.path, "SharedWorld", "paused-conflict")]),
+    projectSyncConflictView: () => conflictView({ conflict_count: files.length, files }),
+    projectSyncConflictApply: () => ({ phase: "synced", pushed: true, messages: [] }),
+  });
+  await a.wait(() => a.rowOf("SharedWorld") && a.button(a.rowOf("SharedWorld"), "競合を解決する…"), "for the row");
+  await a.click(a.button(a.rowOf("SharedWorld"), "競合を解決する…"));
+  await a.wait(() => document.querySelectorAll("#project-sync-conflict-body > li").length === 3, "for the view");
+  assert.ok(document.querySelector("#project-sync-conflict-apply").disabled);
+  assert.match(a.text("#project-sync-conflict-undecided"), /まだ選んでいないファイルが 3 件あります/);
+  const rows = [...document.querySelectorAll("#project-sync-conflict-body > li")];
+  await a.check(rows[0].querySelector('input[value="local"]'));
+  await a.check(rows[1].querySelector('input[value="remote"]'));
+  assert.ok(document.querySelector("#project-sync-conflict-apply").disabled, "__proto__ is still undecided");
+  await a.check(rows[2].querySelector('input[value="local"]'));
+  await a.click(document.querySelector("#project-sync-conflict-apply"));
+  await a.wait(() => a.count("projectSyncConflictApply") === 1, "for the apply");
+  assert.deepEqual(a.calls.find((call) => call[0] === "projectSyncConflictApply")[2], [
+    { path: "constructor", take: "local" },
+    { path: "toString", take: "remote" },
+    { path: "__proto__", take: "local" },
+  ]);
+});
+
 test("a failed or locked apply keeps the choices and permits a retry", async (t) => {
   const shared = row("SharedWorld", SANDBOX);
   let reply = () => Promise.reject(new Error("offline"));

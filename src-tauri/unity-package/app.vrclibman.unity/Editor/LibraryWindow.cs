@@ -535,10 +535,11 @@ namespace VRCLibMan.Editor
             if (!string.IsNullOrEmpty(error)) EditorGUILayout.HelpBox(error, MessageType.Warning);
             if (!string.IsNullOrEmpty(doneNote))
             {
-                using (new EditorGUILayout.HorizontalScope())
+                // 高さは知らせの箱に合わせる。ExpandHeight を付けると、この行が窓の空きを全部取る。
+                using (new EditorGUILayout.HorizontalScope(GUILayout.ExpandHeight(false)))
                 {
                     EditorGUILayout.HelpBox(doneNote, MessageType.Info);
-                    if (GUILayout.Button("閉じる", GUILayout.Width(52), GUILayout.ExpandHeight(true)))
+                    if (GUILayout.Button("閉じる", GUILayout.Width(52), GUILayout.Height(38)))
                     {
                         doneNote = null;
                     }

@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import "./styles.css";
 import { installIpcRecovery } from "./ipcRecovery";
+import { AppErrorBoundary } from "./components/AppErrorBoundary";
 
 installIpcRecovery(window);
 
@@ -22,7 +23,9 @@ if (browserParams.get("browserToolbar") === "1") {
   void import("./App").then(({ default: App }) => {
     root.render(
       <React.StrictMode>
-        <App />
+        <AppErrorBoundary>
+          <App />
+        </AppErrorBoundary>
       </React.StrictMode>,
     );
   });

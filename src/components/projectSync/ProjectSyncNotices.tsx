@@ -1,3 +1,4 @@
+import { ownString } from "../../lookup";
 import {
   NOTICE_KIND_LABEL,
   formatLocalTime,
@@ -38,7 +39,7 @@ export function ProjectSyncNotices({
             <li key={notice.id} className="project-sync-notice" data-kind={notice.kind}>
               <div className="project-sync-row-title">
                 <strong>{`${notice.project}：${notice.title}`}</strong>
-                <span className={notice.kind === "offline" || notice.kind === "peer-conflict" ? "badge" : "badge attention"}>{NOTICE_KIND_LABEL[notice.kind] ?? notice.kind}</span>
+                <span className={notice.kind === "offline" || notice.kind === "peer-conflict" ? "badge" : "badge attention"}>{ownString(NOTICE_KIND_LABEL, notice.kind) ?? notice.kind}</span>
               </div>
               <p className="note-strong">{notice.message}</p>
               <p className="meta">{formatLocalTime(notice.at)}</p>

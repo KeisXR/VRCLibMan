@@ -1,3 +1,4 @@
+import { ownString } from "./lookup";
 /**
  * 「プロジェクト同期」のプロジェクトの一覧・同期・受け取り（docs/project-sync.md）の型と、表示の文の組み立て。
  * 同期エンジン（vcc-git-sync）が返すものは、エンジンの形（snake_case）のまま受け取る。
@@ -323,7 +324,7 @@ export function splitOnboardIssues(issues: ProjectSyncOnboardIssue[]): {
   const groups = new Map<string, OnboardIssueGroup>();
   for (const issue of rest) {
     if (foldable(issue) && (counts.get(issue.code) ?? 0) >= 2) {
-      const group = groups.get(issue.code) ?? { code: issue.code, label: FOLDABLE_WARNINGS[issue.code] ?? issue.title, issues: [] };
+      const group = groups.get(issue.code) ?? { code: issue.code, label: ownString(FOLDABLE_WARNINGS, issue.code) ?? issue.title, issues: [] };
       group.issues.push(issue);
       groups.set(issue.code, group);
     } else {
@@ -517,7 +518,7 @@ export const STATE_LABEL: Record<string, string> = {
 };
 
 export function stateLabel(state: string): string {
-  return STATE_LABEL[state] ?? state;
+  return ownString(STATE_LABEL, state) ?? state;
 }
 
 /** 止まっていて利用者の操作が要る状態。表示は注意の色にする。 */
@@ -689,6 +690,20 @@ export function joinPath(root: string, name: string): string {
   if (!root) return name;
   const sep = root.includes("\\") && !root.includes("/") ? "\\" : "/";
   return root.endsWith(sep) ? `${root}${name}` : `${root}${sep}${name}`;
+}
+
+/** サーバーから届いたリポジトリ名を、そのままフォルダ名 1 つとして使えるか（区切り・`..`・先頭の点・制御文字なし）。 */
+export function safePathSegment(name: string): boolean {
+  return typeof name === "string"
+    && name.length > 0
+    && name.length <= 255
+    && !name.startsWith(".")
+    && !/[\\/:\u0000-\u001f\u007f]/.test(name);
+}
+
+/** clone 先の初期値。安全なフォルダ名にならない名前なら空にして、利用者に選んでもらう。 */
+export function defaultCloneDest(root: string, name: string): string {
+  return safePathSegment(name) ? joinPath(root, name) : "";
 }
 
 export function ignoredLabel(entry: { path: string; kind: string }): string {

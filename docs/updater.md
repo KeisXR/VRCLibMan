@@ -32,6 +32,14 @@ Windows x64 の NSIS 配布版、Apple Silicon Mac の .app が対象です。�
    gh variable set TAURI_UPDATER_PUBLIC_KEY --repo KeisXR/VRCLibMan < /安全な保存先/vrclibman-updater.key.pub
    ```
 
+   秘密鍵を読むジョブ（`verify` と `build`）は GitHub の Environment `release-signing` で動きます。Environment を作っていなくても動きますが、そのままでは「Run workflow」をどのブランチで動かしても秘密鍵を読めます。main と `v*` タグだけに絞るには、次の設定をします。
+
+   1. Settings → Environments → `release-signing` を開き（一度も動かしていなければ作り）、「Deployment branches and tags」を「Selected branches and tags」にして、ブランチ `main` とタグ `v*` を足します。
+   2. 2 つの Secret を Environment の Secret として登録し直します（上のコマンドに `--env release-signing` を足します）。
+   3. リポジトリの Secret からは 2 つとも消します。残っていると、Environment を通らないワークフローからも読めます。
+
+   この設定のあとは、main 以外のブランチでの「Run workflow」は `verify` で止まります。
+
 3. release ワークフローを「Run workflow」で試します。Artifacts の `updater-windows-x64` / `updater-macos-aarch64` に更新ファイル・`.sig`・検証用の公開鍵を保存します。タグも Release も作りません。
 4. 次の「版を公開する」に従って、署名付きの配布物を作ります。
 

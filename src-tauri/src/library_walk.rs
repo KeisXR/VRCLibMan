@@ -155,12 +155,17 @@ pub fn library_page_url(href: &str, page: u32) -> Result<String, String> {
     if !(1..=MAX_PAGE).contains(&page) {
         return Err("ページ番号が範囲外です".into());
     }
-    if walk_block_reason(href).is_some() {
+    let url = Url::parse(href).map_err(|_| "ページのURLを読めません".to_string())?;
+    let path = url.path().to_ascii_lowercase();
+    let query = url.query().unwrap_or("").to_ascii_lowercase();
+    if is_age_gate(&path, &query) {
         return Err("このURLへは移動しません".into());
     }
-    let url = Url::parse(href).map_err(|_| "ページのURLを読めません".to_string())?;
-    if url.scheme() != "https" || url.host_str() != Some("accounts.booth.pm") {
+    if !is_library_host(&url) {
         return Err(OUTSIDE_LIBRARY_MESSAGE.into());
+    }
+    if walk_block_reason(href).is_some() {
+        return Err("このURLへは移動しません".into());
     }
     let Some(section) = section_from_library_path(url.path()) else {
         return Err(OUTSIDE_LIBRARY_MESSAGE.into());
@@ -195,8 +200,7 @@ pub fn walk_block_reason(href: &str) -> Option<WalkStop> {
     if url.scheme() != "https" {
         return Some(WalkStop::Login);
     }
-    let host = url.host_str().unwrap_or("");
-    if !is_booth_host(host) || is_login_path(&path) || !is_library_section_path(&path) {
+    if !is_library_host(&url) || is_login_path(&path) || !is_library_section_path(&path) {
         return Some(WalkStop::Login);
     }
     None
@@ -215,7 +219,7 @@ pub fn same_library_page(landed: &str, target: &Url) -> bool {
     let Ok(url) = Url::parse(landed) else {
         return false;
     };
-    if url.scheme() != "https" || !is_booth_host(url.host_str().unwrap_or("")) {
+    if !is_library_host(&url) {
         return false;
     }
     if url.path().trim_end_matches('/') != target.path().trim_end_matches('/') {
@@ -232,9 +236,17 @@ fn page_number(url: &Url) -> u32 {
         .unwrap_or(1)
 }
 
-fn is_booth_host(host: &str) -> bool {
-    host == "booth.pm" || host.ends_with(".booth.pm")
+/// ライブラリ、ギフト、無料ダウンロードのホストは `accounts.booth.pm` だけ。出品者のサブドメイン
+/// （`*.booth.pm`）や、ユーザー名・ポート付きの URL はライブラリとして扱わない。
+pub(crate) fn is_library_host(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.host_str() == Some(LIBRARY_HOST)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
 }
+
+pub const LIBRARY_HOST: &str = "accounts.booth.pm";
 
 fn is_login_path(path: &str) -> bool {
     path.contains("sign_in") || path.contains("signin") || path.contains("/login")
@@ -679,6 +691,33 @@ mod tests {
         assert!(!same_library_page(
             "https://accounts.booth.pm/library/gifts?page=1",
             &free
+        ));
+    }
+
+    /// 出品者のサブドメインは同じ `/library` のパスでもライブラリではない。
+    #[test]
+    fn only_accounts_booth_pm_is_the_library_host() {
+        let page1 = library_walk_url(WalkSection::Library, 1).unwrap();
+        for outside in [
+            "https://seller.booth.pm/library",
+            "https://booth.pm/library",
+            "https://accounts.booth.pm.example.test/library",
+            "https://user@accounts.booth.pm/library",
+            "https://accounts.booth.pm:8443/library",
+            "http://accounts.booth.pm/library",
+        ] {
+            assert_eq!(
+                walk_block_reason(outside),
+                Some(WalkStop::Login),
+                "{outside}"
+            );
+            assert!(!same_library_page(outside, &page1), "{outside}");
+            assert!(library_page_url(outside, 1).is_err(), "{outside}");
+        }
+        assert!(walk_block_reason("https://accounts.booth.pm/library").is_none());
+        assert!(same_library_page(
+            "https://accounts.booth.pm/library/",
+            &page1
         ));
     }
 

@@ -30,6 +30,8 @@ jobs:
   verify:
     name: verify versions and tests
     runs-on: ubuntu-latest
+    # Reads the signing key to check it against the public key; same environment as build.
+    environment: release-signing
     outputs:
       app_version: ${{ steps.version.outputs.app_version }}
       extension_version: ${{ steps.version.outputs.extension_version }}
@@ -212,6 +214,10 @@ jobs:
             target: aarch64-apple-darwin
             args: --target aarch64-apple-darwin
     runs-on: ${{ matrix.platform }}
+    # The updater signing key is read here. Keeping the two signing secrets in this environment
+    # (with "Deployment branches and tags" limited to main and v* tags) stops a dry run on any
+    # other branch from reading them. See docs/updater.md.
+    environment: release-signing
     steps:
       - uses: actions/checkout@v7
 

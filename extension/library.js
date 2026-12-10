@@ -53,7 +53,8 @@
   }
 
   // 保存済みのサムネイルを、アプリから認証付きで 1 件ずつ受け取る。BOOTH の画像サーバーへは通信しない。
-  function createThumbs(getToken) {
+  // getToken は Bearer に載せる値（受信口を確かめたあとの接続鍵）を返す。空なら送らない。
+  function createThumbs(getToken, onFailed) {
     const shared = root.VrcLibManShared;
     const cache = new Map();
     const ready = new Map();
@@ -62,7 +63,7 @@
     let active = 0;
 
     async function fetchOne(id) {
-      const token = getToken();
+      const token = await getToken();
       if (!token) return { url: null, retryable: true };
       let response;
       try {
@@ -74,9 +75,13 @@
           body: JSON.stringify({ id }),
         });
       } catch {
+        onFailed?.();
         return { url: null, retryable: true };
       }
-      if (!response.ok) return { url: null, retryable: response.status !== 404 };
+      if (!response.ok) {
+        onFailed?.();
+        return { url: null, retryable: response.status !== 404 };
+      }
       const blob = await response.blob().catch(() => null);
       const url = blob && /^image\/(jpeg|png|webp|gif)$/.test(blob.type) ? URL.createObjectURL(blob) : null;
       return { url, retryable: !url };
@@ -157,11 +162,11 @@
   }
 
   // getSavedScope は一覧を読むたびに呼ぶ。作るときにはまだ保存値を読み込んでいないため。
-  function create({ send, getToken, openItem, onScope, getSavedScope, openLibrary }) {
+  function create({ send, getToken, onThumbFailed, openItem, onScope, getSavedScope, openLibrary }) {
     const shared = root.VrcLibManShared;
     const ui = root.VrcLibManUi;
     const { h } = ui;
-    const thumbs = createThumbs(getToken);
+    const thumbs = createThumbs(getToken, onThumbFailed);
     const state = {
       reachable: false,
       avatars: null,

@@ -392,9 +392,6 @@ export const api = {
   extensionPackage: () => call<ExtensionPackage>("extension_package_status"),
   installExtensionPackage: () => call<ExtensionPackage>("install_extension_package"),
   regenerateExtensionToken: () => call<ExtensionLink>("regenerate_extension_token"),
-  saveSettings: async (settings: Settings) => {
-    await inSettingsOrder(() => call<void>("save_settings", { settings }));
-  },
   updateSettings: (patch: Partial<Settings>) => inSettingsOrder(() => call<Settings>("update_settings", { patch })),
   boothPageInterval: () => call<number>("get_booth_page_interval"),
   setBoothPageInterval: (intervalMs: number) => call<void>("set_booth_page_interval", { intervalMs }),

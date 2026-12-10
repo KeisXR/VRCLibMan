@@ -1,3 +1,4 @@
+import { ownString } from "../lookup";
 import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, onUnityIndexChanged, openBoothLink, openLocal, revealInFolder } from "../api";
 import { useShell } from "../App";
@@ -184,7 +185,7 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
           item.title,
           item.shop,
           item.boothId,
-          item.genre ? (GENRE_LABEL[item.genre] ?? item.genre) : "",
+          item.genre ? (ownString(GENRE_LABEL, item.genre) ?? item.genre) : "",
           ...item.variations.map((variation) => variation.name),
         ].join("\n");
         if (!matchesSearch(haystack, deferredItemFilter)) return false;
@@ -462,10 +463,10 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
           {genreSections.map((section) => {
             const sectionVisible = Math.max(0, Math.min(section.items.length, drawnGenreItems - section.start));
             return (
-              <section className="section genre-section" key={section.key} id={genreSectionId(section.key)} aria-label={GENRE_LABEL[section.key] ?? section.key}>
+              <section className="section genre-section" key={section.key} id={genreSectionId(section.key)} aria-label={ownString(GENRE_LABEL, section.key) ?? section.key}>
                 <h2 className="genre-section-head">
                   <GenreIcon name={section.key} />
-                  <span className="genre-section-label">{GENRE_LABEL[section.key] ?? section.key}</span>
+                  <span className="genre-section-label">{ownString(GENRE_LABEL, section.key) ?? section.key}</span>
                   <span className="genre-section-count">{section.items.length}</span>
                 </h2>
                 <div className="stack">

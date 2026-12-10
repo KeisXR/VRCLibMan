@@ -8,6 +8,7 @@ import {
   conflictConfirmText,
   conflictResultText,
   defaultTakeText,
+  isProjectSyncTake as isTake,
   sideLines,
   type ProjectSyncChoice,
   type ProjectSyncConflictView,
@@ -52,18 +53,20 @@ export function ProjectSyncConflict({
   onClose: () => void;
 }) {
   const [view, setView] = useState<ProjectSyncConflictView | null>(null);
-  const [choices, setChoices] = useState<Record<string, ProjectSyncTake>>({});
+  // ファイルのパスは同期相手から届くので、普通のオブジェクトのキーにしない（`constructor` などの
+  // 名前で継承した値が「選んだ」扱いにならないように Map で持つ）。
+  const [choices, setChoices] = useState<ReadonlyMap<string, ProjectSyncTake>>(() => new Map());
   const [progress, setProgress] = useState(CONFLICT_LOADING);
   const [error, setError] = useState<string | null>(null);
   const [applying, setApplying] = useState(false);
-  const live = useRef({ applying: false, choices: {} as Record<string, ProjectSyncTake> });
+  const live = useRef({ applying: false, choices: new Map() as ReadonlyMap<string, ProjectSyncTake> });
   live.current.choices = choices;
   const { say } = deps;
 
   useEffect(() => {
     let alive = true;
     setView(null);
-    setChoices({});
+    setChoices(new Map());
     setError(null);
     setProgress(CONFLICT_LOADING);
     api.projectSyncConflictView(path).then(
@@ -86,19 +89,22 @@ export function ProjectSyncConflict({
 
   function choose(file: string, take: ProjectSyncTake) {
     if (live.current.applying) return;
-    setChoices((current) => ({ ...current, [file]: take }));
+    if (!isTake(take)) return;
+    setChoices((current) => new Map(current).set(file, take));
   }
 
   function chooseAll(take: ProjectSyncTake) {
     if (live.current.applying) return;
-    setChoices(Object.fromEntries(conflicts.map((file) => [file.path, take])));
+    if (!isTake(take)) return;
+    setChoices(new Map(conflicts.map((file) => [file.path, take])));
   }
 
   async function apply() {
     if (live.current.applying || !view || deps.isBusy()) return;
-    const picked: ProjectSyncChoice[] = conflicts
-      .filter((file) => live.current.choices[file.path])
-      .map((file) => ({ path: file.path, take: live.current.choices[file.path] }));
+    const picked: ProjectSyncChoice[] = conflicts.flatMap((file) => {
+      const take = live.current.choices.get(file.path);
+      return isTake(take) ? [{ path: file.path, take }] : [];
+    });
     if (picked.length < conflicts.length) {
       setError(CONFLICT_MISSING);
       return;
@@ -131,7 +137,7 @@ export function ProjectSyncConflict({
   }
 
   const resolvable = view?.phase === "paused-conflict";
-  const undecided = conflicts.filter((file) => !choices[file.path]).length;
+  const undecided = conflicts.filter((file) => !isTake(choices.get(file.path))).length;
 
   return (
     <ProjectSyncDialog
@@ -189,7 +195,7 @@ export function ProjectSyncConflict({
                       name={`project-sync-take-${index}`}
                       value={take}
                       data-path={file.path}
-                      checked={choices[file.path] === take}
+                      checked={choices.get(file.path) === take}
                       disabled={locked}
                       onChange={() => choose(file.path, take)}
                     />

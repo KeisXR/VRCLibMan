@@ -986,6 +986,11 @@ pub async fn check(app: &AppHandle, manual: bool) -> Result<Status, String> {
     let state = app.state::<AppState>();
     if !manual {
         let c = state.db.lock().map_err(|_| "設定を読めません")?;
+        // While a library walk reads BOOTH (pages, then public item JSON), the automatic check
+        // waits for a later minute instead of adding a second stream of requests.
+        if crate::browser::library_walk_running() {
+            return status(&c);
+        }
         let meta = load_meta(&c)?;
         let now = chrono::Utc::now().timestamp();
         if !meta.automatic
@@ -1179,6 +1184,29 @@ mod tests {
             files: vec![],
         }
     }
+    /// Public item JSON goes only through `booth_detail::fetch_item_document`, which takes the
+    /// app-wide turn (`booth_detail::public_turn`), so this loop never overlaps the walk's detail
+    /// fill or the free file list; the automatic check also stands aside during a walk.
+    #[test]
+    fn public_item_reads_share_the_global_gate_and_skip_during_a_walk() {
+        let source = include_str!("asset_updates.rs");
+        let production = &source[..source.find("\nmod tests {").unwrap()];
+        assert!(!production.contains("reqwest"));
+        assert!(!production.contains("items/"));
+        let fetch = &production[production.find("async fn fetch(").unwrap()..];
+        let fetch = &fetch[..fetch.find("\nfn ").unwrap()];
+        assert!(fetch.contains("booth_detail::fetch_item_document("));
+        let check = &production[production.find("pub async fn check(").unwrap()..];
+        let check = &check[..check.find("\nasync fn ").unwrap()];
+        let walk = check.find("library_walk_running()").unwrap();
+        assert!(walk < check.find("RUNNING").unwrap());
+        let detail = include_str!("booth_detail.rs");
+        let gated = &detail[detail
+            .find("pub(crate) async fn fetch_item_document")
+            .unwrap()..];
+        assert!(gated.find("public_turn().await").unwrap() < gated.find(".send()").unwrap());
+    }
+
     #[test]
     fn first_observation_is_baseline_and_candidates_wait_for_acknowledgement() {
         let mut r = row();

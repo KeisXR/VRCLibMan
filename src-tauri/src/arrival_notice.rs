@@ -354,7 +354,15 @@ pub(crate) fn toast_xml_progress(title: &str, launch: &str, silent: bool) -> Str
     )
 }
 
+/// Characters XML 1.0 allows: tab, line feed, carriage return, and everything from U+0020 except
+/// U+FFFE / U+FFFF (Rust `char` already excludes surrogates). Anything else makes `LoadXml` fail and
+/// the toast silently not appear, so it is dropped before escaping.
+fn xml_char(ch: char) -> bool {
+    matches!(ch, '\t' | '\n' | '\r') || (ch >= '\u{20}' && ch != '\u{FFFE}' && ch != '\u{FFFF}')
+}
+
 fn escape(text: &str) -> String {
+    let text: String = text.chars().filter(|&ch| xml_char(ch)).collect();
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -492,6 +500,24 @@ mod tests {
         assert!(xml.contains("<text>ファイルを追加しました</text>"));
         assert!(xml.contains("<text>「A&amp;B &lt;髪&gt;」をライブラリに追加しました</text>"));
         assert!(xml.contains("<text>2 件の商品を追加しました</text>"));
+    }
+
+    #[test]
+    fn control_characters_are_dropped_so_the_toast_xml_stays_valid() {
+        let xml = toast_xml(
+            "ファイル\u{1}を追加しました\u{FFFF}",
+            "「A\u{0}B\u{1b}[31m\u{7f}」をライブラリに追加しました\u{FFFE}",
+        );
+        for bad in ['\u{0}', '\u{1}', '\u{1b}', '\u{FFFE}', '\u{FFFF}'] {
+            assert!(!xml.contains(bad), "{bad:?}");
+        }
+        assert!(xml.contains("<text>ファイルを追加しました</text>"));
+        // U+007F is allowed by XML 1.0 and kept.
+        assert!(xml.contains("<text>「AB[31m\u{7f}」をライブラリに追加しました</text>"));
+        assert_eq!(escape("a\tb\r\n&\u{2}"), "a\tb\r\n&amp;");
+        let progress = toast_xml_progress("同期\u{8}", "vrclibman://open\u{1}", false);
+        assert!(progress.contains(r#"launch="vrclibman://open""#));
+        assert!(progress.contains("<text>同期</text>"));
     }
 
     #[test]

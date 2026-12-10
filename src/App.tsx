@@ -62,6 +62,7 @@ import { BrowserAutoClassification } from "./components/BrowserAutoClassificatio
 import { useExtensionRoute } from "./extensionRoute";
 import { ErrorBanner, NoticeBanner } from "./components/NoticeBanner";
 import { ProgressStripBar } from "./components/ProgressStripBar";
+import { AppErrorBoundary } from "./components/AppErrorBoundary";
 import type { NoticeAction, NotifyOptions } from "./notice";
 import { noticeAction, useBanners } from "./useBanners";
 import { readScrollTop, restoreScrollTop, writeScrollTop } from "./viewState";
@@ -127,7 +128,16 @@ export function useOptionalShell(): ShellValue | null {
   return useContext(ShellContext);
 }
 
-function parseRoute(hash: string): Route {
+/** 壊れた `#/...`（不正な `%` など）でも描画中に例外を出さず、読めないときはホームにする。 */
+export function parseRoute(hash: string): Route {
+  try {
+    return readRoute(hash);
+  } catch {
+    return { page: "avatars" };
+  }
+}
+
+function readRoute(hash: string): Route {
   const raw = hash.replace(/^#/, "") || "/";
   const qIndex = raw.indexOf("?");
   const pathPart = qIndex >= 0 ? raw.slice(0, qIndex) : raw;
@@ -136,8 +146,8 @@ function parseRoute(hash: string): Route {
   if (parts[0] === "avatar" && parts[1]) {
     return {
       page: "avatar",
-      id: decodeURIComponent(parts[1]),
-      fileBoothId: parts[2] === "files" && parts[3] ? decodeURIComponent(parts[3]) : undefined,
+      id: decodePart(parts[1]),
+      fileBoothId: parts[2] === "files" && parts[3] ? decodePart(parts[3]) : undefined,
     };
   }
   if (parts[0] === "assets" || parts[0] === "worlds") {
@@ -145,7 +155,7 @@ function parseRoute(hash: string): Route {
     return { page: parts[0], genre: parts[1] ? decodePart(parts[1]) : undefined };
   }
   if (parts[0] === "classification-log") {
-    return { page: "classification-log", id: parts[1] ? decodeURIComponent(parts[1]) : undefined };
+    return { page: "classification-log", id: parts[1] ? decodePart(parts[1]) : undefined };
   }
   if (parts[0] === "asset-update-log") return { page: "asset-update-log" };
   if (parts[0] === "purchases") {
@@ -522,29 +532,31 @@ export default function App() {
   const routeContent = useMemo(
     () => (
       <main className={`content ${density}`}>
-        {route.page === "avatars" && <AvatarsPage />}
-        {route.page === "avatar" && route.id && (
-          <AvatarDetailPage id={route.id} fileBoothId={route.fileBoothId} />
-        )}
-        {route.page === "assets" && <AssetsPage />}
-        {route.page === "worlds" && <WorldsPage />}
-        {route.page === "projects" && (route.id ? <ProjectDetailPage id={route.id} /> : <ProjectsPage />)}
-        {route.page === "project-sync" && projectSyncEnabled === true && <ProjectSyncPage focus={route.focus ?? null} focusRequest={projectSyncRepeat} />}
-        {route.page === "search" && <SearchPage />}
-        {route.page === "purchases" && <PurchasesPage view={route.purchaseView ?? "history"} group={route.purchaseGroup} year={route.purchaseYear} />}
-        {(route.page === "classification-log" || route.page === "asset-update-log") && <nav className="tabs" aria-label="記録の種類">
-          <a className={route.page === "classification-log" ? "tab active" : "tab"} href="#/classification-log" aria-current={route.page === "classification-log" ? "page" : undefined}>分類記録</a>
-          <a className={route.page === "asset-update-log" ? "tab active" : "tab"} href="#/asset-update-log" aria-current={route.page === "asset-update-log" ? "page" : undefined} aria-label={pendingUpdateLabel && `アセット更新（${pendingUpdateLabel}）`}>
-            アセット更新{pendingUpdateLabel && <span className="count" aria-hidden="true">{pendingAssetUpdates}</span>}
-          </a>
-        </nav>}
-        {route.page === "classification-log" && <ClassificationLogPage boothId={route.id} />}
-        {route.page === "asset-update-log" && <AssetUpdateLogPage onAcknowledge={acknowledgeAssetUpdate} />}
-        {route.page === "import" && <ImportPage focusBoothId={route.focus} focusRequest={routeRepeat} />}
-        {route.page === "settings" && (route.id === "agent-permissions" ? <AgentPermissionsPage /> : <SettingsPage />)}
+        <AppErrorBoundary resetKey={hash}>
+          {route.page === "avatars" && <AvatarsPage />}
+          {route.page === "avatar" && route.id && (
+            <AvatarDetailPage id={route.id} fileBoothId={route.fileBoothId} />
+          )}
+          {route.page === "assets" && <AssetsPage />}
+          {route.page === "worlds" && <WorldsPage />}
+          {route.page === "projects" && (route.id ? <ProjectDetailPage id={route.id} /> : <ProjectsPage />)}
+          {route.page === "project-sync" && projectSyncEnabled === true && <ProjectSyncPage focus={route.focus ?? null} focusRequest={projectSyncRepeat} />}
+          {route.page === "search" && <SearchPage />}
+          {route.page === "purchases" && <PurchasesPage view={route.purchaseView ?? "history"} group={route.purchaseGroup} year={route.purchaseYear} />}
+          {(route.page === "classification-log" || route.page === "asset-update-log") && <nav className="tabs" aria-label="記録の種類">
+            <a className={route.page === "classification-log" ? "tab active" : "tab"} href="#/classification-log" aria-current={route.page === "classification-log" ? "page" : undefined}>分類記録</a>
+            <a className={route.page === "asset-update-log" ? "tab active" : "tab"} href="#/asset-update-log" aria-current={route.page === "asset-update-log" ? "page" : undefined} aria-label={pendingUpdateLabel && `アセット更新（${pendingUpdateLabel}）`}>
+              アセット更新{pendingUpdateLabel && <span className="count" aria-hidden="true">{pendingAssetUpdates}</span>}
+            </a>
+          </nav>}
+          {route.page === "classification-log" && <ClassificationLogPage boothId={route.id} />}
+          {route.page === "asset-update-log" && <AssetUpdateLogPage onAcknowledge={acknowledgeAssetUpdate} />}
+          {route.page === "import" && <ImportPage focusBoothId={route.focus} focusRequest={routeRepeat} />}
+          {route.page === "settings" && (route.id === "agent-permissions" ? <AgentPermissionsPage /> : <SettingsPage />)}
+        </AppErrorBoundary>
       </main>
     ),
-    [route, routeRepeat, density, pendingAssetUpdates, pendingUpdateLabel, acknowledgeAssetUpdate, projectSyncEnabled, projectSyncRepeat],
+    [hash, route, routeRepeat, density, pendingAssetUpdates, pendingUpdateLabel, acknowledgeAssetUpdate, projectSyncEnabled, projectSyncRepeat],
   );
 
   const cancelProgressJob = useCallback(

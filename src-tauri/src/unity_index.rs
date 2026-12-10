@@ -12,18 +12,29 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// 1 つのパッケージで集める GUID の上限。超えたら「一部だけ読んだ」にする。
+// 以下の上限は、ライブラリのファイル 1 つ（単体の unitypackage か zip 1 つ）ごとに 1 回分を持ち、
+// zip の中のパッケージすべてで分け合う（`Budget`）。zip の中のパッケージごとに上限を付け直すと、
+// 圧縮の効いたパッケージを何千も並べた zip で、何時間も読み続け、索引の行も際限なく増えるため。
+// 索引の行は、ライブラリのファイルの数 × （GUID 20 万 + 外への参照 10 万 + 単体のファイル 5000）までになる。
+
+/// ファイル 1 つで集める GUID の上限。超えたら「一部だけ読んだ」にする。
 pub(crate) const MAX_GUIDS: usize = 200_000;
-/// 展開後の大きさの上限。
+/// ファイル 1 つの展開後の大きさ（tar のヘッダーを含む）の上限。
 pub(crate) const MAX_UNPACKED: u64 = 16 * 1024 * 1024 * 1024;
-/// 1 つのパッケージを読む時間の上限。
+/// 単体の unitypackage を読む時間の上限。
 pub(crate) const PACKAGE_TIMEOUT: Duration = Duration::from_secs(120);
+/// zip 1 つを読む時間の上限（中のパッケージすべてで共有）。
+pub(crate) const ZIP_TIMEOUT: Duration = Duration::from_secs(300);
 /// 外への参照を探す asset の大きさの上限。これより大きいものとバイナリは読まない。
 pub(crate) const MAX_REF_SCAN: u64 = 2 * 1024 * 1024;
-/// 外への参照を集める上限。超えた分は集めない（段階 3 の材料で、導入済みの判定には使わない）。
+/// ファイル 1 つで外への参照を集める上限。超えた分は集めない（段階 3 の材料で、導入済みの判定には使わない）。
 pub(crate) const MAX_REFS: usize = 100_000;
 /// zip の中で見る項目の上限（`file_browser` と同じ）。
 const MAX_ZIP_ENTRIES: usize = 5000;
+/// zip の中で読む unitypackage の上限。実際の商品はアバターごとのバリエーションでも数十まで。
+const MAX_ZIP_PACKAGES: usize = 256;
+/// 止める指示（アプリの終了・前面の仕事）を確かめる間隔。
+const STOP_CHECK: Duration = Duration::from_millis(100);
 /// `pathname` から読む長さ。
 const MAX_PATHNAME: u64 = 4096;
 
@@ -154,12 +165,89 @@ fn split_name(name: &str) -> Option<(Guid, &str)> {
     Some((parse_guid(guid.as_bytes())?, leaf))
 }
 
-/// 読み飛ばす。大きな項目でも期限を過ぎたらやめ、`false` を返す。
-fn skip<R: Read>(reader: &mut R, size: u64, deadline: Instant) -> io::Result<bool> {
+/// ライブラリのファイル 1 つを読むときの残りの上限。zip の中のパッケージすべてで分け合う。
+pub(crate) struct Budget<'a> {
+    deadline: Instant,
+    unpacked: u64,
+    max_unpacked: u64,
+    guids_left: usize,
+    refs_left: usize,
+    stop: &'a dyn Fn() -> bool,
+    next_stop_check: Instant,
+    /// 止める指示で止めた（上限で打ち切ったのではない）。読んだものは残さない。
+    stopped: bool,
+}
+
+impl<'a> Budget<'a> {
+    fn new(timeout: Duration, limits: &Limits, stop: &'a dyn Fn() -> bool) -> Self {
+        let now = Instant::now();
+        Budget {
+            deadline: now + timeout,
+            unpacked: 0,
+            max_unpacked: limits.unpacked,
+            guids_left: limits.guids,
+            refs_left: limits.refs,
+            stop,
+            next_stop_check: now,
+            stopped: false,
+        }
+    }
+
+    /// 期限を過ぎたか、止める指示があった。
+    fn halted(&mut self) -> bool {
+        if self.stopped {
+            return true;
+        }
+        let now = Instant::now();
+        if now >= self.deadline {
+            return true;
+        }
+        if now >= self.next_stop_check {
+            self.next_stop_check = now + STOP_CHECK;
+            if (self.stop)() {
+                self.stopped = true;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 上限のどれかを使い切った（このあとのパッケージは読めない）。
+    fn spent(&self) -> bool {
+        Instant::now() >= self.deadline
+            || self.unpacked >= self.max_unpacked
+            || self.guids_left == 0
+    }
+}
+
+/// ファイル 1 つを読む上限。テストで小さくできるよう、まとめて渡す。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Limits {
+    pub package_timeout: Duration,
+    pub zip_timeout: Duration,
+    pub unpacked: u64,
+    pub guids: usize,
+    pub refs: usize,
+    pub zip_packages: usize,
+}
+
+impl Limits {
+    pub(crate) const DEFAULT: Limits = Limits {
+        package_timeout: PACKAGE_TIMEOUT,
+        zip_timeout: ZIP_TIMEOUT,
+        unpacked: MAX_UNPACKED,
+        guids: MAX_GUIDS,
+        refs: MAX_REFS,
+        zip_packages: MAX_ZIP_PACKAGES,
+    };
+}
+
+/// 読み飛ばす。大きな項目でも期限を過ぎたか止める指示があったらやめ、`false` を返す。
+fn skip<R: Read>(reader: &mut R, size: u64, budget: &mut Budget) -> io::Result<bool> {
     const CHUNK: u64 = 8 * 1024 * 1024;
     let mut left = size;
     while left > 0 {
-        if Instant::now() >= deadline {
+        if budget.halted() {
             return Ok(false);
         }
         let step = left.min(CHUNK);
@@ -180,7 +268,7 @@ fn read_up_to<R: Read>(
     reader: &mut R,
     size: u64,
     limit: u64,
-    deadline: Instant,
+    budget: &mut Budget,
 ) -> io::Result<Option<Vec<u8>>> {
     let take = size.min(limit);
     let mut buffer = Vec::with_capacity(take as usize);
@@ -191,11 +279,11 @@ fn read_up_to<R: Read>(
             "tar が途中で終わっています",
         ));
     }
-    Ok(skip(reader, size - take, deadline)?.then_some(buffer))
+    Ok(skip(reader, size - take, budget)?.then_some(buffer))
 }
 
-/// asset の本文から `guid: <32桁>` を拾う。YAML のテキストだけを見る。
-fn referenced_guids(body: &[u8], into: &mut HashSet<Guid>) {
+/// asset の本文から `guid: <32桁>` を拾う。YAML のテキストだけを見る。`into` は `limit` 件まで。
+fn referenced_guids(body: &[u8], into: &mut HashSet<Guid>, limit: usize) {
     if !body.starts_with(b"%YAML") {
         return;
     }
@@ -209,7 +297,7 @@ fn referenced_guids(body: &[u8], into: &mut HashSet<Guid>) {
         if let Some(guid) = body.get(start..start + 32).and_then(parse_guid)
             && !is_builtin_guid(&guid)
         {
-            if into.len() >= MAX_REFS {
+            if into.len() >= limit {
                 return;
             }
             into.insert(guid);
@@ -226,21 +314,29 @@ fn extension_of(path: &str) -> String {
     }
 }
 
-/// gzip した tar（unitypackage）を順に読む。
+/// gzip した tar（unitypackage）を、期限まで順に読む（テスト用。上限は既定のもの）。
+#[cfg(test)]
 pub(crate) fn read_package<R: Read>(reader: R, deadline: Instant) -> Result<PackageIndex, String> {
-    read_tar(GzDecoder::new(reader), deadline)
+    let never = || false;
+    let mut budget = Budget::new(Duration::ZERO, &Limits::DEFAULT, &never);
+    budget.deadline = deadline;
+    read_package_within(reader, &mut budget)
 }
 
-fn read_tar<R: Read>(mut reader: R, deadline: Instant) -> Result<PackageIndex, String> {
+/// gzip した tar（unitypackage）を、残りの上限の中で順に読む。読んだ分を `budget` から引く。
+fn read_package_within<R: Read>(reader: R, budget: &mut Budget) -> Result<PackageIndex, String> {
+    read_tar(GzDecoder::new(reader), budget)
+}
+
+fn read_tar<R: Read>(mut reader: R, budget: &mut Budget) -> Result<PackageIndex, String> {
     let broken =
         |_: io::Error| "Unity パッケージを読めません（壊れているか、形が違います）".to_string();
     let mut entries: HashMap<Guid, Entry> = HashMap::new();
     let mut refs: HashSet<Guid> = HashSet::new();
-    let mut unpacked: u64 = 0;
     let mut complete = true;
     let mut long_name: Option<String> = None;
     loop {
-        if Instant::now() >= deadline || entries.len() > MAX_GUIDS {
+        if budget.halted() || entries.len() > budget.guids_left {
             complete = false;
             break;
         }
@@ -266,8 +362,9 @@ fn read_tar<R: Read>(mut reader: R, deadline: Instant) -> Result<PackageIndex, S
             break;
         }
         let size = octal(&header[124..136]).ok_or("Unity パッケージの大きさを読めません")?;
-        unpacked = unpacked.saturating_add(size);
-        if unpacked > MAX_UNPACKED {
+        // ヘッダーも数える（中身の無い項目を延々と並べた tar でも、上限に届くように）。
+        budget.unpacked = budget.unpacked.saturating_add(size).saturating_add(512);
+        if budget.unpacked > budget.max_unpacked {
             complete = false;
             break;
         }
@@ -280,7 +377,7 @@ fn read_tar<R: Read>(mut reader: R, deadline: Instant) -> Result<PackageIndex, S
         // GNU の長い名前。次の項目の名前になる。
         if kind == b'L' {
             let Some(body) =
-                read_up_to(&mut reader, padded, 4096.min(padded), deadline).map_err(broken)?
+                read_up_to(&mut reader, padded, 4096.min(padded), budget).map_err(broken)?
             else {
                 complete = false;
                 break;
@@ -294,7 +391,7 @@ fn read_tar<R: Read>(mut reader: R, deadline: Instant) -> Result<PackageIndex, S
         }
         let file = kind == b'0' || kind == 0;
         let Some((guid, leaf)) = split_name(&name).filter(|_| file) else {
-            if !skip(&mut reader, padded, deadline).map_err(broken)? {
+            if !skip(&mut reader, padded, budget).map_err(broken)? {
                 complete = false;
                 break;
             }
@@ -302,7 +399,7 @@ fn read_tar<R: Read>(mut reader: R, deadline: Instant) -> Result<PackageIndex, S
         };
         let finished = match leaf {
             "pathname" => {
-                match read_up_to(&mut reader, padded, MAX_PATHNAME.min(size), deadline)
+                match read_up_to(&mut reader, padded, MAX_PATHNAME.min(size), budget)
                     .map_err(broken)?
                 {
                     Some(body) => {
@@ -318,20 +415,20 @@ fn read_tar<R: Read>(mut reader: R, deadline: Instant) -> Result<PackageIndex, S
             }
             "asset" => {
                 let finished = if size <= MAX_REF_SCAN {
-                    match read_up_to(&mut reader, padded, size, deadline).map_err(broken)? {
+                    match read_up_to(&mut reader, padded, size, budget).map_err(broken)? {
                         Some(body) => {
-                            referenced_guids(&body, &mut refs);
+                            referenced_guids(&body, &mut refs, budget.refs_left);
                             true
                         }
                         None => false,
                     }
                 } else {
-                    skip(&mut reader, padded, deadline).map_err(broken)?
+                    skip(&mut reader, padded, budget).map_err(broken)?
                 };
                 entries.entry(guid).or_default().size = Some(size);
                 finished
             }
-            _ => skip(&mut reader, padded, deadline).map_err(broken)?,
+            _ => skip(&mut reader, padded, budget).map_err(broken)?,
         };
         if !finished {
             complete = false;
@@ -356,6 +453,9 @@ fn read_tar<R: Read>(mut reader: R, deadline: Instant) -> Result<PackageIndex, S
         .filter(|guid| !own.contains(guid))
         .collect();
     refs.sort();
+    // 次のパッケージ（同じ zip の中）が使える残りを減らす。
+    budget.guids_left = budget.guids_left.saturating_sub(own.len());
+    budget.refs_left = budget.refs_left.saturating_sub(refs.len());
     Ok(PackageIndex {
         assets,
         refs,
@@ -370,42 +470,110 @@ pub(crate) struct ReadPackage {
 }
 
 /// `.unitypackage` か、zip の中の `.unitypackage` をすべて読む。それ以外の拡張子は空。
-pub(crate) fn read_source(path: &Path) -> Result<Vec<ReadPackage>, String> {
+/// 上限はファイル 1 つで 1 回分（`Limits::DEFAULT`）。`stop` が真になったら途中でやめて `None` を返す
+/// （読んだものは残さず、次の機会に読み直す）。上限で打ち切ったときは「一部だけ読んだ」として返すので、
+/// 索引に残り、ファイルが変わるまで読み直さない。
+pub(crate) fn read_source(
+    path: &Path,
+    stop: &dyn Fn() -> bool,
+) -> Option<Result<Vec<ReadPackage>, String>> {
+    read_source_limited(path, &Limits::DEFAULT, stop)
+}
+
+fn is_package_name(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".unitypackage")
+}
+
+pub(crate) fn read_source_limited(
+    path: &Path,
+    limits: &Limits,
+    stop: &dyn Fn() -> bool,
+) -> Option<Result<Vec<ReadPackage>, String>> {
     let lower = path.to_string_lossy().to_ascii_lowercase();
     if lower.ends_with(".unitypackage") {
-        let file = std::fs::File::open(path).map_err(|_| "ファイルを開けません".to_string())?;
-        let index = read_package(io::BufReader::new(file), Instant::now() + PACKAGE_TIMEOUT);
-        return Ok(vec![ReadPackage {
+        let file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(_) => return Some(Err("ファイルを開けません".to_string())),
+        };
+        let mut budget = Budget::new(limits.package_timeout, limits, stop);
+        let index = read_package_within(io::BufReader::new(file), &mut budget);
+        if budget.stopped {
+            return None;
+        }
+        return Some(Ok(vec![ReadPackage {
             entry: String::new(),
             index,
-        }]);
+        }]));
     }
     if !lower.ends_with(".zip") {
-        return Ok(Vec::new());
+        return Some(Ok(Vec::new()));
     }
-    let file = std::fs::File::open(path).map_err(|_| "ファイルを開けません".to_string())?;
-    let mut archive = zip::ZipArchive::new(io::BufReader::new(file))
-        .map_err(|_| "zip を読めません".to_string())?;
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(_) => return Some(Err("ファイルを開けません".to_string())),
+    };
+    let mut reader = io::BufReader::new(file);
+    // 目次が異常に大きい zip は、zip の読み取りに渡す前に断る。
+    if let Err(err) = crate::file_browser::zip_directory_ok(&mut reader) {
+        return Some(Err(err));
+    }
+    if io::Seek::seek(&mut reader, io::SeekFrom::Start(0)).is_err() {
+        return Some(Err("zip を読めません".to_string()));
+    }
+    let mut archive = match zip::ZipArchive::new(reader) {
+        Ok(archive) => archive,
+        Err(_) => return Some(Err("zip を読めません".to_string())),
+    };
+    let listed = archive.len().min(MAX_ZIP_ENTRIES);
+    let mut budget = Budget::new(limits.zip_timeout, limits, stop);
     let mut found = Vec::new();
-    for index in 0..archive.len().min(MAX_ZIP_ENTRIES) {
+    // 上限で、後ろの unitypackage を読まずにやめた。
+    let mut cut_at: Option<usize> = None;
+    for index in 0..listed {
+        if budget.halted() || budget.spent() {
+            cut_at = Some(index);
+            break;
+        }
         let Ok(item) = archive.by_index(index) else {
             continue;
         };
         let name = item.name().to_string();
-        if item.is_dir() || !name.to_ascii_lowercase().ends_with(".unitypackage") {
+        if item.is_dir() || !is_package_name(&name) {
             continue;
         }
-        let read = read_package(item, Instant::now() + PACKAGE_TIMEOUT);
+        if found.len() >= limits.zip_packages {
+            cut_at = Some(index);
+            break;
+        }
+        let read = read_package_within(item, &mut budget);
+        if budget.stopped {
+            return None;
+        }
         found.push(ReadPackage {
             entry: name,
             index: read,
         });
     }
-    if archive.len() > MAX_ZIP_ENTRIES {
+    if budget.stopped {
+        return None;
+    }
+    // 打ち切った後ろに unitypackage が残っているか（目次だけを見る。展開しない）。
+    let skipped = cut_at.is_some_and(|from| {
+        (from..listed).any(|index| {
+            archive
+                .by_index_raw(index)
+                .is_ok_and(|item| !item.is_dir() && is_package_name(item.name()))
+        })
+    });
+    if archive.len() > MAX_ZIP_ENTRIES || skipped {
         // 後ろの項目は読んでいないので、そこにある unitypackage を見落としているかもしれない。
         // 最後まで読んだとは言わず、「入っていない」の根拠にさせない。
         if found.is_empty() {
-            return Err("zip の項目が多すぎて、途中までしか読めません".into());
+            return Some(Err(if skipped {
+                "zip が大きすぎて、途中までしか読めません".into()
+            } else {
+                "zip の項目が多すぎて、途中までしか読めません".into()
+            }));
         }
         for package in &mut found {
             if let Ok(index) = &mut package.index {
@@ -413,7 +581,7 @@ pub(crate) fn read_source(path: &Path) -> Result<Vec<ReadPackage>, String> {
             }
         }
     }
-    Ok(found)
+    Some(Ok(found))
 }
 
 /// unitypackage の無い zip の中の、Unity がそのまま取り込める単体のファイル（png・fbx・mp3 など、
@@ -769,6 +937,10 @@ pub(crate) mod tests {
         gz.finish().unwrap()
     }
 
+    fn never() -> bool {
+        false
+    }
+
     fn far() -> Instant {
         Instant::now() + Duration::from_secs(60)
     }
@@ -895,15 +1067,20 @@ pub(crate) mod tests {
         )]))
         .unwrap();
         zip.finish().unwrap();
-        let found = read_source(&path).unwrap();
+        let found = read_source(&path, &never).unwrap().unwrap();
         assert_eq!(found.len(), 2);
         assert_eq!(found[0].entry, "Shop/Body.unitypackage");
         assert_eq!(found[1].index.as_ref().unwrap().assets[0].ext, "shader");
         let single = dir.path().join("x.unitypackage");
         std::fs::write(&single, package(&[(guid(3), "Assets/B.png", Some(b"b"))])).unwrap();
-        assert_eq!(read_source(&single).unwrap()[0].entry, "");
+        assert_eq!(read_source(&single, &never).unwrap().unwrap()[0].entry, "");
         std::fs::write(dir.path().join("a.txt"), b"x").unwrap();
-        assert!(read_source(&dir.path().join("a.txt")).unwrap().is_empty());
+        assert!(
+            read_source(&dir.path().join("a.txt"), &never)
+                .unwrap()
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -921,7 +1098,7 @@ pub(crate) mod tests {
                 .unwrap();
         }
         zip.finish().unwrap();
-        let found = read_source(&path).unwrap();
+        let found = read_source(&path, &never).unwrap().unwrap();
         assert_eq!(found.len(), 1);
         assert!(!found[0].index.as_ref().unwrap().complete);
         // unitypackage が 1 つも見えないまま打ち切ったときは、無いとは言わない。
@@ -932,7 +1109,148 @@ pub(crate) mod tests {
                 .unwrap();
         }
         zip.finish().unwrap();
-        assert!(read_source(&none).is_err());
+        assert!(read_source(&none, &never).unwrap().is_err());
+    }
+
+    /// unitypackage を `count` 個並べた zip。i 番目は GUID i*2+1・i*2+2 と、`asset` バイトの asset を持つ。
+    pub(crate) fn zip_of_packages(path: &Path, count: usize, asset: usize) {
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        let body = vec![0u8; asset];
+        for index in 0..count {
+            let n = (index * 2 + 1) as u8;
+            zip.start_file(format!("P{index:04}.unitypackage"), options)
+                .unwrap();
+            zip.write_all(&package(&[
+                (guid(n), "Assets/A.fbx", Some(&body[..])),
+                (guid(n.wrapping_add(1)), "Assets/B.png", Some(&body[..])),
+            ]))
+            .unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    fn small(limits: impl FnOnce(&mut Limits)) -> Limits {
+        let mut value = Limits::DEFAULT;
+        limits(&mut value);
+        value
+    }
+
+    fn completes(found: &[ReadPackage]) -> Vec<bool> {
+        found
+            .iter()
+            .map(|package| package.index.as_ref().unwrap().complete)
+            .collect()
+    }
+
+    #[test]
+    fn zip_limits_are_shared_by_every_inner_package() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Crafted.zip");
+        zip_of_packages(&path, 5, 100);
+        // 上限に届かない zip は、これまでどおりすべてを最後まで読む。
+        let all = read_source_limited(&path, &Limits::DEFAULT, &never)
+            .unwrap()
+            .unwrap();
+        assert_eq!(completes(&all), [true; 5]);
+
+        // GUID の上限は zip 全体で 1 回分。3 つ目で尽き、後ろは読まず、見つけたものも「一部だけ」。
+        let limits = small(|l| l.guids = 5);
+        let found = read_source_limited(&path, &limits, &never)
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.len(), 3);
+        assert_eq!(completes(&found), [false; 3]);
+        let stored: usize = found
+            .iter()
+            .map(|p| p.index.as_ref().unwrap().assets.len())
+            .sum();
+        assert!(stored <= 6, "{stored}");
+
+        // 展開後の大きさも zip 全体で 1 回分（パッケージ 1 つで約 4KB）。
+        let limits = small(|l| l.unpacked = 6 * 1024);
+        let found = read_source_limited(&path, &limits, &never)
+            .unwrap()
+            .unwrap();
+        assert!(found.len() < 5);
+        assert!(completes(&found).iter().all(|complete| !complete));
+
+        // 読む unitypackage の数にも上限がある。
+        let limits = small(|l| l.zip_packages = 2);
+        let found = read_source_limited(&path, &limits, &never)
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.len(), 2);
+        assert_eq!(completes(&found), [false; 2]);
+        // ちょうど上限の数なら、最後まで読んだとする。
+        let limits = small(|l| l.zip_packages = 5);
+        let found = read_source_limited(&path, &limits, &never)
+            .unwrap()
+            .unwrap();
+        assert_eq!(completes(&found), [true; 5]);
+
+        // 時間も zip 全体で 1 回分。期限を過ぎていたら 1 つも読まず、読めなかったとする。
+        let limits = small(|l| l.zip_timeout = Duration::ZERO);
+        assert!(
+            read_source_limited(&path, &limits, &never)
+                .unwrap()
+                .is_err()
+        );
+
+        // 外への参照の上限も zip 全体で 1 回分（判定には使わないので、打ち切っても「一部」にしない）。
+        let material = |target: u8| {
+            format!(
+                "%YAML 1.1\nMaterial:\n  m_Tex: {{fileID: 1, guid: {}, type: 3}}\n",
+                guid(target)
+            )
+        };
+        let refs_zip = dir.path().join("Refs.zip");
+        {
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&refs_zip).unwrap());
+            for index in 0..3u8 {
+                let body = material(200 + index);
+                zip.start_file(format!("R{index}.unitypackage"), options)
+                    .unwrap();
+                zip.write_all(&package(&[(
+                    guid(index + 1),
+                    "Assets/M.mat",
+                    Some(body.as_bytes()),
+                )]))
+                .unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        let limits = small(|l| l.refs = 2);
+        let found = read_source_limited(&refs_zip, &limits, &never)
+            .unwrap()
+            .unwrap();
+        let refs: usize = found
+            .iter()
+            .map(|p| p.index.as_ref().unwrap().refs.len())
+            .sum();
+        assert_eq!(refs, 2);
+        assert_eq!(completes(&found), [true; 3]);
+    }
+
+    #[test]
+    fn stopping_ends_a_read_midway_without_a_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Shop.zip");
+        zip_of_packages(&path, 3, 10);
+        assert!(read_source(&path, &|| true).is_none());
+        let single = dir.path().join("x.unitypackage");
+        std::fs::write(&single, package(&[(guid(3), "Assets/B.png", Some(b"b"))])).unwrap();
+        assert!(read_source(&single, &|| true).is_none());
+        // 大きな項目を読み飛ばしている途中でも、止める指示を確かめる。
+        let always = || true;
+        let limits = Limits::DEFAULT;
+        let mut budget = Budget::new(limits.package_timeout, &limits, &always);
+        let zeros = vec![0u8; 16 * 1024 * 1024];
+        assert!(!skip(&mut zeros.as_slice(), zeros.len() as u64, &mut budget).unwrap());
+        assert!(budget.stopped);
     }
 
     #[test]
