@@ -47,6 +47,15 @@ pub fn is_coarse_tool(category_id: Option<i64>, category_name: &str) -> bool {
     matches!(name_kind(category_name), Some(NameKind::Tool))
 }
 
+/// 3D環境・ワールド (211): タグだけでジャンルが決まらず規則分類へ回った場合でも、
+/// 規則が Other を返したならワールド側に戻す。
+pub fn is_world_category(category_id: Option<i64>, category_name: &str) -> bool {
+    if category_id == Some(211) {
+        return true;
+    }
+    matches!(name_kind(category_name), Some(NameKind::World))
+}
+
 /// `Unknown` means neither the id nor the name is in the rule table.
 /// Callers log that once. Do not invent an id for it.
 pub fn category_rule(category_id: Option<i64>, category_name: &str) -> CategoryRule {
@@ -86,6 +95,8 @@ fn id_decision(id: i64, tags: &[String]) -> IdDecision {
             tags,
             true,
         )),
+        // 素材データ > 効果音
+        124 => Some(fixed(Category::World, Some("audio_bgm"), tags, false)),
         // Known, but the side or the genre is not fixed by the id alone.
         214 => texture_from_tags(tags),
         211 => world_from_tags(tags),
@@ -115,6 +126,7 @@ fn settle_name(category_name: &str, tags: &[String]) -> Option<Settlement> {
             tags,
             true,
         )),
+        NameKind::Audio => Some(fixed(Category::World, Some("audio_bgm"), tags, false)),
         NameKind::Texture => texture_from_tags(tags),
         NameKind::World => world_from_tags(tags),
         NameKind::Loose => from_tags_only(tags),
@@ -151,6 +163,7 @@ const NAMES: &[(&str, NameKind)] = &[
     ("3d髪型", NameKind::Hair),
     ("3dモーション", NameKind::Motion),
     ("3d靴", NameKind::Shoes),
+    ("効果音", NameKind::Audio),
     ("vroid", NameKind::Avatar),
 ];
 
@@ -163,6 +176,7 @@ enum NameKind {
     Accessory,
     Tool,
     Motion,
+    Audio,
     Texture,
     World,
     Loose,
@@ -175,7 +189,20 @@ fn fixed(
     allow_tag_genre: bool,
 ) -> Settlement {
     let from_tags = if allow_tag_genre {
-        genre_from_tags(category, tags).filter(|genre| genre::fits(category, genre))
+        genre_from_tags(category, tags)
+            .filter(|genre| genre::fits(category, genre))
+            .map(|genre| {
+                // フル衣装セットに靴下・シューズタグが混ざる場合は靴単体ではなく衣装に保つ。
+                if category == Category::Outfit
+                    && genre == "shoes_socks"
+                    && default_genre == Some("outfit")
+                    && has_outfit_body_tag(tags)
+                {
+                    "outfit".to_string()
+                } else {
+                    genre
+                }
+            })
     } else {
         None
     };
@@ -185,13 +212,60 @@ fn fixed(
     }
 }
 
+fn has_outfit_body_tag(tags: &[String]) -> bool {
+    const WORDS: &[&str] = &[
+        "衣装",
+        "服",
+        "パーカー",
+        "フーディ",
+        "フーディー",
+        "ジャケット",
+        "コート",
+        "ドレス",
+        "ワンピース",
+        "スカート",
+        "トップス",
+        "アウター",
+        "カジュアル",
+        "コーデ",
+        "部屋着",
+        "ルームウェア",
+        "水着",
+        "制服",
+        "メイド服",
+        "着物",
+        "浴衣",
+        "outfit",
+        "dress",
+        "jacket",
+        "hoodie",
+        "coat",
+        "casual",
+        "techwear",
+    ];
+    tags.iter().any(|tag| {
+        let lower = nfkc(tag).to_lowercase();
+        WORDS.iter().any(|word| lower.contains(word))
+    })
+}
+
 fn texture_from_tags(tags: &[String]) -> Option<Settlement> {
-    genre_from_tags(Category::Texture, tags)
+    let genre = genre_from_tags(Category::Texture, tags)
         .filter(|genre| genre::fits(Category::Texture, genre))
-        .map(|genre| Settlement {
-            category: Category::Texture,
-            genre: Some(genre),
-        })
+        .or_else(|| {
+            if tags.iter().any(|tag| {
+                let lower = nfkc(tag).trim().to_lowercase();
+                matches!(lower.as_str(), "eye" | "eyes")
+            }) {
+                Some("eye_texture".into())
+            } else {
+                None
+            }
+        })?;
+    Some(Settlement {
+        category: Category::Texture,
+        genre: Some(genre),
+    })
 }
 
 fn world_from_tags(tags: &[String]) -> Option<Settlement> {
@@ -215,11 +289,13 @@ fn from_tags_only(tags: &[String]) -> Option<Settlement> {
     }
     let text = kept.join("\n");
     if world_side_tag(&text) {
-        let genre = genre_from_tags(Category::World, tags).unwrap_or_else(|| "world".into());
-        let genre = if genre::validate(Category::World, Some(&genre)) == genre {
-            genre
-        } else {
-            "world".into()
+        let genre = genre_from_tags(Category::World, tags)
+            .filter(|genre| genre::validate(Category::World, Some(genre)) == *genre);
+        // 3D小道具・3Dモデル（その他）では「ワールド」「ワールドオブジェクト」等の粗いタグだけで
+        // ワールド本体（world）に即決せず、タイトルと説明で家具・小物かギミックかを見分ける。
+        let genre = match genre.as_deref() {
+            Some("world") | None => return None,
+            Some(specific) => specific.to_string(),
         };
         return Some(Settlement {
             category: Category::World,
@@ -238,8 +314,9 @@ fn from_tags_only(tags: &[String]) -> Option<Settlement> {
 }
 
 /// World-side words. A bare「ギミック」stays an avatar gimmick.
-fn world_side_tag(text: &str) -> bool {
-    let lower = nfkc(text).to_lowercase();
+/// 「ワールド固定」is a standard avatar-gimmick feature, not a world asset.
+pub(crate) fn world_side_tag(text: &str) -> bool {
+    let lower = nfkc(text).to_lowercase().replace("ワールド固定", "");
     const WORDS: &[&str] = &[
         "ワールド",
         "udon",

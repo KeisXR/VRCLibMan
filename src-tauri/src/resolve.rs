@@ -709,21 +709,36 @@ pub fn known_name_in(text: &str, avatars: &[Avatar]) -> Option<String> {
 
 pub fn known_names_in(text: &str, avatars: &[Avatar]) -> Vec<String> {
     let haystack = nfkc(text).to_lowercase();
-    let mut found = Vec::new();
-    for avatar in avatars {
+    let haystack_chars: Vec<char> = haystack.chars().collect();
+    let mut hits: Vec<(String, Vec<usize>)> = Vec::new();
+    for (index, avatar) in avatars.iter().enumerate() {
         if !avatar_matchable(avatar) {
             continue;
         }
         for form in text_forms(avatar) {
             let needle = nfkc(&form).to_lowercase();
-            if needle.chars().count() >= 2 && find_bounded(&haystack, &needle) {
-                if !found
-                    .iter()
-                    .any(|name: &String| name == &avatar.display_name)
-                {
-                    found.push(avatar.display_name.clone());
+            if needle.chars().count() < 2 || !haystack.contains(&needle) {
+                continue;
+            }
+            let needle_chars: Vec<char> = needle.chars().collect();
+            if !find_bounded_chars(&haystack_chars, &needle_chars) {
+                continue;
+            }
+            if let Some((_, owners)) = hits.iter_mut().find(|(key, _)| key == &needle) {
+                if !owners.contains(&index) {
+                    owners.push(index);
                 }
-                break;
+            } else {
+                hits.push((needle, vec![index]));
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for (_, owners) in hits {
+        if owners.len() == 1 {
+            let display = &avatars[owners[0]].display_name;
+            if !found.iter().any(|existing: &String| existing == display) {
+                found.push(display.clone());
             }
         }
     }
@@ -765,22 +780,31 @@ impl KnownNameMatcher {
 }
 
 fn find_bounded(haystack: &str, needle: &str) -> bool {
-    let haystack: Vec<char> = haystack.chars().collect();
-    let needle: Vec<char> = needle.chars().collect();
-    find_bounded_chars(&haystack, &needle)
+    if needle.is_empty() || !haystack.contains(needle) {
+        return false;
+    }
+    let haystack_chars: Vec<char> = haystack.chars().collect();
+    let needle_chars: Vec<char> = needle.chars().collect();
+    find_bounded_chars(&haystack_chars, &needle_chars)
 }
 
 fn find_bounded_chars(haystack: &[char], needle: &[char]) -> bool {
     if needle.is_empty() || haystack.len() < needle.len() {
         return false;
     }
+    let ascii_name = needle.len() >= 3 && needle.iter().all(|ch| ch.is_ascii_alphabetic());
     for index in 0..=haystack.len() - needle.len() {
         if haystack[index..index + needle.len()] != needle[..] {
             continue;
         }
+        let for_prefix = ascii_name
+            && index >= 3
+            && haystack[index - 3..index] == ['f', 'o', 'r']
+            && (index == 3 || !haystack[index - 4].is_ascii_alphabetic());
         let left_ok = index == 0
             || is_boundary_char(haystack[index - 1])
-            || is_script_boundary(haystack[index - 1], needle[0]);
+            || is_script_boundary(haystack[index - 1], needle[0])
+            || for_prefix;
         let right = index + needle.len();
         let right_ok = right == haystack.len()
             || is_boundary_char(haystack[right])

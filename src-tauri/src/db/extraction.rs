@@ -97,12 +97,23 @@ pub(super) fn apply_extraction_inner(
         return Ok(());
     }
     let avatars = load_avatars(connection)?;
-    let category = decide_category(
+    let meta = booth_meta(connection, booth_id)?;
+    let tags = meta.tags;
+    let category = match decide_category(
         &existing,
         extraction.category,
         extraction.confidence,
         title_fill,
-    );
+    ) {
+        Some(Category::Other)
+            if title_fill
+                && !existing.category_locked
+                && crate::booth_category::is_world_category(meta.id, &meta.name) =>
+        {
+            Some(Category::World)
+        }
+        other => other,
+    };
     // Download file and variation names stand in when nothing outside the text named an
     // avatar. Bodies and worlds do not take them.
     let suggested = if extraction.compatible_avatars.is_empty()
@@ -112,17 +123,35 @@ pub(super) fn apply_extraction_inner(
     } else {
         extraction.compatible_avatars.clone()
     };
-    let names = crate::compat::names_for_extraction(
-        &existing.title,
-        &existing.description_snippet,
-        &suggested,
-        &avatars,
-    );
-    let tags = booth_tags_of(connection, booth_id)?;
+    let says_generic = if category == Some(Category::World) {
+        false
+    } else {
+        extraction.is_generic
+    };
+    let mut names = if category == Some(Category::World) {
+        Vec::new()
+    } else {
+        crate::compat::names_for_extraction(
+            &existing.title,
+            &existing.description_snippet,
+            &suggested,
+            &avatars,
+        )
+    };
+    if names.is_empty() && !says_generic && category.is_some_and(file_names_apply) {
+        let dedication_only = !matches!(
+            category,
+            Some(Category::Outfit | Category::Hair | Category::Texture)
+        );
+        names = crate::compat::avatar_names_in_tags(&tags, &avatars, dedication_only);
+    }
     let genre = if existing.genre_locked {
         existing.genre.clone()
     } else {
         category.map(|category| {
+            if category == Category::Avatar {
+                return crate::genre::validate(category, None);
+            }
             // Tags win only when the genre belongs to this category. A hair tag
             // must not turn a settled outfit into a hair genre, and a clothing
             // tag must not turn a tool into an outfit.
@@ -152,7 +181,12 @@ pub(super) fn apply_extraction_inner(
                     &existing.title,
                     &existing.description_snippet,
                 )
-            };
+            }
+            .filter(|genre| crate::genre::fits(category, genre));
+            let extraction_genre = extraction
+                .genre
+                .clone()
+                .filter(|genre| crate::genre::fits(category, genre));
             // A product-type phrase wins over tags. A BOOTH settlement has already
             // consulted tags; keep its selected genre, including a coarse-tool text override.
             let selected = if title_fill {
@@ -160,20 +194,15 @@ pub(super) fn apply_extraction_inner(
                     .clone()
                     .or(from_tags)
                     .or(from_title)
-                    .or_else(|| extraction.genre.clone())
+                    .or(extraction_genre)
             } else {
                 preferred
-                    .or_else(|| extraction.genre.clone())
+                    .or(extraction_genre)
                     .or(from_tags)
                     .or(from_title)
             };
             crate::genre::validate(category, selected.as_deref())
         })
-    };
-    let says_generic = if category == Some(Category::World) {
-        false
-    } else {
-        extraction.is_generic
     };
     let is_generic = generic_without_avatars(category, &names, says_generic);
     let output = resolve_product(
@@ -461,15 +490,21 @@ pub(super) fn reresolve_products(connection: &mut Connection) -> Result<u32, Str
                 continue;
             }
             let avatars = load_avatars(&tx)?;
-            let mut names = fold_romaji_names(&product.compatible_avatars, &readings);
+            let mut names = if product.category == Some(Category::World) {
+                Vec::new()
+            } else {
+                fold_romaji_names(&product.compatible_avatars, &readings)
+            };
             let mut hinted = false;
-            for hint in crate::compat::title_avatar_hints(&product.title, &avatars) {
-                let label = crate::resolve::resolve_name(&hint, &avatars)
-                    .map(|avatar| avatar.display_name.clone())
-                    .unwrap_or(hint);
-                hinted = true;
-                if !names.iter().any(|name| name == &label) {
-                    names.push(label);
+            if product.category != Some(Category::World) {
+                for hint in crate::compat::title_avatar_hints(&product.title, &avatars) {
+                    let label = crate::resolve::resolve_name(&hint, &avatars)
+                        .map(|avatar| avatar.display_name.clone())
+                        .unwrap_or(hint);
+                    hinted = true;
+                    if !names.iter().any(|name| name == &label) {
+                        names.push(label);
+                    }
                 }
             }
             let is_generic = if hinted {

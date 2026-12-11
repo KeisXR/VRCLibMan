@@ -169,6 +169,19 @@ fn has_world_prop(lower: &str) -> bool {
         "スイッチ",
         "asmr",
         "affinity",
+        "プレゼントボックス",
+        "ストリングライト",
+        "クリスマスディナー",
+        "christmas dinner",
+        "クリスマスツリー",
+        "christmas tree",
+        "クリスマスリース",
+        "ラ・フィユ・リース",
+        "クリスマスキャンドル",
+        "christmas candle",
+        "クッション",
+        "環境音",
+        "効果音",
     ];
     WORDS.iter().any(|word| lower.contains(word))
 }
@@ -256,7 +269,8 @@ pub fn editor_tool_lead(description: &str) -> bool {
         || head.contains("editor extension")
 }
 
-pub fn clothing_title(title: &str) -> bool {
+/// 衣装そのものを指す明確な衣類語（Fullpack のような汎用バンドル語は含めない）。
+pub fn pure_clothing_title(title: &str) -> bool {
     let lower = nfkc(title).to_lowercase();
     const WORDS: &[&str] = &[
         "衣装",
@@ -264,18 +278,43 @@ pub fn clothing_title(title: &str) -> bool {
         "部屋着",
         "ルームウェア",
         "パーカー",
+        "フーディ",
+        "フーディー",
+        "ジャケット",
+        "コート",
         "スカート",
         "シャツ",
         "ドレス",
         "ワンピース",
-        "techwear",
-        "tech wear",
+        "ニット",
+        "セーター",
+        "カーディガン",
         "ずぼん",
         "ズボン",
-        "fullpack",
-        "full pack",
+        "デニム",
+        "水着",
+        "制服",
+        "メイド服",
+        "パジャマ",
+        "浴衣",
+        "着物",
+        "コーデ",
+        "techwear",
+        "tech wear",
+        "hoodie",
+        "jacket",
+        "coat",
+        "outfit",
+        "dress",
     ];
     WORDS.iter().any(|word| lower.contains(word))
+        || crate::normalize::contains_ascii_word(&lower, "casual")
+        || crate::normalize::contains_ascii_word(&lower, "wear")
+}
+
+pub fn clothing_title(title: &str) -> bool {
+    let lower = nfkc(title).to_lowercase();
+    pure_clothing_title(&lower) || lower.contains("fullpack") || lower.contains("full pack")
 }
 
 pub fn shoe_title(title: &str) -> bool {
@@ -311,6 +350,9 @@ pub fn outfit_description(description: &str) -> bool {
     if head.contains("衣装です") || head.contains("想定の衣装") || head.contains("用の衣装")
     {
         return true;
+    }
+    if head.contains("テクスチャ") || head.contains("texture") || head.contains("メイク") {
+        return false;
     }
     let colors = head.contains("カラバリ") || head.contains("カラーバリエーション");
     let spec = head.contains("ポリゴン") || head.contains("マテリアル");
@@ -481,6 +523,13 @@ pub fn category_for_listed_product(title: &str, description: &str) -> Category {
     if explicit_world_use(&nfkc(description).to_lowercase()) {
         return Category::World;
     }
+    // 説明先頭に「アイテクスチャです」「髪型データです」等と明記されていれば、
+    // カラバリ＋マテリアル等の弱い衣装判定より先に拾う。
+    let lead: String = description.chars().take(80).collect();
+    let from_lead = classify_text(&lead, false);
+    if from_lead != Category::Other {
+        return from_lead;
+    }
     if outfit_description(description) {
         return Category::Outfit;
     }
@@ -489,8 +538,7 @@ pub fn category_for_listed_product(title: &str, description: &str) -> Category {
     if folded.contains("オリジナル3dモデル") {
         return Category::Avatar;
     }
-    let short: String = description.chars().take(40).collect();
-    classify_text(&short, false)
+    Category::Other
 }
 
 pub fn title_avatar_hints(title: &str, avatars: &[Avatar]) -> Vec<String> {
@@ -801,6 +849,57 @@ pub fn names_for_extraction(
     names
 }
 
+/// Known avatars named in BOOTH tags when the title, description, and files named none.
+/// When `dedication_only` is true, only explicit `〜対応` / `〜専用` / `〜用` tags are read.
+pub fn avatar_names_in_tags(
+    tags: &[String],
+    avatars: &[Avatar],
+    dedication_only: bool,
+) -> Vec<String> {
+    let mut dedicated = Vec::new();
+    let mut bare = Vec::new();
+    for tag in tags {
+        let trimmed = tag.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let stem = trimmed
+            .strip_suffix("専用")
+            .or_else(|| trimmed.strip_suffix("対応"))
+            .or_else(|| trimmed.strip_suffix("用"));
+        if let Some(stem) = stem {
+            let candidate = stem.trim();
+            if candidate.chars().count() >= 2 {
+                dedicated.push(candidate);
+            }
+        } else if !dedication_only && trimmed.chars().count() >= 2 {
+            bare.push(trimmed);
+        }
+    }
+    if dedicated.is_empty() && bare.is_empty() {
+        return Vec::new();
+    }
+    let index = crate::resolve::NameIndex::new(avatars);
+    let resolve_list = |list: &[&str]| {
+        let mut names = Vec::new();
+        for &candidate in list {
+            let Some(avatar) = index.resolve(avatars, candidate, |_| true) else {
+                continue;
+            };
+            if !names.iter().any(|existing: &String| existing == &avatar.display_name) {
+                names.push(avatar.display_name.clone());
+            }
+        }
+        names
+    };
+    // 「〜対応」「〜専用」「〜用」タグで 1 件以上解決できた場合は、一般名詞と被りやすい裸タグは使わない。
+    let from_dedicated = resolve_list(&dedicated);
+    if !from_dedicated.is_empty() || dedication_only {
+        return from_dedicated;
+    }
+    resolve_list(&bare)
+}
+
 /// Known avatars named in download file names and variation names, such as
 /// `Outfit_Manuka_ver2.zip` or `ショコラ・ライム対応`. A piece counts only when it resolves
 /// to exactly one avatar, so an alias shared by two avatars (`mao`) adds nothing. Version
@@ -997,6 +1096,7 @@ fn is_next_heading(line: &str) -> bool {
         "モデル情報",
         "ポリゴン",
         "仕様",
+        "使用商品",
     ];
     HEADS.iter().any(|head| folded.contains(head))
 }
@@ -1358,15 +1458,36 @@ fn classify_text(text: &str, allow_broad: bool) -> Category {
     let lower = nfkc(text).to_lowercase();
     let has = |words: &[&str]| words.iter().any(|word| lower.contains(word));
     let word = |token: &str| crate::normalize::contains_ascii_word(&lower, token);
-    if has(&[
-        "テクスチャ",
-        "texture",
+    // 「Multi-texture MA-1 Jacket」のように衣装名に複数テクスチャの修飾語が入る場合は
+    // テクスチャ商品とみなさない。
+    let tex_lower = lower
+        .replace("multi-texture", "")
+        .replace("multitexture", "")
+        .replace("マルチテクスチャ", "");
+    let tex_has = |words: &[&str]| words.iter().any(|word| tex_lower.contains(word));
+    let specific_texture = tex_has(&[
+        "アイテクスチャ",
         "eyetexture",
         "eye texture",
         "瞳",
+        "メイク",
+        "makeup",
+        "メイクアップ",
+        "ボディテクスチャ",
+        "bodytexture",
+        "body texture",
+        "ボディブラシ",
+        "bodyblush",
+        "body blush",
+        "肌テクスチャ",
+        "skin texture",
         "ニップル",
         "nipple",
-    ]) {
+    ]);
+    if specific_texture {
+        return Category::Texture;
+    }
+    if tex_has(&["テクスチャ", "texture"]) && !pure_clothing_title(&lower) {
         return Category::Texture;
     }
     if has_hair_product(&lower) {
@@ -1384,6 +1505,22 @@ fn classify_text(text: &str, allow_broad: bool) -> Category {
         "チョーカー",
         "ヘイロー",
         "halo",
+        "ヘアピン",
+        "ヘアクリップ",
+        "hairpin",
+        "hair clip",
+        "hairclip",
+        "指輪",
+        "おみみ",
+        "おミミ",
+        "シッポ",
+        "しっぽ",
+        "尻尾",
+        "けもみみ",
+        "ケモミミ",
+        "猫耳",
+        "うさ耳",
+        "きつね耳",
     ]) {
         return Category::Accessory;
     }
@@ -1429,23 +1566,7 @@ fn classify_text(text: &str, allow_broad: bool) -> Category {
     if has(&["シェーダー", "shader"]) {
         return Category::Gimmick;
     }
-    if has(&[
-        "衣装",
-        "服",
-        "部屋着",
-        "ルームウェア",
-        "パーカー",
-        "スカート",
-        "シャツ",
-        "ドレス",
-        "ワンピース",
-        "techwear",
-        "tech wear",
-        "ずぼん",
-        "ズボン",
-        "fullpack",
-        "full pack",
-    ]) {
+    if clothing_title(&lower) {
         return Category::Outfit;
     }
     if has(&["キット"]) {
@@ -1457,14 +1578,26 @@ fn classify_text(text: &str, allow_broad: bool) -> Category {
     Category::Other
 }
 
-/// 「髪色」 is a color edit, not a hair product. 「前髪」 still counts.
-fn has_hair_product(lower: &str) -> bool {
-    let stripped = lower.replace("髪の色", "").replace("髪色", "");
+/// 「髪色」 is a color edit, not a hair product. 「ヘアピン」「ヘアクリップ」 are accessories.
+pub fn has_hair_product(lower: &str) -> bool {
+    let stripped = lower
+        .replace("髪の色", "")
+        .replace("髪色", "")
+        .replace("ヘアピン", "")
+        .replace("ヘアクリップ", "")
+        .replace("ヘアアクセ", "")
+        .replace("hairpin", "")
+        .replace("hair pin", "")
+        .replace("hairclip", "")
+        .replace("hair clip", "");
     [
         "ヘア",
         "髪",
         "ウィッグ",
         "ポニーテール",
+        "ツインテール",
+        "ついんてーる",
+        "twintail",
         "お団子",
         "前髪",
         "みつあみ",

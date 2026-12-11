@@ -174,6 +174,12 @@ pub(super) fn settle_one(
     if product.extracted_at.is_some() && !redo {
         return Ok(false);
     }
+    // BOOTH カテゴリとタグで決まる商品は apply_booth_settlement に任せる（3Dモーション等を
+    // タイトルの「(+髪)」「(しっぽ)」で横取りして別カテゴリにしないため）。
+    let meta = booth_meta(connection, booth_id)?;
+    if crate::booth_category::settle(meta.id, &meta.name, &meta.tags).is_some() {
+        return Ok(false);
+    }
     // Other bodies outside the profile list still need a manual ownership mark.
     let avatars = load_avatars(connection)?;
     let pieces = crate::compat::explicit_dedication_pieces(&product.title, &avatars);

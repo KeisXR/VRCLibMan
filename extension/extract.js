@@ -109,27 +109,35 @@
     return url.toString();
   }
 
+  const RECOMMENDATION_SELECTOR = ".item-card, #more_items, #more_items_phone, .js-more-items, .more-item";
+
   // ショップのサブドメイン（xxx.booth.pm/items/N）では、先頭の h1 がショップ名の見出し
   // （h1.booth-title > .shop-name）になる。これと、おすすめ欄の .item-name は商品名に使わない。
   function notItemHeading(node) {
-    if (node.closest && node.closest(".booth-title, .item-card, #more_items")) return true;
+    if (node.closest && node.closest(`.booth-title, ${RECOMMENDATION_SELECTOR}`)) return true;
     if (node.matches && node.matches(".shop-name")) return true;
     return Boolean(node.querySelector && node.querySelector(".shop-name"));
   }
 
   function itemTitle(document, linked) {
+    const linkedShop = brandName(linked);
+    const linkedTitle = clean(linked && linked.name);
+    const isLinkedShopOnly = (text) => Boolean(linkedShop && linkedTitle && linkedTitle !== linkedShop && text === linkedShop);
     for (const named of document.querySelectorAll("h1, .item-name")) {
       if (notItemHeading(named)) continue;
       const namedText = clean(named.textContent);
-      if (namedText) return namedText.slice(0, 300);
+      if (namedText && !isLinkedShopOnly(namedText)) return namedText.slice(0, 300);
     }
     const headings = document.querySelectorAll("h2");
     for (const heading of headings) {
-      if (heading.closest && heading.closest("section.shop__text, .item-card")) continue;
+      if (notItemHeading(heading)) continue;
+      if (heading.closest && heading.closest("section.shop__text")) continue;
       const text = clean(heading.textContent);
-      if (text && !/^(商品説明|素体について|利用規約)$/.test(text)) return text.slice(0, 300);
+      if (text && !isLinkedShopOnly(text) && !/^(商品説明|素体について|利用規約)$/.test(text)) {
+        return text.slice(0, 300);
+      }
     }
-    return clean(linked && linked.name).slice(0, 300);
+    return linkedTitle.slice(0, 300);
   }
 
   function sectionBlocks(document) {
@@ -162,7 +170,7 @@
   function mainShop(document) {
     const nodes = document.querySelectorAll(".shop-name");
     for (const node of nodes) {
-      if (node.closest && node.closest(".item-card, footer, .footer__menu")) continue;
+      if (node.closest && node.closest(`${RECOMMENDATION_SELECTOR}, footer, .footer__menu`)) continue;
       const text = clean(node.textContent);
       if (text) return text.slice(0, 120);
     }
@@ -526,7 +534,7 @@
   }
 
   function inRecommendation(node, skipCards) {
-    return Boolean(skipCards && node.closest && node.closest(".item-card"));
+    return Boolean(skipCards && node.closest && node.closest(RECOMMENDATION_SELECTOR));
   }
 
   function variationNodes(scope, skipCards) {
@@ -673,7 +681,7 @@
     if (!root || !root.querySelectorAll) return null;
     const named = [];
     for (const link of root.querySelectorAll("a")) {
-      if (link.closest && link.closest(".item-card")) continue;
+      if (link.closest && link.closest(RECOMMENDATION_SELECTOR)) continue;
       const name = clean(link.textContent);
       if (!name) continue;
       const raw = clean(link.getAttribute("data-category-id"));
@@ -691,7 +699,7 @@
     if (!root || !root.querySelectorAll) return null;
     const tags = [];
     for (const node of root.querySelectorAll("a")) {
-      if (node.closest && node.closest(".item-card")) continue;
+      if (node.closest && node.closest(RECOMMENDATION_SELECTOR)) continue;
       const name = limitedName(clean(node.textContent), 40);
       if (!name || tags.includes(name)) continue;
       tags.push(name);
