@@ -2331,9 +2331,8 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
       return undefined as T;
     case "search_product_ids":
       return previewSearchProductIds(String(args.query ?? "")) as T;
-    case "update_settings":
-    case "save_settings": {
-      const settings = command === "update_settings" ? { ...store.settings, ...(args.patch as Partial<Settings>) } : { ...(args.settings as Settings) };
+    case "update_settings": {
+      const settings = { ...store.settings, ...(args.patch as Partial<Settings>) };
       if (settings.remoteAutoSync && !settings.remoteLibraryFolder.trim()) throw new Error("自動同期をオンにする前に、リモートライブラリのフォルダを選んでください");
       if (settings.routeDownloads && !settings.libraryFolder.trim()) throw new Error("自動整理をオンにする前に、ライブラリのフォルダを選んでください");
       const backgroundSupported = store.settings.backgroundSupported;
@@ -2341,7 +2340,7 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
       const boothLinkTarget = settings.boothLinkTarget === "builtin" ? "builtin" : "external";
       const browserForceDark = settings.browserForceDark === true;
       store.settings = { ...settings, backgroundSupported, backgroundMode, launchAtLogin: backgroundMode && Boolean(settings.launchAtLogin), confidenceThreshold: Math.min(1, Math.max(0, settings.confidenceThreshold)), boothLinkTarget, browserForceDark, avatarHero: (settings.avatarHero === "large" || settings.avatarHero === "off" || settings.avatarHero === "small") ? settings.avatarHero : "small" };
-      return (command === "update_settings" ? { ...store.settings } : undefined) as T;
+      return { ...store.settings } as T;
     }
     case "import_export":
       return importExport(String(args.json ?? "")) as T;

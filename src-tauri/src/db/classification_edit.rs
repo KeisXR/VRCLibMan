@@ -237,6 +237,10 @@ pub(super) struct ClassificationFeedbackProduct {
     category: Option<String>,
     genre: Option<String>,
     classification_status: String,
+    /// 年齢制限の商品。題・ショップ名・説明は空にして出す（R-18 の本文を JSON に含めないため）。
+    /// 年齢制限でない商品には付けない（これまでの形のまま）。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    is_adult: bool,
 }
 
 #[derive(Serialize)]
@@ -278,18 +282,39 @@ pub(super) fn feedback_status(product: &Product) -> &'static str {
     }
 }
 
-pub(super) fn feedback_product(product: &Product) -> ClassificationFeedbackProduct {
+pub(super) fn feedback_product(product: &Product, adult: bool) -> ClassificationFeedbackProduct {
+    let text = |value: &str| {
+        if adult {
+            String::new()
+        } else {
+            value.to_string()
+        }
+    };
     ClassificationFeedbackProduct {
         booth_id: product.booth_id.clone(),
-        title: product.title.clone(),
-        shop: product.shop.clone(),
-        description_head: description_head(&product.description_snippet),
+        title: text(&product.title),
+        shop: text(&product.shop),
+        description_head: if adult {
+            String::new()
+        } else {
+            description_head(&product.description_snippet)
+        },
         category: product
             .category
             .map(|category| category.as_str().to_string()),
         genre: product.genre.clone(),
         classification_status: feedback_status(product).to_string(),
+        is_adult: adult,
     }
+}
+
+/// 年齢制限の商品の ID。
+fn adult_product_ids(connection: &Connection) -> Result<HashSet<String>, String> {
+    let mut statement = connection
+        .prepare("SELECT booth_id FROM products WHERE IFNULL(is_adult, 0) != 0")
+        .sql()?;
+    let rows = statement.query_map([], |row| row.get(0)).sql()?;
+    rows.collect::<Result<HashSet<String>, _>>().sql()
 }
 
 pub(super) fn feedback_scope_matches(product: &Product, scope: &str) -> bool {
@@ -349,6 +374,8 @@ pub(crate) fn classification_feedback_json(
         return Err("対象が不正です".into());
     }
     let excluded = excluded_product_ids(connection)?;
+    let adult = adult_product_ids(connection)?;
+    let feedback = |product: &Product| feedback_product(product, adult.contains(&product.booth_id));
     let mut products: Vec<Product> = load_products(connection)?
         .into_iter()
         .filter(|product| {
@@ -367,9 +394,9 @@ pub(crate) fn classification_feedback_json(
         scope: scope.to_string(),
         description_head_chars: DESCRIPTION_HEAD_CHARS,
         purpose: CLASSIFICATION_FEEDBACK_PURPOSE,
-        products: products.iter().map(feedback_product).collect(),
+        products: products.iter().map(feedback).collect(),
         corrections: classification_corrections(connection)?,
-        manual_classifications: manual.iter().map(feedback_product).collect(),
+        manual_classifications: manual.iter().map(feedback).collect(),
     };
     let mut json =
         serde_json::to_string_pretty(&file).map_err(|_| "JSONにできません".to_string())?;
@@ -681,4 +708,42 @@ pub(super) fn automatic_genre(
         category,
         preferred.or(from_tags).or(from_text).as_deref(),
     ))
+}
+
+#[cfg(test)]
+mod adult_feedback_tests {
+    use super::*;
+
+    #[test]
+    fn feedback_json_has_no_adult_title_shop_or_description() {
+        let connection = open_memory().unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO products (booth_id, title, shop, description_snippet, category, genre, is_adult, imported_at, updated_at)
+                 VALUES ('8301', '普通のギミック', '普通のショップ', '普通の説明', 'other', NULL, 0, 't', 't');
+                 INSERT INTO products (booth_id, title, shop, description_snippet, category, genre, is_adult, imported_at, updated_at)
+                 VALUES ('8302', '秘密の題', '秘密のショップ', '秘密の本文', 'other', NULL, 1, 't', 't');",
+            )
+            .unwrap();
+        let body = classification_feedback_json(&connection, "other").unwrap();
+        assert!(!body.contains("秘密"), "{body}");
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let products = json["products"].as_array().unwrap();
+        assert_eq!(products.len(), 2);
+        let plain = &products[0];
+        assert_eq!(plain["boothId"], "8301");
+        assert_eq!(plain["title"], "普通のギミック");
+        assert_eq!(plain["descriptionHead"], "普通の説明");
+        // 年齢制限でない商品の形は変えない。
+        assert!(plain.get("isAdult").is_none());
+        let adult = &products[1];
+        assert_eq!(adult["boothId"], "8302");
+        assert_eq!(adult["isAdult"], true);
+        assert_eq!(adult["title"], "");
+        assert_eq!(adult["shop"], "");
+        assert_eq!(adult["descriptionHead"], "");
+        // 分類の欄は残す（改善の材料になるため）。
+        assert_eq!(adult["category"], "other");
+        assert!(adult["classificationStatus"].is_string());
+    }
 }

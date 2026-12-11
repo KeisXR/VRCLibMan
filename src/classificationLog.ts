@@ -1,3 +1,4 @@
+import { ownString } from "./lookup";
 import { CATEGORY_LABEL } from "./types";
 import type { ClassificationLink, UnresolvedNameCount } from "./types";
 
@@ -27,16 +28,16 @@ const TARGET_LABEL: Record<string, string> = {
 
 /** 知らない値は、古い版が書いた記録でも読めるよう、そのまま出す。 */
 export function runKindLabel(kind: string): string {
-  return KIND_LABEL[kind] ?? kind;
+  return ownString(KIND_LABEL, kind) ?? kind;
 }
 
 export function classifierLabel(classifier: string): string {
-  return CLASSIFIER_LABEL[classifier] ?? classifier;
+  return ownString(CLASSIFIER_LABEL, classifier) ?? classifier;
 }
 
 export function runNoteLabel(kind: string, note: string | null): string {
   if (!note) return "";
-  return kind === "reclassify" ? (TARGET_LABEL[note] ?? note) : note;
+  return kind === "reclassify" ? (ownString(TARGET_LABEL, note) ?? note) : note;
 }
 
 export function categoryName(category: string | null): string {

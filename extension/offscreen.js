@@ -7,24 +7,18 @@ function report(message) {
   return chrome.runtime.sendMessage({ source: "offscreen", ...message }).catch(() => {});
 }
 
-// offscreen 文書では chrome.runtime.getManifest を使えないので、拡張の版はジョブと一緒に受け取る。
-function appRequester(token, version) {
+// アプリへの送信はサービスワーカーに頼む（walk-app）。この文書は接続鍵もペアリングコードも持たない。
+// 受信口が本物かの確かめ（/extension/hello）と鍵の扱いは background.js の appRequest が行う。
+function appRequester(id) {
   return async (path, body) => {
-    let response;
+    let answer;
     try {
-      // GET には Origin が付かずアプリが断るので、読み取りも POST で送る（background.js の appRequest と同じ）。
-      response = await fetch(`${shared.LOCAL_BASE}${path}`, {
-        method: "POST",
-        credentials: "omit",
-        headers: shared.localHeaders(token, String(version || ""), body !== undefined),
-        body: body === undefined ? undefined : JSON.stringify(body),
-      });
+      answer = await chrome.runtime.sendMessage({ source: "offscreen", type: "walk-app", id, path, body });
     } catch {
       throw new Error("アプリに接続できなくなったため、ここまでで止めました");
     }
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || `アプリが受け付けませんでした（エラー ${response.status}）`);
-    return data;
+    if (!answer?.ok) throw new Error(answer?.error || "アプリが受け付けませんでした");
+    return answer.data;
   };
 }
 
@@ -39,7 +33,7 @@ function walkerFor(job, state) {
     intervalMs: job.intervalMs,
     isCancelled: () => state.cancelled,
     progress: (info) => report({ type: "walk-progress", id: job.id, ...info }),
-    app: job.token ? appRequester(job.token, job.version) : undefined,
+    app: job.app ? appRequester(job.id) : undefined,
   });
 }
 
@@ -85,8 +79,16 @@ async function run(job) {
   }
 }
 
+// 指示はこの拡張のサービスワーカー（background.js）からだけ受ける。BOOTH のページで動くスクリプトも
+// 同じ拡張 ID で送れるので、タブから来たものと、拡張の外の URL から来たものは断る。
+function fromWorker(sender) {
+  if (!sender || sender.id !== chrome.runtime.id || sender.tab) return false;
+  if (sender.url === undefined) return true;
+  return typeof sender.url === "string" && sender.url.startsWith(`${location.origin}/`);
+}
+
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
-  if (message?.target !== "offscreen" || sender.id !== chrome.runtime.id) return undefined;
+  if (message?.target !== "offscreen" || !fromWorker(sender)) return undefined;
   if (message.type === "walk") {
     if (active) {
       respond({ error: "ほかの読み込みを実行中です" });

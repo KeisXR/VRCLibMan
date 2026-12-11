@@ -685,12 +685,23 @@ fn is_name_separator(ch: char) -> bool {
         )
 }
 
+/// The longest name the backward scan of `versioned_known_names` looks at. The result is the
+/// name plus at least `ver` and a digit, and a result longer than 40 chars is a blocked label
+/// that `names_for_extraction` drops anyway, so a longer run cannot add a name.
+const MAX_VERSIONED_BASE_CHARS: usize = 40 - "ver1".len();
+
 pub fn versioned_known_names(title: &str, avatars: &[Avatar]) -> Vec<String> {
     let mut names = Vec::new();
-    let pattern = Regex::new(r"(?i)ver\.?\s*\d+(?:\.\d+)*").expect("version pattern");
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    let pattern =
+        PATTERN.get_or_init(|| Regex::new(r"(?i)ver\.?\s*\d+(?:\.\d+)*").expect("version pattern"));
     let chars: Vec<(usize, char)> = title.char_indices().collect();
+    // Built on the first base that needs it; a description repeating `ver1` thousands of times
+    // checks each distinct base once against forms folded once.
+    let mut matcher: Option<crate::resolve::KnownNameMatcher> = None;
+    let mut checked: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
     for found in pattern.find_iter(title) {
-        let Some(ver_index) = chars.iter().position(|(index, _)| *index == found.start()) else {
+        let Ok(ver_index) = chars.binary_search_by_key(&found.start(), |(index, _)| *index) else {
             continue;
         };
         let mut cursor = ver_index;
@@ -698,16 +709,32 @@ pub fn versioned_known_names(title: &str, avatars: &[Avatar]) -> Vec<String> {
             cursor -= 1;
         }
         let name_end = cursor;
-        while cursor > 0 && !is_name_separator(chars[cursor - 1].1) {
+        while cursor > 0
+            && name_end - cursor <= MAX_VERSIONED_BASE_CHARS
+            && !is_name_separator(chars[cursor - 1].1)
+        {
             cursor -= 1;
         }
-        if name_end == 0 || cursor >= name_end {
+        if name_end == 0 || cursor >= name_end || name_end - cursor > MAX_VERSIONED_BASE_CHARS {
             continue;
         }
         let base = title[chars[cursor].0..chars[name_end].0]
             .trim()
             .trim_matches('_');
-        if base.chars().count() < 2 || known_names_in(base, avatars).is_empty() {
+        if base.chars().count() < 2 {
+            continue;
+        }
+        let known = match checked.get(base) {
+            Some(known) => *known,
+            None => {
+                let known = matcher
+                    .get_or_insert_with(|| crate::resolve::KnownNameMatcher::new(avatars))
+                    .any_in(base);
+                checked.insert(base.to_string(), known);
+                known
+            }
+        };
+        if !known {
             continue;
         }
         let full = title[chars[cursor].0..found.end()]
@@ -781,9 +808,12 @@ pub fn names_for_extraction(
 /// catalog aliases include `V2`, `v3`, and `Re`. Unknown names never become avatars here.
 pub fn avatar_names_in_files(labels: &[String], avatars: &[Avatar]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
+    // One index for every piece of every label; `resolve_name` would rebuild it per piece.
+    let mut index: Option<crate::resolve::NameIndex> = None;
     for label in labels {
         for piece in file_label_pieces(label) {
-            let Some(avatar) = crate::resolve::resolve_name(&piece, avatars) else {
+            let index = index.get_or_insert_with(|| crate::resolve::NameIndex::new(avatars));
+            let Some(avatar) = index.resolve(avatars, &piece, |_| true) else {
                 continue;
             };
             if !names.iter().any(|name| name == &avatar.display_name) {
@@ -1882,6 +1912,167 @@ Avatar
         let from_description =
             names_for_extraction("部屋着", "対応アバター\nクルミ ver1.2\n", &[], &avatars);
         assert!(from_description.iter().any(|name| name == "クルミ ver1.2"));
+    }
+
+    /// `versioned_known_names` before it bounded the backward scan and cached each base.
+    fn versioned_known_names_reference(title: &str, avatars: &[Avatar]) -> Vec<String> {
+        let mut names = Vec::new();
+        let pattern = Regex::new(r"(?i)ver\.?\s*\d+(?:\.\d+)*").unwrap();
+        let chars: Vec<(usize, char)> = title.char_indices().collect();
+        for found in pattern.find_iter(title) {
+            let Some(ver_index) = chars.iter().position(|(index, _)| *index == found.start())
+            else {
+                continue;
+            };
+            let mut cursor = ver_index;
+            while cursor > 0 && (chars[cursor - 1].1.is_whitespace() || chars[cursor - 1].1 == '_')
+            {
+                cursor -= 1;
+            }
+            let name_end = cursor;
+            while cursor > 0 && !is_name_separator(chars[cursor - 1].1) {
+                cursor -= 1;
+            }
+            if name_end == 0 || cursor >= name_end {
+                continue;
+            }
+            let base = title[chars[cursor].0..chars[name_end].0]
+                .trim()
+                .trim_matches('_');
+            if base.chars().count() < 2 || known_names_in(base, avatars).is_empty() {
+                continue;
+            }
+            let full = title[chars[cursor].0..found.end()]
+                .trim()
+                .trim_matches('_')
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !full.is_empty() && !names.iter().any(|existing: &String| existing == &full) {
+                names.push(full);
+            }
+        }
+        names
+    }
+
+    fn large_dictionary() -> Vec<Avatar> {
+        let mut avatars = sample_avatars();
+        avatars.push(avatar("kurumi", "クルミ"));
+        avatars.push(Avatar {
+            aliases: vec!["Manuka".into()],
+            ..avatar("manuka", "マヌカ")
+        });
+        for index in 0..1000 {
+            avatars.push(Avatar {
+                aliases: vec![format!("Avatar{index}x"), format!("アバ{index}タ")],
+                ..avatar(&format!("filler{index}"), &format!("フィラー{index}号"))
+            });
+        }
+        avatars
+    }
+
+    #[test]
+    fn versioned_names_match_the_unbounded_scan_on_ordinary_text() {
+        let avatars = large_dictionary();
+        let long_run = format!("{}クルミver1.0", "あ".repeat(40));
+        for text in [
+            "クルミ ver1.2 対応のワンピース",
+            "対応アバター\nクルミ ver1.2\nライム_ver1.00\nプラム ver.1.01\n",
+            "このアバターはクルミver1.2に対応しています",
+            "Manuka_ver2 / マヌカ Ver 3.1 / 見知らぬ子 ver1.2",
+            "【クルミver1.2対応】【ライム ver2】Avatar12x ver3",
+            "ver1.0.0 初版\nver1.0.1 修正\nクルミver1.0.2 に対応",
+            "Kurumiver1ver2 クルミver1ver2 ライムver1 ver2",
+            "   ver1   クルミ    ver1",
+            long_run.as_str(),
+            "İİİİクルミ ver1 ẞクルミver2",
+        ] {
+            // Names over 40 chars are blocked labels that `names_for_extraction` drops; only
+            // those may differ.
+            let short = |names: Vec<String>| -> Vec<String> {
+                names
+                    .into_iter()
+                    .filter(|name| name.chars().count() <= 40)
+                    .collect()
+            };
+            let bounded = versioned_known_names(text, &avatars);
+            let reference = versioned_known_names_reference(text, &avatars);
+            assert!(
+                bounded.iter().all(|name| reference.contains(name)),
+                "{text}"
+            );
+            assert_eq!(short(bounded), short(reference), "{text}");
+        }
+    }
+
+    #[test]
+    fn repeated_version_marks_in_a_description_stay_fast() {
+        let avatars = large_dictionary();
+        let mut distinct = String::new();
+        let mut index = 0;
+        while distinct.chars().count() < 8000 {
+            distinct.push_str(&format!("b{index} ver1 "));
+            index += 1;
+        }
+        let inputs = [
+            "ver1".repeat(2000),
+            "ab ver1 ".repeat(1000),
+            "クルミver1".repeat(800),
+            "クルミ ver1 ".repeat(800),
+            format!("{}ver1", "あ".repeat(7996)),
+            distinct,
+        ];
+        let started = std::time::Instant::now();
+        for text in &inputs {
+            let _ = versioned_known_names(text, &avatars);
+            let _ = names_for_extraction("", text, &[], &avatars);
+        }
+        // The unbounded scan took minutes on these in a debug build.
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            versioned_known_names(&"クルミ ver1 ".repeat(800), &avatars),
+            vec!["クルミ ver1".to_string()]
+        );
+    }
+
+    #[test]
+    fn file_names_resolve_with_one_index_like_resolve_name() {
+        let avatars = large_dictionary();
+        let labels: Vec<String> = (0..200)
+            .map(|index| {
+                format!(
+                    "Outfit_Manuka_ver2_Avatar{}x_ライム_ショコラ対応_{}.zip",
+                    index * 7,
+                    "piece_".repeat(25)
+                )
+            })
+            .collect();
+        let started = std::time::Instant::now();
+        let names = avatar_names_in_files(&labels, &avatars);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(names.iter().any(|name| name == "マヌカ"));
+        // The same answer as one `resolve_name` per piece (checked on a few labels, since
+        // that is the slow path this replaced).
+        let few = &labels[..5];
+        let mut expected: Vec<String> = Vec::new();
+        for label in few {
+            for piece in file_label_pieces(label) {
+                if let Some(avatar) = crate::resolve::resolve_name(&piece, &avatars)
+                    && !expected.contains(&avatar.display_name)
+                {
+                    expected.push(avatar.display_name.clone());
+                }
+            }
+        }
+        assert_eq!(avatar_names_in_files(few, &avatars), expected);
     }
 
     #[test]

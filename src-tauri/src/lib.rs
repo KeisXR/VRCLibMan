@@ -321,7 +321,6 @@ pub fn run() {
             commands::list_product_options,
             commands::list_knowledge,
             commands::get_settings,
-            commands::save_settings,
             commands::update_settings,
             commands::get_booth_page_interval,
             commands::set_booth_page_interval,

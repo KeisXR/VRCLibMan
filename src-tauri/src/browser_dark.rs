@@ -198,7 +198,6 @@ mod tests {
 
         let commands = include_str!("commands.rs");
         assert!(function_body(commands, "pub fn update_settings").contains("sync_force_dark"));
-        assert!(function_body(commands, "pub fn save_settings").contains("sync_force_dark"));
         let startup = include_str!("lib.rs");
         assert!(startup.contains("browser_dark::set_enabled"));
     }

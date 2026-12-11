@@ -300,7 +300,12 @@ where
         return Err("取り出す Unity パッケージを選んでください".into());
     }
     let file = File::open(zip_path).map_err(|_| "zip を開けません".to_string())?;
-    let mut archive = zip::ZipArchive::new(BufReader::new(file))
+    let mut reader = BufReader::new(file);
+    // 目次が異常に大きい zip は、zip の読み取りに渡す前に断る。
+    crate::file_browser::zip_directory_ok(&mut reader)?;
+    std::io::Seek::seek(&mut reader, std::io::SeekFrom::Start(0))
+        .map_err(|_| "zip を開けません".to_string())?;
+    let mut archive = zip::ZipArchive::new(reader)
         .map_err(|_| "zip として読めません。壊れているか、別の形式です".to_string())?;
     // 表示用の名前（Shift_JIS を考慮して読んだもの）から番号を引く。
     let mut index_of = std::collections::HashMap::new();

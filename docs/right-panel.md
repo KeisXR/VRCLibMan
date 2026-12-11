@@ -202,7 +202,7 @@ Rust 側の流れは次のとおりです。
   - ブックマークは一度だけ DB から読み、`Surface.bookmarks` に置きます。保存・削除のコマンドが置き換えます。状態を作るたびに DB のロックを取りません。
 - **UI スレッドで DB を待たない**
   - ブラウザのコマンドが毎回確かめる内蔵ブラウザの設定は、一度読んだらメモリに置きます（`db::cached_builtin_browser`）。設定を書く関数は、DB を持ったまま書く前に消します。
-  - `update_settings` / `save_settings` は `#[tauri::command(async)]` で UI スレッドの外で動きます。順番が入れ替わり得るので、フロントは設定の読み書きを `inSettingsOrder`（`src/api.ts`）で呼んだ順に1つずつ流します。
+  - `update_settings` は `#[tauri::command(async)]` で UI スレッドの外で動きます。順番が入れ替わり得るので、フロントは設定の読み書きを `inSettingsOrder`（`src/api.ts`）で呼んだ順に1つずつ流します。
 - **ドラッグ中は1フレームごとに測らない**
   - ドラッグになった瞬間（`startDrag`）にタブ列と各タブの位置を1回だけ測り、`body.tab-dragging` も1回だけ付けます。同じクラスを付け直すだけでも `MutationObserver` が毎回呼ばれ、`useDockedArea` が文書全体を測り直していました。
   - 挿入線（`.right-panel-tab-insert`）はタブ列の上に `position: absolute` で重ね、タブを押し動かしません。線は挿入位置が変わったときだけ動かします。

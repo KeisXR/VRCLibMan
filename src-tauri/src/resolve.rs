@@ -730,9 +730,47 @@ pub fn known_names_in(text: &str, avatars: &[Avatar]) -> Vec<String> {
     found
 }
 
+/// `!known_names_in(text, avatars).is_empty()` for many texts against the same avatars.
+///
+/// `known_names_in` normalizes every name form of the dictionary on each call; a caller that
+/// checks many short texts (one per `ver` mark of a description) keeps one of these instead,
+/// so the forms are folded once and only the text is folded per check.
+pub struct KnownNameMatcher {
+    needles: Vec<Vec<char>>,
+}
+
+impl KnownNameMatcher {
+    pub fn new(avatars: &[Avatar]) -> Self {
+        let mut needles = Vec::new();
+        for avatar in avatars {
+            if !avatar_matchable(avatar) {
+                continue;
+            }
+            for form in text_forms(avatar) {
+                let needle: Vec<char> = nfkc(&form).to_lowercase().chars().collect();
+                if needle.len() >= 2 {
+                    needles.push(needle);
+                }
+            }
+        }
+        Self { needles }
+    }
+
+    pub fn any_in(&self, text: &str) -> bool {
+        let haystack: Vec<char> = nfkc(text).to_lowercase().chars().collect();
+        self.needles
+            .iter()
+            .any(|needle| find_bounded_chars(&haystack, needle))
+    }
+}
+
 fn find_bounded(haystack: &str, needle: &str) -> bool {
     let haystack: Vec<char> = haystack.chars().collect();
     let needle: Vec<char> = needle.chars().collect();
+    find_bounded_chars(&haystack, &needle)
+}
+
+fn find_bounded_chars(haystack: &[char], needle: &[char]) -> bool {
     if needle.is_empty() || haystack.len() < needle.len() {
         return false;
     }
@@ -996,6 +1034,33 @@ mod tests {
             Some("真冬")
         );
         assert!(known_name_in("ショコラミントの衣装", &catalog()).is_none());
+    }
+
+    #[test]
+    fn known_name_matcher_agrees_with_known_names_in() {
+        let mut avatars = catalog();
+        avatars.extend([
+            avatar("feilong", "フェイロン", &["Feilong", "v3"], None),
+            avatar("sapphy", "サフィー", &["Sapphy", "V2"], None),
+        ]);
+        let matcher = KnownNameMatcher::new(&avatars);
+        for text in [
+            "Feilong 対応",
+            "ツール V3.6",
+            "真冬フェイス",
+            "ショコラミントの衣装",
+            "まめひなたんの衣装",
+            "サフィー",
+            "見知らぬ子",
+            "İİİİサフィー",
+            "",
+        ] {
+            assert_eq!(
+                matcher.any_in(text),
+                !known_names_in(text, &avatars).is_empty(),
+                "{text}"
+            );
+        }
     }
 
     #[test]

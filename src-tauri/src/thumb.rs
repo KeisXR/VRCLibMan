@@ -7,11 +7,28 @@ pub(crate) const USER_AGENT: &str = "VRCLibMan/0.1 (local asset organizer)";
 pub(crate) const MAX_BYTES: usize = 4_000_000;
 const THUMB_EXTENSIONS: [&str; 5] = ["jpg", "jpeg", "png", "webp", "gif"];
 
+const MAX_REDIRECTS: usize = 5;
+
+/// Every hop of a redirect must stay on BOOTH's image hosts over https, not only the first
+/// and the last address. Used by all callers of `download_client`, which fetch only BOOTH
+/// thumbnails and preview images.
+fn redirect_allowed(next: &Url, previous: usize) -> Result<(), String> {
+    if previous > MAX_REDIRECTS {
+        return Err("サムネイルの転送が多すぎます".into());
+    }
+    ensure_allowed_host(next)
+}
+
 pub fn download_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(20))
-        .redirect(reqwest::redirect::Policy::limited(5))
+        .redirect(reqwest::redirect::Policy::custom(
+            |attempt| match redirect_allowed(attempt.url(), attempt.previous().len()) {
+                Ok(()) => attempt.follow(),
+                Err(reason) => attempt.error(reason),
+            },
+        ))
         .build()
         .map_err(|err| format!("HTTPクライアントを初期化できません: {err}"))
 }
@@ -234,6 +251,21 @@ mod tests {
         assert!(!is_allowed_url("http://booth.pximg.net/a.jpg"));
         assert!(!is_allowed_url("https://example.com/a.jpg"));
         assert!(!is_allowed_url("not a url"));
+    }
+
+    #[test]
+    fn every_redirect_hop_must_stay_on_booth_over_https() {
+        let url = |raw: &str| Url::parse(raw).unwrap();
+        assert!(redirect_allowed(&url("https://booth.pximg.net/c/150x150/a.jpg"), 1).is_ok());
+        assert!(redirect_allowed(&url("https://s2.booth.pm/a.png"), 3).is_ok());
+        assert!(redirect_allowed(&url("https://example.com/a.jpg"), 1).is_err());
+        assert!(redirect_allowed(&url("http://booth.pximg.net/a.jpg"), 1).is_err());
+        assert!(redirect_allowed(&url("https://127.0.0.1:17321/mcp/"), 1).is_err());
+        assert!(redirect_allowed(&url("https://booth.pximg.net/a.jpg"), MAX_REDIRECTS).is_ok());
+        assert!(
+            redirect_allowed(&url("https://booth.pximg.net/a.jpg"), MAX_REDIRECTS + 1).is_err()
+        );
+        assert!(download_client().is_ok());
     }
 
     #[test]

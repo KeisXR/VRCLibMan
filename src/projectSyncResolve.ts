@@ -41,6 +41,11 @@ export interface ProjectSyncConflictView {
 
 export type ProjectSyncTake = "local" | "remote";
 
+/** 確定に送る採用の側は、この 2 つの文字列だけ。 */
+export function isProjectSyncTake(value: unknown): value is ProjectSyncTake {
+  return value === "local" || value === "remote";
+}
+
 export interface ProjectSyncChoice {
   path: string;
   take: ProjectSyncTake;

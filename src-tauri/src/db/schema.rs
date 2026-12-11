@@ -118,6 +118,8 @@ pub(super) fn finish_open(mut connection: Connection, wal: bool) -> Result<Conne
         .sql()?;
     let seeded = ensure_ready(&tx)?;
     let added = merge_catalog(&tx)?;
+    // Text kept from before a product was known to be age-restricted. Idempotent, no schema change.
+    clear_all_adult_text(&tx)?;
     tx.commit().sql()?;
     let mut run = ClassificationRun::new(KIND_STARTUP, CLASSIFIER_CATALOG);
     observe_all(&mut connection, &mut run, |connection| {

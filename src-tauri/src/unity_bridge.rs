@@ -357,6 +357,42 @@ pub(crate) fn manifest_file_reference(package_dir: &Path) -> Result<String, Stri
     Ok(format!("file:{trimmed}"))
 }
 
+/// 書き換える `Packages/manifest.json` の大きさの上限。実際のものは数 KB。
+const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
+
+/// リンク（シンボリックリンク・ジャンクション）か。Windows の std は、名前の代わりになる再解析ポイント
+/// （シンボリックリンクとジャンクション）を `is_symlink` とする。OneDrive のファイルなど、ほかの再解析
+/// ポイントは普通のファイルとして扱う（同期フォルダに置いたプロジェクトを拒まないため）。
+fn is_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+}
+
+/// `manifest.json` を書き換えてよいかを確かめる。プロジェクトのフォルダ・`Packages`・`manifest.json` の
+/// どれかがリンクなら、書き換えがプロジェクトの外に及ぶ（リンク先を書き換える・リンクを普通のファイルで
+/// 置き換える）ので拒む。たどった先がプロジェクトの中に留まることも確かめる。
+fn checked_manifest(
+    project_dir: &Path,
+    packages_dir: &Path,
+    manifest_path: &Path,
+) -> Result<std::fs::Metadata, String> {
+    let linked = "プロジェクトのフォルダか Packages/manifest.json がリンクになっているため、書き換えませんでした";
+    if is_link(project_dir) || is_link(packages_dir) || is_link(manifest_path) {
+        return Err(linked.into());
+    }
+    let meta = std::fs::symlink_metadata(manifest_path)
+        .ok()
+        .filter(|meta| meta.file_type().is_file())
+        .ok_or_else(|| "このプロジェクトに Packages/manifest.json が見つかりません".to_string())?;
+    let root = std::fs::canonicalize(project_dir)
+        .map_err(|_| "プロジェクトのフォルダを確かめられませんでした".to_string())?;
+    let target = std::fs::canonicalize(manifest_path)
+        .map_err(|_| "Packages/manifest.json を確かめられませんでした".to_string())?;
+    if !target.starts_with(&root) || target == root {
+        return Err(linked.into());
+    }
+    Ok(meta)
+}
+
 /// 利用者が「このプロジェクトに追加」を押したときだけ、`Packages/manifest.json` の
 /// `dependencies` に `app.vrclibman.unity` の `file:` 参照を書き足す。
 /// ほかの項目と並び順は変えず、一時ファイルへ書いてから置き換える。
@@ -364,13 +400,21 @@ pub(crate) fn add_to_project_manifest(
     project_dir: &Path,
     package_dir: &Path,
 ) -> Result<(), String> {
-    use std::io::Write;
+    use std::io::{Read, Write};
     let packages_dir = project_dir.join("Packages");
     let manifest_path = packages_dir.join("manifest.json");
-    if !manifest_path.is_file() {
-        return Err("このプロジェクトに Packages/manifest.json が見つかりません".into());
+    let manifest_meta = checked_manifest(project_dir, &packages_dir, &manifest_path)?;
+    if manifest_meta.len() > MAX_MANIFEST_BYTES {
+        return Err("Packages/manifest.json が大きすぎるため、書き換えませんでした".into());
     }
-    let text = std::fs::read_to_string(&manifest_path)
+    let mut bytes = Vec::new();
+    std::fs::File::open(&manifest_path)
+        .and_then(|file| file.take(MAX_MANIFEST_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|_| "Packages/manifest.json を読めませんでした".to_string())?;
+    if bytes.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err("Packages/manifest.json が大きすぎるため、書き換えませんでした".into());
+    }
+    let text = String::from_utf8(bytes)
         .map_err(|_| "Packages/manifest.json を読めませんでした".to_string())?;
     let stripped = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let mut root: Value = serde_json::from_str(stripped).map_err(|_| {
@@ -416,18 +460,7 @@ pub(crate) fn gate(
     expected: &str,
     locked: bool,
 ) -> Result<Route, (u16, &'static str)> {
-    if origin.is_some() {
-        return Err((403, "Unity の連携は、ブラウザからは使えません"));
-    }
-    if !method.eq_ignore_ascii_case("POST") {
-        return Err((405, "この操作には対応していません"));
-    }
-    if !enabled {
-        return Err((
-            403,
-            "VRCLibMan の設定で「Unity の中から使う」をオンにしてください",
-        ));
-    }
+    hello_gate(method, origin, enabled)?;
     if locked {
         return Err((
             429,
@@ -453,6 +486,30 @@ pub(crate) fn gate(
         404,
         "この操作には対応していません。VRCLibMan とエディタ拡張の版をそろえてください",
     ))
+}
+
+/// `/unity/hello` の証明のラベル（`mcp_api::server_proof`）。エディタ拡張の Bridge.cs と同じ文字列。
+pub(crate) const PROOF_LABEL: &[u8] = b"vrclibman-unity-server-proof-v1";
+
+/// `gate` の前半（Origin・POST・設定）。コードを使わない `/unity/hello` も同じ条件で断る。
+pub(crate) fn hello_gate(
+    method: &str,
+    origin: Option<&str>,
+    enabled: bool,
+) -> Result<(), (u16, &'static str)> {
+    if origin.is_some() {
+        return Err((403, "Unity の連携は、ブラウザからは使えません"));
+    }
+    if !method.eq_ignore_ascii_case("POST") {
+        return Err((405, "この操作には対応していません"));
+    }
+    if !enabled {
+        return Err((
+            403,
+            "VRCLibMan の設定で「Unity の中から使う」をオンにしてください",
+        ));
+    }
+    Ok(())
 }
 
 // ---- 問い合わせ ----
@@ -695,6 +752,38 @@ fn verdict_name(verdict: crate::unity_index::Verdict) -> &'static str {
     }
 }
 
+/// 年齢制限の商品の代わりに出す題。
+const ADULT_TITLE: &str = "年齢制限のある商品";
+
+/// Unity の窓に出す題。年齢制限の商品は題を出さない（サムネイルの受信口が返さないのと同じ）。
+fn shown_title(title: &str, adult: bool) -> String {
+    if adult {
+        ADULT_TITLE.to_string()
+    } else {
+        title.to_string()
+    }
+}
+
+/// `ids` のうち、年齢制限の商品。
+fn adult_ids(
+    connection: &Connection,
+    ids: &[String],
+) -> Result<std::collections::HashSet<String>, String> {
+    let mut statement = connection
+        .prepare("SELECT 1 FROM products WHERE booth_id = ?1 AND IFNULL(is_adult, 0) != 0")
+        .map_err(|error| format!("商品を読めません: {error}"))?;
+    let mut found = std::collections::HashSet::new();
+    for id in ids {
+        let adult = statement
+            .exists([id])
+            .map_err(|error| format!("商品を読めません: {error}"))?;
+        if adult {
+            found.insert(id.clone());
+        }
+    }
+    Ok(found)
+}
+
 /// いまのプロジェクトについて言えること。調べていない・古い・途中までのときは「入っていない」を言わない。
 fn project_reply(
     app: &AppHandle,
@@ -705,6 +794,21 @@ fn project_reply(
     })
     .map_err(internal)?;
     let view = crate::commands::project_contents_view(app, contents).map_err(internal)?;
+    // 年齢制限の商品は、サムネイルの受信口と同じく題を出さない（並びと件数・取り込みは変えない）。
+    let adult = {
+        use tauri::Manager;
+        let ids: Vec<String> = view
+            .products
+            .iter()
+            .map(|product| product.booth_id.clone())
+            .collect();
+        let state = app.state::<crate::AppState>();
+        let connection = state
+            .db
+            .lock()
+            .map_err(|_| internal("データベースをロックできません".into()))?;
+        adult_ids(&connection, &ids).map_err(internal)?
+    };
     let products: Vec<Value> = view
         .products
         .iter()
@@ -717,7 +821,7 @@ fn project_reply(
         .map(|product| {
             json!({
                 "boothId": product.booth_id,
-                "title": product.title,
+                "title": shown_title(&product.title, adult.contains(&product.booth_id)),
                 "verdict": verdict_name(product.verdict),
                 "note": product.version.as_ref().map(version_text).unwrap_or_default(),
                 "adjusted": product.adjusted,
@@ -731,7 +835,7 @@ fn project_reply(
         .map(|item| {
             json!({
                 "boothId": item.booth_id,
-                "title": item.title,
+                "title": shown_title(&item.title, item.is_adult),
                 "files": crate::view::available_local_file_count(item),
             })
         })
@@ -925,16 +1029,17 @@ pub(crate) fn search_items(
                 .filter_map(Value::as_str)
                 .map(str::to_string)
                 .collect();
+            let adult = flag(item, "adult");
             json!({
                 "boothId": booth_id,
-                "title": text(item, "title"),
+                "title": shown_title(&text(item, "title"), adult),
                 "shop": text(item, "shop"),
                 "category": text(item, "category"),
                 "genre": text(item, "genre"),
                 "avatars": avatars,
                 "generic": flag(item, "generic"),
                 "hasFiles": flag(item, "hasLocalFiles"),
-                "adult": flag(item, "adult"),
+                "adult": adult,
                 "installed": installed.get(&booth_id).copied().unwrap_or(""),
             })
         })
@@ -1678,6 +1783,110 @@ mod tests {
         std::fs::write(&manifest, "{ broken").unwrap();
         assert!(add_to_project_manifest(&project, pkg).is_err());
         assert_eq!(std::fs::read_to_string(&manifest).unwrap(), "{ broken");
+
+        // 大きすぎる manifest.json は読まずに拒む。
+        let mut huge = String::from("{\"dependencies\":{},\"pad\":\"");
+        huge.push_str(&"x".repeat(MAX_MANIFEST_BYTES as usize));
+        huge.push_str("\"}");
+        std::fs::write(&manifest, &huge).unwrap();
+        let error = add_to_project_manifest(&project, pkg).unwrap_err();
+        assert!(error.contains("大きすぎる"), "{error}");
+        assert_eq!(
+            std::fs::metadata(&manifest).unwrap().len(),
+            huge.len() as u64
+        );
+    }
+
+    #[test]
+    fn search_titles_hide_adult_products() {
+        let found = json!({"total": 2, "offset": 0, "items": [
+            {"boothId": "8301", "title": "普通の衣装", "adult": false},
+            {"boothId": "8302", "title": "大人の衣装", "adult": true},
+        ]});
+        let items = search_items(&found, &std::collections::HashMap::new());
+        assert_eq!(items["items"][0]["title"], "普通の衣装");
+        assert_eq!(items["items"][1]["title"], ADULT_TITLE);
+        assert_eq!(items["items"][1]["adult"], true);
+        assert_eq!(items["items"][1]["boothId"], "8302");
+        assert_eq!(items["total"], 2);
+    }
+
+    #[test]
+    fn project_reply_titles_hide_adult_products() {
+        let connection = db::open_memory().unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO products (booth_id, title, category, genre, is_adult, imported_at, updated_at) VALUES ('8201', '普通の衣装', 'outfit', 'outfit', 0, 't', 't');
+                 INSERT INTO products (booth_id, title, category, genre, is_adult, imported_at, updated_at) VALUES ('8202', '大人の衣装', 'outfit', 'outfit', 1, 't', 't');",
+            )
+            .unwrap();
+        let ids = vec!["8201".to_string(), "8202".to_string(), "8203".to_string()];
+        let adult = adult_ids(&connection, &ids).unwrap();
+        assert_eq!(adult.len(), 1);
+        assert!(adult.contains("8202"));
+        assert_eq!(
+            shown_title("大人の衣装", adult.contains("8202")),
+            ADULT_TITLE
+        );
+        assert_eq!(
+            shown_title("普通の衣装", adult.contains("8201")),
+            "普通の衣装"
+        );
+        assert!(!ADULT_TITLE.contains("大人"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn adding_to_project_manifest_refuses_links_out_of_the_project() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let pkg = Path::new("/opt/vrclibman/app.vrclibman.unity");
+        let original = "{\n  \"dependencies\": {}\n}\n";
+        let outside = root.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("manifest.json"), original).unwrap();
+
+        // Packages がプロジェクトの外を指すリンク。
+        let linked_packages = root.path().join("LinkedPackages");
+        std::fs::create_dir_all(&linked_packages).unwrap();
+        symlink(&outside, linked_packages.join("Packages")).unwrap();
+        let error = add_to_project_manifest(&linked_packages, pkg).unwrap_err();
+        assert!(error.contains("リンク"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(outside.join("manifest.json")).unwrap(),
+            original
+        );
+
+        // manifest.json そのものがリンク。普通のファイルで置き換えない。
+        let linked_manifest = root.path().join("LinkedManifest");
+        std::fs::create_dir_all(linked_manifest.join("Packages")).unwrap();
+        let link = linked_manifest.join("Packages/manifest.json");
+        symlink(outside.join("manifest.json"), &link).unwrap();
+        assert!(add_to_project_manifest(&linked_manifest, pkg).is_err());
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            std::fs::read_to_string(outside.join("manifest.json")).unwrap(),
+            original
+        );
+
+        // プロジェクトのフォルダそのものがリンク。
+        let real = root.path().join("Real");
+        std::fs::create_dir_all(real.join("Packages")).unwrap();
+        std::fs::write(real.join("Packages/manifest.json"), original).unwrap();
+        let alias = root.path().join("Alias");
+        symlink(&real, &alias).unwrap();
+        assert!(add_to_project_manifest(&alias, pkg).is_err());
+        assert_eq!(
+            std::fs::read_to_string(real.join("Packages/manifest.json")).unwrap(),
+            original
+        );
+        // リンクでなければ書ける（同じフォルダを本来のパスで）。
+        add_to_project_manifest(&real, pkg).unwrap();
     }
 
     fn listed_project(path: &Path) -> crate::unity_projects::UnityProject {

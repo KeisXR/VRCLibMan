@@ -29,6 +29,9 @@ tauri-plugin-updater = { version = "2.14", default-features = false, features = 
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 getrandom = "0.3"
+# Already in the tree (vcc-git-sync, wry). HMAC-SHA256 for the /mcp/hello and /unity/hello
+# server proof (mcp_api::hmac_sha256); no hmac crate is added.
+sha2 = "0.10"
 tiny_http = "0.12"
 tempfile = "3.27"
 # deep-link 2.6.2 builds a rust-ini 0.21 ParseOption literal. 0.21.3 added fields.
@@ -59,7 +62,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # 2.8 reports a click on a desktop notification to Rust.
 tauri-plugin-notification = "2.8"
 # The off-by-default 「プロジェクト同期」 section (project_sync.rs). Same licence (MPL-2.0).
-vcc-git-sync = { git = "https://github.com/KeisXR/vcc-git-sync", rev = "4f16774338a3e413266824028b28bf670f569f2b" }
+vcc-git-sync = { git = "https://github.com/KeisXR/vcc-git-sync", rev = "5d6a9c5c402c10008d3df107b2fc94dc2ddbd4e2" }
 
 # Removes the API key the retired cloud classifier saved in Windows Credential Manager /
 # macOS Keychain (retired_classifier.rs).

@@ -20,7 +20,11 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      # Third-party actions use the same commits as release.yml (a tag can be moved later).
+      # rust-toolchain pinned to a commit needs the toolchain named here.
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
       - name: test native macOS browser panel
         run: |
           rustc test/fixtures/macos-panel-frame.rs -o "$RUNNER_TEMP/macos-panel-frame"
@@ -31,8 +35,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
+          toolchain: stable
           components: rustfmt
       - name: check formatting
         working-directory: src-tauri
@@ -114,8 +119,9 @@ jobs:
           WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: '1'
         run: xvfb-run -a -s '-screen 0 2000x1200x24' npm run test:browser-layout
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
+          toolchain: stable
           components: clippy
 
       # Use the LLD binary shipped with rustc for faster Windows test links.
@@ -128,7 +134,7 @@ jobs:
           if (-not (Test-Path -LiteralPath $lld)) { throw "Rust LLD linker not found: $lld" }
           "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" >> $env:GITHUB_ENV
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: "./src-tauri -> target"
           key: ${{ runner.arch }}

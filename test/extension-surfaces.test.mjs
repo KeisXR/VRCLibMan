@@ -583,3 +583,54 @@ test("BOOTH page marks without their own background keep light-page colors in da
     assert.match(line, /color: var\(--on-page-/, rule);
   }
 });
+
+test("the side panel sends the key for thumbnails only to a listener that proves it", async () => {
+  const { webcrypto, createHmac } = await import("node:crypto");
+  const KEY = "0123456789abcdef0123456789abcdef";
+  const proof = (key, nonce) => createHmac("sha256", key).update(Buffer.concat([Buffer.from("vrclibman-extension-server-proof-v1"), Buffer.from(nonce, "hex")])).digest("hex");
+  async function panel(stored, answerKey) {
+    const { window } = parseHTML(readFileSync("extension/sidepanel.html", "utf8"));
+    window.HTMLElement.prototype.scrollIntoView = () => {};
+    const fetched = [];
+    const context = createContext({
+      document: window.document, Node: window.Node, window, URL, Date, AbortSignal, crypto: webcrypto,
+      setTimeout, clearTimeout,
+      ResizeObserver: class { observe() {} disconnect() {} },
+      IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} },
+      fetch: async (url, request) => {
+        fetched.push({ url, auth: request.headers?.Authorization });
+        const { nonce } = JSON.parse(request.body || "{}");
+        return { ok: true, status: 200, async json() { return { proof: proof(answerKey, nonce) }; } };
+      },
+      chrome: {
+        runtime: {
+          getManifest: () => ({ version: "0.9.8" }),
+          getURL: (p) => `chrome-extension://test/${p}`,
+          openOptionsPage() {},
+          sendMessage: async (msg) => (msg.type === "connection" ? { hasToken: true, status: 200 } : {}),
+        },
+        storage: {
+          onChanged: { addListener() {} },
+          local: { get: async (d) => ({ ...d, ...stored }), set: async () => {} },
+          session: { get: async () => ({ job: null, panelView: "" }), remove: async () => {} },
+        },
+        tabs: { query: async () => [], onActivated: { addListener() {} }, onUpdated: { addListener() {} } },
+        downloads: { search: async () => [] },
+      },
+    });
+    load(context, ["shared.js", "companion.js", "ui.js", "pagecards.js", "library.js", "sidepanel.js"]);
+    await ticks(20);
+    fetched.length = 0;
+    return { token: () => context.sidePanelUnderTest.thumbToken(), fetched };
+  }
+  const good = await panel({ extensionKey: KEY, extensionKeyObtained: true }, KEY);
+  assert.equal(await good.token(), KEY);
+  assert.deepEqual(good.fetched.map((row) => [row.url, row.auth]), [["http://127.0.0.1:17321/extension/hello", undefined]]);
+  const fake = await panel({ extensionKey: KEY, extensionKeyObtained: true }, "fedcba9876543210fedcba9876543210");
+  assert.equal(await fake.token(), "", "an unproven listener gets no key");
+  assert.ok(fake.fetched.every((row) => row.auth === undefined));
+  const legacy = await panel({ pairingToken: "ABCD-2345" }, KEY);
+  assert.equal(await legacy.token(), "ABCD-2345", "before any key, the code is used as before");
+  const after = await panel({ pairingToken: "ABCD-2345", extensionKeyObtained: true }, KEY);
+  assert.equal(await after.token(), "", "after a key was obtained, the code is never used as a bearer");
+});

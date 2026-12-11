@@ -87,12 +87,9 @@ fn parse_one(value: &Value) -> Result<IncomingProduct, String> {
             "商品 {booth_id} はタイトルがないのでスキップしました"
         ));
     }
-    let url_text = cap(&first_text(map, &["url"]), 500);
-    let url = if url_text.is_empty() {
-        format!("https://booth.pm/ja/items/{booth_id}")
-    } else {
-        url_text
-    };
+    // The product's BOOTH button opens this address, so only a BOOTH page is kept.
+    let url = booth_page_url(&cap(&first_text(map, &["url"]), 500))
+        .unwrap_or_else(|| format!("https://booth.pm/ja/items/{booth_id}"));
     let thumbnail = first_text(map, &["thumbnailUrl", "thumbnail_url", "imageUrl", "image"]);
     let is_adult = optional_bool(map, &["isAdult", "is_adult"]);
     let (description_snippet, booth_category, booth_tags) = if is_adult == Some(true) {
@@ -346,6 +343,19 @@ fn item_id_from_url(url: &str) -> Option<String> {
     re.captures(url).map(|captures| captures[1].to_string())
 }
 
+/// `https` on `booth.pm` or a shop's `*.booth.pm`, without a user name, password or port.
+fn booth_page_url(text: &str) -> Option<String> {
+    let url = url::Url::parse(text.trim()).ok()?;
+    let host = url.host_str()?;
+    let booth = host == "booth.pm" || host.ends_with(".booth.pm");
+    (url.scheme() == "https"
+        && booth
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none())
+    .then(|| url.to_string())
+}
+
 fn cap(value: &str, max_chars: usize) -> String {
     value.chars().take(max_chars).collect()
 }
@@ -518,5 +528,42 @@ mod tests {
         assert!(adult.products[0].description_snippet.is_empty());
         assert!(adult.products[0].booth_category.is_none());
         assert!(adult.products[0].booth_tags.is_none());
+    }
+
+    #[test]
+    fn only_a_booth_page_is_kept_as_the_product_address() {
+        for url in [
+            "https://booth.pm/ja/items/123456",
+            "https://shop-name.booth.pm/items/123456",
+            "https://BOOTH.pm/ja/items/123456",
+        ] {
+            let json = format!(r#"[{{"boothId":"123456","title":"服","url":"{url}"}}]"#);
+            let parsed = parse_export(&json).unwrap();
+            assert_eq!(
+                parsed.products[0].url,
+                url::Url::parse(url).unwrap().to_string(),
+                "{url}"
+            );
+        }
+        for url in [
+            "http://booth.pm/ja/items/123456",
+            "https://evil.example/ja/items/123456",
+            "https://booth.pm.evil.example/items/123456",
+            "https://evilbooth.pm/items/123456",
+            "https://user:pass@booth.pm/items/123456",
+            "https://user@booth.pm/items/123456",
+            "https://booth.pm:8443/items/123456",
+            "file:///C:/Windows/System32/calc.exe",
+            "javascript:alert(1)",
+            "ms-settings:",
+            "booth.pm/ja/items/123456",
+        ] {
+            let json = serde_json::json!([{"boothId": "123456", "title": "服", "url": url}]);
+            let parsed = parse_export(&json.to_string()).unwrap();
+            assert_eq!(
+                parsed.products[0].url, "https://booth.pm/ja/items/123456",
+                "{url}"
+            );
+        }
     }
 }

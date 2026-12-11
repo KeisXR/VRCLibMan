@@ -1,6 +1,6 @@
 // VRCLibMan のサービスワーカー。設定・状態の保存、アプリへの送信、ファイル取得の追跡を受け持つ。
 // BOOTH のページを読む長い処理は offscreen 文書（offscreen.js）で動かし、ここでは結果だけを扱う。
-// Cookie やパスワードは読み出さず、アプリにもページにも渡さない。ペアリングコードはページへのメッセージに載せない。
+// Cookie やパスワードは読み出さず、アプリにもページにも渡さない。ペアリングコードと接続鍵はページへのメッセージに載せない。
 importScripts("shared.js", "download-route.js", "companion.js");
 
 const shared = globalThis.VrcLibManShared;
@@ -10,7 +10,7 @@ const OFFSCREEN = "offscreen.html";
 const EXTENSION_PAGES = ["popup.html", "sidepanel.html", "options.html"];
 const SOURCES = { page: "current-page", library: "library", "library-new": "library-update" };
 
-// chrome.storage.local holds the pairing code and the queues. By default the scripts this extension
+// chrome.storage.local holds the connection key (or a code not yet exchanged) and the queues. By default the scripts this extension
 // runs inside BOOTH pages could read it too. They never use it, so only our own pages may.
 try {
   chrome.storage.local.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" })?.catch?.(() => {});
@@ -56,24 +56,124 @@ function noteSeen(status) {
   chrome.storage.local.set({ lastConnection: { at: new Date(now).toISOString(), status } }).catch(() => {});
 }
 
+// ---- 接続鍵（ペアリングコードは 1 回だけ送る） ----
+//
+// 17321 番は、アプリが止まっている間に別のプロセスが開けられる。そこでコードは `POST /pair` に 1 回だけ送り、
+// 受け取った 128 ビットの接続鍵を Bearer にする。鍵を送る前には毎回 `/extension/hello` で受信口に証明させ
+// （`shared.createVerifier`、結果は数秒だけ使う）、合わなければ鍵を付けた要求を送らない。
+// `/pair` の無い古いアプリ（404）には、まだ一度も鍵を受け取っていない間だけ、今までどおりコードを送る。
+const verifier = shared.createVerifier({ fetch: (...args) => fetch(...args), crypto });
+// 古いアプリが `/pair` を 404 で断ったとき、この時刻まではコードで送り、過ぎたら `/pair` を試し直す
+// （サービスワーカーが起き直したときも試し直す）。
+const PAIR_RETRY_MS = 10 * 60 * 1000;
+let legacyUntil = 0;
+
+function linkState() {
+  return chrome.storage.local.get({ pairingToken: "", extensionKey: "", connectionId: "", extensionKeyObtained: false });
+}
+
+// コードを鍵に替える。"paired" / "legacy"（古いアプリ）/ null（つながらない）/ HTTP の状態 / UNVERIFIED。
+async function exchangeCode(stored, timeoutMs) {
+  let response;
+  try {
+    response = await fetch(`${shared.LOCAL_BASE}/pair`, {
+      method: "POST",
+      credentials: "omit",
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: shared.localHeaders(stored.pairingToken, version(), false),
+    });
+  } catch {
+    return null;
+  }
+  if (response.status === 404) return stored.extensionKeyObtained ? shared.UNVERIFIED : "legacy";
+  if (!response.ok) return response.status;
+  const data = await response.json().catch(() => null);
+  if (!shared.validKey(data?.key)) return shared.UNVERIFIED;
+  const id = await shared.connectionId(crypto.subtle, data.key);
+  // そのコードのときに記録した未送信の通知と取得の対応は、この鍵の接続のものとして引き継ぐ。
+  const from = normalized(stored.pairingToken);
+  const current = await chrome.storage.local.get({ pendingDeliveries: [], downloadIntents: [], pairingToken: "" });
+  // 送っている間に別のコードが入力されたら、この鍵は使わない（次の確認で新しいコードを替える）。
+  if (normalized(current.pairingToken) !== from) return null;
+  const retag = (row) => (row.token === from ? { ...row, token: id } : row);
+  await chrome.storage.local.set({
+    extensionKey: data.key,
+    connectionId: id,
+    extensionKeyObtained: true,
+    pairingToken: "",
+    pendingDeliveries: current.pendingDeliveries.map(retag),
+    downloadIntents: current.downloadIntents.map(retag),
+  });
+  return "paired";
+}
+
+// Bearer に載せる値を決める。{ token, key } か、送れないときは { status }（null はつながらない）。
+async function authorize(timeoutMs = 4000) {
+  let stored = await linkState();
+  if (!stored.extensionKey && stored.pairingToken && Date.now() >= legacyUntil) {
+    const result = await exchangeCode(stored, timeoutMs);
+    if (result === "legacy") legacyUntil = Date.now() + PAIR_RETRY_MS;
+    else if (result !== "paired") return { status: result };
+    stored = await linkState();
+  }
+  if (stored.extensionKey) {
+    const checked = await verifier.verify(stored.extensionKey);
+    if (checked === "ok") return { token: stored.extensionKey, key: true };
+    return { status: checked === "unreachable" ? null : checked === "busy" ? 503 : shared.UNVERIFIED };
+  }
+  if (stored.pairingToken && !stored.extensionKeyObtained) return { token: stored.pairingToken, key: false };
+  return { status: "unpaired" };
+}
+
+// 確かめたあとの 401 は、アプリでコードを作り直して鍵が無効になったということ。鍵を捨てて入力を待つ。
+async function dropKey(key) {
+  verifier.forget();
+  const stored = await chrome.storage.local.get({ extensionKey: "" });
+  if (stored.extensionKey === key) await chrome.storage.local.set({ extensionKey: "", connectionId: "" });
+}
+
+// 鍵を付けた要求がつながらなかったか 401 なら、確かめた結果は使わない。確かめた相手が答えた 404 などでは
+// 捨てない（捨てると要求のたびに hello が飛び、受信口の hello の上限に当たる）。
+async function afterKeyRequest(auth, status) {
+  if (!auth.key) return;
+  if (status === null) verifier.forget();
+  if (status === 401) await dropKey(auth.token);
+}
+
+function linkError(status) {
+  if (status === null) {
+    const failure = new Error("アプリに接続できません。VRCLibMan を起動してください");
+    failure.unreachable = true;
+    return failure;
+  }
+  if (status === "unpaired") return new Error("アプリとの接続を設定してください");
+  const failure = connectError(status);
+  failure.status = status;
+  return failure;
+}
+
 // Chrome は、ホスト権限で送る拡張の GET に Origin を付けない。アプリは Origin で拡張を見分けるので、
 // 読み取りも POST で送る（本文なし）。
-async function appRequest(path, { token, body, timeoutMs } = {}) {
+async function appRequest(path, { body, timeoutMs } = {}) {
+  const auth = await authorize();
+  if (!auth.token) throw linkError(auth.status);
   let response;
   try {
     response = await fetch(`${shared.LOCAL_BASE}${path}`, {
       method: "POST",
       credentials: "omit",
       ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
-      headers: shared.localHeaders(token, version(), body !== undefined),
+      headers: shared.localHeaders(auth.token, version(), body !== undefined),
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch (error) {
+    await afterKeyRequest(auth, null);
     const failure = new Error("アプリに接続できません。VRCLibMan を起動してください");
     // A timeout may mean the app received the request; only a refused connection is safe to retry.
     failure.unreachable = !["TimeoutError", "AbortError"].includes(error?.name);
     throw failure;
   }
+  await afterKeyRequest(auth, response.status);
   if (response.ok) noteSeen(response.status);
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -86,20 +186,25 @@ async function appRequest(path, { token, body, timeoutMs } = {}) {
 
 // The last /health body. The app reports there which extension version it placed in its folder.
 let lastHealth = null;
-async function probe(token, timeoutMs = 1500) {
+// 受信口の状態。数値は HTTP の状態、null はつながらない（またはペアリングしていない）、UNVERIFIED は確かめられない。
+async function probe(timeoutMs = 1500) {
+  const auth = await authorize(Math.max(timeoutMs, 1500));
+  if (!auth.token) return auth.status === "unpaired" ? null : auth.status;
   try {
     const response = await fetch(`${shared.LOCAL_BASE}/health`, {
       method: "POST",
       credentials: "omit",
       signal: AbortSignal.timeout(timeoutMs),
-      headers: shared.localHeaders(token, version(), false),
+      headers: shared.localHeaders(auth.token, version(), false),
     });
+    await afterKeyRequest(auth, response.status);
     if (response.ok) {
       noteSeen(response.status);
       lastHealth = await response.json().catch(() => ({}));
     }
     return response.status;
   } catch {
+    await afterKeyRequest(auth, null);
     return null;
   }
 }
@@ -148,16 +253,16 @@ async function applyUpdate(latest, { reload }) {
 }
 
 async function checkForUpdate({ force = false } = {}) {
-  const stored = await chrome.storage.local.get({ pairingToken: "", lastVersionCheck: 0 });
-  if (!stored.pairingToken) return null;
+  const stored = await chrome.storage.local.get({ pairingToken: "", extensionKey: "", lastVersionCheck: 0 });
+  if (!shared.isPaired(stored)) return null;
   if (!force && Date.now() - stored.lastVersionCheck < VERSION_CHECK_MS) return null;
   await chrome.storage.local.set({ lastVersionCheck: Date.now() });
-  if (!reachable(await probe(stored.pairingToken))) return null;
+  if (!reachable(await probe())) return null;
   return applyUpdate(lastHealth?.extension, { reload: true });
 }
 
 function reachable(status) {
-  return status !== null && status >= 200 && status < 300;
+  return typeof status === "number" && status >= 200 && status < 300;
 }
 
 function connectError(status) {
@@ -167,8 +272,8 @@ function connectError(status) {
 
 // 起動しているアプリにはそのまま送る。届かないときだけ vrclibman://import でアプリを起こし、
 // 読み取りの /health だけを待つ。送信そのものは繰り返さない。
-async function ensureApp(token, { active = false, keepOnFail = false } = {}) {
-  let status = await probe(token);
+async function ensureApp({ active = false, keepOnFail = false } = {}) {
+  let status = await probe();
   if (status !== null) return status;
   let wake = null;
   try {
@@ -179,7 +284,7 @@ async function ensureApp(token, { active = false, keepOnFail = false } = {}) {
   const started = Date.now();
   while (status === null && Date.now() - started < shared.WAKE_WAIT_MS) {
     await sleep(500);
-    status = await probe(token, 1000);
+    status = await probe(1000);
   }
   // Keep a visible launch tab after a failure so the browser's launch prompt can still be accepted.
   if (wake?.id != null && (status !== null || !keepOnFail)) chrome.tabs.remove(wake.id).catch(() => {});
@@ -326,16 +431,17 @@ async function startJob(message) {
       job.products = dedupe(await readTabProducts(tab.id));
       if (job.products.length === 0) throw new Error("このページから商品を見つけられませんでした");
     } else if (kind === "library-new" || kind === "purchases") {
-      if (!stored.pairingToken) throw new Error("この操作にはアプリとの接続が必要です。設定でペアリングコードを保存してください");
-      const status = await ensureApp(stored.pairingToken);
+      if (!shared.isPaired(stored)) throw new Error("この操作にはアプリとの接続が必要です。設定でペアリングコードを保存してください");
+      const status = await ensureApp();
       if (!reachable(status)) throw connectError(status);
       if (kind === "library-new") {
-        const data = await appRequest("/known-ids", { token: stored.pairingToken, timeoutMs: 8000 });
+        const data = await appRequest("/known-ids", { timeoutMs: 8000 });
         job.knownIds = (Array.isArray(data.ids) ? data.ids : []).map(String);
       } else {
-        const state = await appRequest("/purchases/state", { token: stored.pairingToken, timeoutMs: 8000 });
+        const state = await appRequest("/purchases/state", { timeoutMs: 8000 });
         job.complete = state.complete === true;
-        job.token = stored.pairingToken;
+        // 見えない文書には鍵もコードも渡さない。アプリへの送信はここ（walk-app）が代わりに行う。
+        job.app = true;
       }
     }
     const latest = await readJob();
@@ -410,12 +516,12 @@ async function deliver(products, source, { complete = false } = {}) {
     ...(complete ? { complete: true } : {}),
     products,
   };
-  if (!stored.pairingToken) {
+  if (!shared.isPaired(stored)) {
     await saveJson(payload);
     return { text: "ペアリングコードが未入力なので、商品情報をファイルに保存しました", saved: true };
   }
   const send = async () => {
-    const report = await appRequest("/import", { token: stored.pairingToken, body: payload });
+    const report = await appRequest("/import", { body: payload });
     return { text: sentText(report, products.length), report };
   };
   try {
@@ -423,7 +529,7 @@ async function deliver(products, source, { complete = false } = {}) {
   } catch (error) {
     if (!error.unreachable) throw error;
   }
-  if (reachable(await ensureApp(stored.pairingToken))) {
+  if (reachable(await ensureApp())) {
     try {
       return await send();
     } catch (error) {
@@ -500,15 +606,15 @@ async function importSelected(tabId, pick) {
   const tab = await chrome.tabs.get(tabId);
   if (!companion.boothUrl(tab.url)) throw new Error("BOOTHのページを開いてください");
   const stored = await settings();
-  if (!stored.pairingToken) throw new Error("拡張の設定でペアリングコードを保存してください");
+  if (!shared.isPaired(stored)) throw new Error("拡張の設定でペアリングコードを保存してください");
   const response = await chrome.tabs.sendMessage(tabId, { type: "extract-page" });
   const product = pick(response?.products);
   if (!product) throw new Error("どの商品のファイルか確かめられません。ページを再読み込みしてください");
   // The protocol carries no product data or credentials; the authenticated HTTP request does.
-  const status = await ensureApp(stored.pairingToken, { active: true, keepOnFail: true });
+  const status = await ensureApp({ active: true, keepOnFail: true });
   if (!reachable(status)) throw connectError(status);
   // Never replay an import after an ambiguous response. Retry only read-only health checks.
-  await appRequest("/import-download", { token: stored.pairingToken, body: product, timeoutMs: 8000 });
+  await appRequest("/import-download", { body: product, timeoutMs: 8000 });
   return { ok: true };
 }
 
@@ -534,7 +640,7 @@ async function queueCheckout(message, sender) {
   const checkout = cleanCheckout(message, sender);
   if (!checkout) return { ok: false };
   const stored = await settings();
-  if (!stored.autoPurchase || !stored.pairingToken) return { ok: true, skipped: true };
+  if (!stored.autoPurchase || !shared.isPaired(stored)) return { ok: true, skipped: true };
   if (stored.checkoutSeen.includes(checkout.orderId)) return { ok: true, skipped: true };
   const id = `checkout-${checkout.orderId}`;
   await chrome.storage.local.set({
@@ -542,32 +648,99 @@ async function queueCheckout(message, sender) {
     pendingDeliveries: [...stored.pendingDeliveries.filter((row) => row.id !== id), {
       id,
       kind: "checkout",
-      token: normalized(stored.pairingToken),
+      token: shared.connectionIdentity(stored),
       checkout,
     }],
   });
   return { ok: true };
 }
 
-async function readCheckoutOrder(orderId, token, intervalMs) {
+async function readCheckoutOrder(orderId, intervalMs) {
   await ensureOffscreen();
   const answer = await toOffscreen({ type: "order-detail", orderId, intervalMs });
   closeOffscreenLater();
-  if (answer?.value) await appRequest("/purchases/detail", { token, body: answer.value, timeoutMs: 8000 });
+  if (answer?.value) await appRequest("/purchases/detail", { body: answer.value, timeoutMs: 8000 });
+}
+
+// 購入履歴の読み込み（見えない文書）からの、アプリへの送信。経路は購入履歴の 4 つだけで、走っている
+// 購入履歴の読み込みのものだけを受ける。
+const WALK_APP_PATHS = ["/purchases/list", "/purchases/pending", "/purchases/detail", "/purchases/finish"];
+async function walkApp(message) {
+  const job = await readJob();
+  if (!job || job.id !== message.id || job.state !== "running" || job.kind !== "purchases" || !WALK_APP_PATHS.includes(message.path)) {
+    throw new Error("この操作には対応していません");
+  }
+  try {
+    return { ok: true, data: await appRequest(message.path, { body: message.body, timeoutMs: 15000 }) };
+  } catch (error) {
+    throw new Error(error.unreachable ? "アプリに接続できなくなったため、ここまでで止めました" : error.message);
+  }
+}
+
+// 購入履歴のページから届いたものは、購入完了ページ（cleanCheckout）と同じく形と量を確かめてから送る。
+// 送り元は accounts.booth.pm の購入履歴の一覧か注文 1 件の詳細だけ。値は purchase-extract.js が作る形に限る。
+const ORDER_STATES = ["confirmed", "cancelled", "pending", "unknown"];
+const ORDERED_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+09:00$/;
+function cleanText(value, max) {
+  return typeof value === "string" ? value.slice(0, max) : "";
+}
+function cleanYen(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+function cleanOrderedAt(value) {
+  return typeof value === "string" && ORDERED_AT.test(value) ? value : null;
+}
+function cleanListedOrder(order) {
+  const orderId = String(order?.orderId ?? "");
+  if (!/^\d{4,12}$/.test(orderId) || !ORDER_STATES.includes(order?.state)) return null;
+  return { orderId, state: order.state, orderedAt: cleanOrderedAt(order.orderedAt), title: cleanText(order.title, 1000) };
+}
+function cleanOrderItem(item) {
+  const boothId = String(item?.boothId ?? "");
+  const name = cleanText(item?.name, 1000);
+  if (!/^\d{4,12}$/.test(boothId) || !name.trim()) return null;
+  const quantity = Number.isSafeInteger(item.quantity) && item.quantity >= 1 && item.quantity <= 9999 ? item.quantity : 1;
+  return { boothId, name, shop: cleanText(item.shop, 1000), priceYen: cleanYen(item.priceYen), boostYen: cleanYen(item.boostYen), quantity };
+}
+function cleanOrdersPage(message, sender) {
+  const url = companion.boothUrl(message?.href);
+  if (!url || url.hostname !== "accounts.booth.pm" || bare(sender.url) !== bare(message.href)) return null;
+  const path = url.pathname.replace(/\/+$/, "");
+  if (message.kind === "list") {
+    if (path !== "/orders") return null;
+    const orders = (Array.isArray(message.orders) ? message.orders : []).slice(0, 100).map(cleanListedOrder).filter(Boolean);
+    return orders.length ? { path: "/purchases/list", body: { href: url.href, orders } } : null;
+  }
+  if (message.kind === "detail") {
+    const orderId = /^\/orders\/(\d{4,12})$/.exec(path)?.[1];
+    const detail = message.detail;
+    if (!orderId || !detail || typeof detail !== "object" || String(detail.orderId ?? "") !== orderId) return null;
+    if (!ORDER_STATES.includes(detail.state)) return null;
+    const items = (Array.isArray(detail.items) ? detail.items : []).slice(0, 200).map(cleanOrderItem).filter(Boolean);
+    const clean = {
+      orderId,
+      state: detail.state,
+      orderedAt: cleanOrderedAt(detail.orderedAt),
+      totalYen: cleanYen(detail.totalYen),
+      gift: detail.gift === true,
+      items,
+    };
+    if (!clean.orderedAt && items.length === 0) return null;
+    return { path: "/purchases/detail", body: { href: url.href, detail: clean } };
+  }
+  return null;
 }
 
 async function ordersPage(message, sender) {
   const stored = await settings();
-  if (!stored.autoPurchase || !stored.pairingToken) return { ok: true };
-  if (bare(sender.url) !== bare(message.href)) return { ok: false };
+  if (!stored.autoPurchase || !shared.isPaired(stored)) return { ok: true };
+  const page = cleanOrdersPage(message, sender);
+  if (!page) return { ok: false };
   const job = await readJob();
   if (job?.state === "running" && job.kind === "purchases") return { ok: true };
-  const body = message.kind === "detail"
-    ? { href: message.href, detail: message.detail }
-    : { href: message.href, orders: Array.isArray(message.orders) ? message.orders : [] };
-  const path = message.kind === "detail" ? "/purchases/detail" : "/purchases/list";
+  const { path, body } = page;
   // Only a page the user opened, while the app is running. Nothing is queued or retried.
-  await appRequest(path, { token: stored.pairingToken, body, timeoutMs: 8000 }).catch(() => {});
+  await appRequest(path, { body, timeoutMs: 8000 }).catch(() => {});
   return { ok: true };
 }
 
@@ -600,22 +773,24 @@ async function addDownloadErrorLog(id, filename, variation, boothId, message) {
 
 async function flush() {
   const stored = await settings();
-  if (!stored.pairingToken) return;
+  if (!shared.isPaired(stored)) return;
   let failure = "";
+  // 通知は記録したときの接続（鍵から作った印、古い経路ではコード）にだけ送る。別の接続のものは保留する。
+  const identity = shared.connectionIdentity(stored);
   for (const entry of stored.pendingDeliveries) {
-    if (entry.token !== normalized(stored.pairingToken)) continue;
+    if (entry.token !== identity) continue;
     try {
       if (entry.kind === "checkout") {
-        const result = await appRequest("/purchases/checkout", { token: stored.pairingToken, body: entry.checkout, timeoutMs: 8000 });
+        const result = await appRequest("/purchases/checkout", { body: entry.checkout, timeoutMs: 8000 });
         await addHistory({ kind: "checkout", products: entry.checkout.products.length, inserted: result.registered || 0 });
         if (result.needsDetail) {
-          readCheckoutOrder(entry.checkout.orderId, stored.pairingToken, stored.boothIntervalMs).catch(() => {});
+          readCheckoutOrder(entry.checkout.orderId, stored.boothIntervalMs).catch(() => {});
         }
       } else {
         if (entry.product) {
-          await appRequest("/import", { token: stored.pairingToken, body: { format: "vrclibman.booth-export", version: 1, products: [entry.product] }, timeoutMs: 8000 });
+          await appRequest("/import", { body: { format: "vrclibman.booth-export", version: 1, products: [entry.product] }, timeoutMs: 8000 });
         }
-        await appRequest("/download-finished", { token: stored.pairingToken, body: entry.notice, timeoutMs: 8000 });
+        await appRequest("/download-finished", { body: entry.notice, timeoutMs: 8000 });
         await markLog(entry.notice?.notificationId, "done", "ライブラリに移しました");
       }
       const current = await settings();
@@ -642,7 +817,7 @@ async function queueNotice(notice, intent, downloadId) {
     await chrome.storage.local.set({
       pendingDeliveries: [...stored.pendingDeliveries, {
         id,
-        token: intent?.token || normalized(stored.pairingToken),
+        token: intent?.token || shared.connectionIdentity(stored),
         product: intent?.product,
         notice: { ...notice, variation: intent?.file.variation || "", ...(intent ? { downloadableId: intent.file.downloadableId } : {}), notificationId: id },
       }],
@@ -712,7 +887,7 @@ async function handleDownload(item) {
   const stored = await settings();
   const intent = stored.downloadIntents.find((row) => row.downloadId === item.id);
   let notice = route.completionNotice(item);
-  if (!notice || (!intent && (!stored.routeDownloads || !stored.pairingToken))) return;
+  if (!notice || (!intent && (!stored.routeDownloads || !shared.isPaired(stored)))) return;
   // Staged product ID must agree with the exact clicked file's product.
   if (intent && intent.product.boothId !== notice.boothId) return;
   if (/^(text\/html|application\/xhtml\+xml)(?:;|$)/i.test(item.mime || "")) {
@@ -778,12 +953,12 @@ async function startDownload(tabId, downloadableId) {
   if (!eligibleFile(selected)) throw new Error("このファイルはここからは取得できません");
   const { product, file } = selected;
   const stored = await settings();
-  if (!stored.pairingToken || !stored.routeDownloads) throw new Error("アプリとの接続と「ダウンロードを自動整理」を設定してください");
+  if (!shared.isPaired(stored) || !stored.routeDownloads) throw new Error("アプリとの接続と「ダウンロードを自動整理」を設定してください");
   if (stored.downloadIntents.some((row) => row.file.downloadableId === file.downloadableId)) {
     throw new Error("このファイルはすでに取得中です。ブラウザのダウンロード一覧を確かめてください");
   }
   const url = `https://booth.pm/downloadables/${file.downloadableId}`;
-  const intent = { id: crypto.randomUUID(), token: normalized(stored.pairingToken), product, file, url, startedAt: new Date().toISOString() };
+  const intent = { id: crypto.randomUUID(), token: shared.connectionIdentity(stored), product, file, url, startedAt: new Date().toISOString() };
   await chrome.storage.local.set({ downloadIntents: [...stored.downloadIntents, intent] });
   let id;
   try {
@@ -799,12 +974,12 @@ async function startDownload(tabId, downloadableId) {
 
 async function rememberDownload(tabId, downloadableId) {
   const stored = await settings();
-  if (!stored.routeDownloads || !stored.pairingToken) return { ok: true };
+  if (!stored.routeDownloads || !shared.isPaired(stored)) return { ok: true };
   const result = await chrome.tabs.sendMessage(tabId, { type: "extract-page" });
   const selected = companion.choose(result?.products, downloadableId);
   if (!eligibleFile(selected)) return { ok: true };
   if (stored.downloadIntents.some((row) => row.file.downloadableId === downloadableId)) return { ok: true };
-  const intent = { id: crypto.randomUUID(), token: normalized(stored.pairingToken), ...selected, url: `https://booth.pm/downloadables/${downloadableId}`, startedAt: new Date().toISOString() };
+  const intent = { id: crypto.randomUUID(), token: shared.connectionIdentity(stored), ...selected, url: `https://booth.pm/downloadables/${downloadableId}`, startedAt: new Date().toISOString() };
   await chrome.storage.local.set({ downloadIntents: [...stored.downloadIntents, intent] });
   return { ok: true };
 }
@@ -834,12 +1009,14 @@ async function rememberNotes(notes) {
 async function connection() {
   const stored = await settings();
   recoverJob().catch(() => {});
-  if (!stored.pairingToken) return { hasToken: false, status: null, routeDownloads: stored.routeDownloads };
-  const status = await probe(stored.pairingToken);
+  if (!shared.isPaired(stored)) return { hasToken: false, status: null, routeDownloads: stored.routeDownloads };
+  const status = await probe();
   let routeDownloads = stored.routeDownloads;
+  // 確かめたあとの 401 で鍵を捨てたときは、コードの入力を待つ。
+  if (!shared.isPaired(await linkState())) return { hasToken: false, status, routeDownloads };
   if (reachable(status)) {
     try {
-      const data = await appRequest("/route-downloads/state", { token: stored.pairingToken, timeoutMs: 4000 });
+      const data = await appRequest("/route-downloads/state", { timeoutMs: 4000 });
       routeDownloads = data.enabled === true;
       await chrome.storage.local.set({ routeDownloads });
     } catch {
@@ -854,13 +1031,14 @@ async function connection() {
 async function setRoute(enabled) {
   await chrome.storage.local.set({ routeDownloads: enabled });
   const stored = await settings();
-  if (!stored.pairingToken) return { ok: true, enabled };
+  if (!shared.isPaired(stored)) return { ok: true, enabled };
   try {
-    const data = await appRequest("/route-downloads", { token: stored.pairingToken, body: { enabled }, timeoutMs: 4000 });
+    const data = await appRequest("/route-downloads", { body: { enabled }, timeoutMs: 4000 });
     return { ok: true, enabled: data.enabled === true ? true : enabled };
   } catch (error) {
-    if (error.unreachable || error.status === undefined) {
-      return { ok: true, enabled, note: "アプリに接続できないため、拡張機能側に設定を保存しました" };
+    if (error.unreachable || error.status === undefined || error.status === shared.UNVERIFIED) {
+      const note = error.status === shared.UNVERIFIED ? error.message : "アプリに接続できないため、拡張機能側に設定を保存しました";
+      return { ok: true, enabled, note };
     }
     await chrome.storage.local.set({ routeDownloads: false });
     return { ok: false, enabled: false, error: error.message || "自動整理の設定をアプリへ保存できませんでした" };
@@ -878,21 +1056,55 @@ async function savePageJson(tabId) {
 
 async function productStatus(ids) {
   const stored = await settings();
-  if (!stored.pairingToken) throw new Error("アプリとの接続を設定してください");
-  return appRequest("/product-status", { token: stored.pairingToken, body: { ids }, timeoutMs: 8000 });
+  if (!shared.isPaired(stored)) throw new Error("アプリとの接続を設定してください");
+  return appRequest("/product-status", { body: { ids }, timeoutMs: 8000 });
+}
+
+// BOOTH のページ（content.js）からの照会。商品 ID は数字だけを 100 件まで送り、
+// 答えは content.js が印に使う項目だけに絞って返す。
+function cleanStatusIds(ids) {
+  return [...new Set((Array.isArray(ids) ? ids : []).map(String).filter((id) => /^\d{4,12}$/.test(id)))].slice(0, 100);
+}
+function pageStatusRow(row) {
+  const boothId = String(row?.boothId ?? "");
+  if (!/^\d{4,12}$/.test(boothId)) return null;
+  const avatars = (Array.isArray(row.avatars) ? row.avatars : [])
+    .filter((avatar) => avatar && typeof avatar.id === "string" && typeof avatar.name === "string")
+    .slice(0, 50)
+    .map((avatar) => ({ id: avatar.id.slice(0, 200), name: avatar.name.slice(0, 300), viaBaseBody: avatar.viaBaseBody === true }));
+  const savedFiles = (Array.isArray(row.savedFiles) ? row.savedFiles : [])
+    .map(String)
+    .filter((id) => /^\d{4,12}$/.test(id))
+    .slice(0, 500);
+  return {
+    boothId,
+    registered: row.registered === true,
+    owned: row.owned === true,
+    localRecorded: row.localRecorded === true,
+    filesKnown: row.filesKnown === true,
+    avatars,
+    savedFiles,
+  };
+}
+async function pageProductStatus(ids) {
+  const clean = cleanStatusIds(ids);
+  if (clean.length === 0) return { products: [] };
+  const data = await productStatus(clean);
+  const products = (Array.isArray(data?.products) ? data.products : []).map(pageStatusRow).filter(Boolean);
+  return { products };
 }
 
 // サイドパネルのライブラリ。アバターの並び、アバターやジャンルごとの商品、見ている商品の購入の記録を読む。
 async function libraryRequest(path, body) {
   const stored = await settings();
-  if (!stored.pairingToken) throw new Error("アプリとの接続を設定してください");
-  return appRequest(path, { token: stored.pairingToken, body, timeoutMs: 15000 });
+  if (!shared.isPaired(stored)) throw new Error("アプリとの接続を設定してください");
+  return appRequest(path, { body, timeoutMs: 15000 });
 }
 
 async function pageState() {
   const stored = await settings();
   return {
-    paired: Boolean(stored.pairingToken),
+    paired: shared.isPaired(stored),
     routeDownloads: stored.routeDownloads === true,
     showBadges: stored.showBadges !== false,
     autoPurchase: stored.autoPurchase !== false,
@@ -921,6 +1133,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (fromOffscreen(sender)) {
     if (message.type === "walk-progress") return answer(onProgress(message), respond);
     if (message.type === "walk-result") return answer(onResult(message), respond);
+    if (message.type === "walk-app") return answer(walkApp(message), respond);
     return undefined;
   }
   if (fromBooth(sender)) {
@@ -931,8 +1144,9 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       case "page-state":
         return answer(pageState(), respond);
       case "product-status":
-        // Tokens and app responses never pass through page messages.
-        return answer(exclusive(() => productStatus(message.ids)), respond, "アプリに接続できません");
+        // The token never passes through page messages. The app's answer is reduced to the
+        // per-product marks content.js draws (pageStatusRow); nothing else of it reaches the page.
+        return answer(exclusive(() => pageProductStatus(message.ids)), respond, "アプリに接続できません");
       case "remember-download":
         return answer(exclusive(() => rememberDownload(tabId, message.downloadableId)), respond, "どのファイルを取得したかを記録できません");
       case "import-download":

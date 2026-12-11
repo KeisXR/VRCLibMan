@@ -566,12 +566,22 @@ fn is_noise_token(token: &str) -> bool {
 pub fn adjacent_reading(anchor: &str, text: &str) -> Option<String> {
     let folded = nfkc(text);
     let want_cjk = !anchor.chars().any(is_cjk);
-    let needle: Vec<char> = nfkc(anchor).to_lowercase().chars().collect();
+    let needle: Vec<char> = nfkc(anchor).chars().flat_map(char::to_lowercase).collect();
     if needle.is_empty() || (needle.len() < 2 && want_cjk) {
         return None;
     }
     let original: Vec<char> = folded.chars().collect();
-    let haystack: Vec<char> = folded.to_lowercase().chars().collect();
+    // Lowercasing can turn one char into several (İ, ẞ, ŉ ...), so the haystack keeps, for
+    // each of its chars, the position of the original char it came from. Edge and reading
+    // checks always run on `original` positions.
+    let mut haystack = Vec::with_capacity(original.len());
+    let mut origin = Vec::with_capacity(original.len());
+    for (position, ch) in original.iter().enumerate() {
+        for lower in ch.to_lowercase() {
+            haystack.push(lower);
+            origin.push(position);
+        }
+    }
     if haystack.len() < needle.len() {
         return None;
     }
@@ -580,7 +590,18 @@ pub fn adjacent_reading(anchor: &str, text: &str) -> Option<String> {
         if haystack[index..index + needle.len()] != needle[..] {
             continue;
         }
-        let end = index + needle.len();
+        let start = origin[index];
+        let end = origin[index + needle.len() - 1] + 1;
+        // A match that begins or ends inside one original char's expansion is not a whole-char
+        // match of the anchor.
+        if (index > 0 && origin[index - 1] == start)
+            || origin
+                .get(index + needle.len())
+                .is_some_and(|next| *next == end - 1)
+        {
+            continue;
+        }
+        let index = start;
         if !reading_edge(&original, index, end, want_cjk) {
             continue;
         }
@@ -967,6 +988,47 @@ mod tests {
         assert_eq!(
             adjacent_reading("エク", "エク - Eku").as_deref(),
             Some("Eku")
+        );
+    }
+
+    #[test]
+    fn adjacent_reading_survives_chars_that_grow_when_lowercased() {
+        // İ lowercases to two chars and survives NFKC, so positions found in a lowercased copy
+        // ran past the original chars and panicked.
+        assert_eq!(
+            adjacent_reading("しおん", "VRChat向けのアバターです。İİİİİ しおん"),
+            None
+        );
+        assert_eq!(
+            adjacent_reading("Sio", "オリジナル3Dモデル「Sio」İİİİ Sio"),
+            None
+        );
+        for grow in ["İ", "ẞ", "ǰ", "ŉ", "ﬁ", "ΐ", "İẞǰŉﬁ"] {
+            let filler = grow.repeat(6);
+            for text in [
+                format!("{filler} しお（Sio）"),
+                format!("しお（Sio）{filler}"),
+                format!("{filler}Sio{filler} しお"),
+                format!("{filler} Sio"),
+                format!("Sio {filler}"),
+            ] {
+                let _ = adjacent_reading("Sio", &text);
+                let _ = adjacent_reading("しお", &text);
+                let _ = adjacent_reading(grow, &text);
+            }
+            assert_eq!(
+                adjacent_reading("Sio", &format!("{filler} しお（Sio）")).as_deref(),
+                Some("しお")
+            );
+            assert_eq!(
+                adjacent_reading("しお", &format!("しお（Sio）{filler}")).as_deref(),
+                Some("Sio")
+            );
+        }
+        // An uppercase anchor that grows still matches its own text.
+        assert_eq!(
+            adjacent_reading("İSIO", "しお（İsio）").as_deref(),
+            Some("しお")
         );
     }
 }

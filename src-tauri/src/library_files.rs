@@ -42,11 +42,42 @@ pub(crate) fn safe_filename(value: &str) -> Option<String> {
     }) {
         return None;
     }
+    // Checked on every system: a library or remote folder may be copied to Windows later.
+    // Windows drops a trailing dot, so `a.zip.` would be saved as another name.
+    if name.ends_with('.') || windows_device_name(name) {
+        return None;
+    }
     Some(name.to_string())
 }
 
-/// Types the OS runs, installs or follows when asked to "open" them: programs, scripts,
-/// installers and shortcuts. Archives, packages, images and documents are not in the list.
+/// `CON`, `NUL`, `COM1` and the like name a device on Windows, with any extension
+/// (`nul.zip`) and with spaces before it (`con .txt`).
+fn windows_device_name(name: &str) -> bool {
+    let base = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    if matches!(
+        base.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
+        return true;
+    }
+    let rest = base
+        .strip_prefix("COM")
+        .or_else(|| base.strip_prefix("LPT"));
+    matches!(
+        rest,
+        Some("0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+    )
+}
+
+/// Types the OS runs, installs, mounts or follows when asked to "open" them: programs, scripts,
+/// installers, shortcuts, disk images and pages that run script. Archives, packages, images
+/// and documents are not in the list. Office files with macros are left to Office's own
+/// macro protection, which the internet mark turns on.
 const RUNS_WHEN_OPENED: &[&str] = &[
     // Windows
     "exe",
@@ -96,6 +127,17 @@ const RUNS_WHEN_OPENED: &[&str] = &[
     "search-ms",
     "settingcontent-ms",
     "diagcab",
+    "ws",
+    "wsb",
+    "rdp",
+    "xbap",
+    "vsto",
+    "xll",
+    // Disk images: Windows mounts them on open, and the files inside lose the internet mark.
+    "iso",
+    "img",
+    "vhd",
+    "vhdx",
     "dll",
     "ocx",
     "sys",
@@ -115,6 +157,8 @@ const RUNS_WHEN_OPENED: &[&str] = &[
     "inetloc",
     "webloc",
     "fileloc",
+    "prefpane",
+    "saver",
     // Linux
     "desktop",
     "appimage",
@@ -124,12 +168,26 @@ const RUNS_WHEN_OPENED: &[&str] = &[
     "rpm",
     "flatpakref",
     "snap",
+    "flatpak",
+    // Pages run their scripts when a browser opens them from a local file.
+    "html",
+    "htm",
+    "xhtml",
+    "xht",
+    "shtml",
+    "mht",
+    "mhtml",
+    "svg",
+    "svgz",
     // interpreters that may be installed anywhere
     "jar",
     "jnlp",
     "py",
     "pyw",
     "pyz",
+    "pyzw",
+    "pyc",
+    "pyo",
     "rb",
     "pl",
     "php",
@@ -149,12 +207,10 @@ pub(crate) fn runs_when_opened(path: &Path) -> bool {
         return path.file_name().is_some();
     };
     let name = name.trim_end_matches(['.', ' ']);
-    let Some((stem, extension)) = name.rsplit_once('.') else {
+    // A name that is only an extension (`.exe`, `.lnk`) is still that type to the OS.
+    let Some((_, extension)) = name.rsplit_once('.') else {
         return false;
     };
-    if stem.is_empty() {
-        return false;
-    }
     let extension = extension.trim().to_ascii_lowercase();
     RUNS_WHEN_OPENED.contains(&extension.as_str())
 }
@@ -539,6 +595,8 @@ pub(crate) const ASSET_EXTENSIONS: &[&str] = &[
     "clip",
 ];
 
+pub(crate) const NOT_AN_ASSET_MESSAGE: &str = "ライブラリへ移せるのは、zip・unitypackage・画像などアセットのファイルだけです。このファイルはダウンロードフォルダに残しました";
+
 pub(crate) fn is_packaged_asset(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     ASSET_EXTENSIONS.iter().any(|ext| {
@@ -611,6 +669,41 @@ pub(crate) fn probe_file(path: &Path, timeout: Duration) -> Probe {
     .unwrap_or(Probe::Unreachable)
 }
 
+/// Like `probe_file`, but a link, even one to a file, is not a file here.
+fn probe_plain_file(path: &Path, timeout: Duration) -> Probe {
+    let path = path.to_path_buf();
+    wait_for(timeout, move || match std::fs::symlink_metadata(&path) {
+        Ok(meta) if is_plain_file(&meta) => Probe::Present,
+        Ok(_) => Probe::Absent,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Probe::Absent,
+        Err(_) => Probe::Unreachable,
+    })
+    .unwrap_or(Probe::Unreachable)
+}
+
+fn is_plain_file(meta: &std::fs::Metadata) -> bool {
+    meta.is_file() && !meta.file_type().is_symlink()
+}
+
+/// Open `path` only when the name itself is a regular file, not a link. The name is read
+/// before and after opening, and the opened file must be the one the name points at, so a
+/// link put in its place in between is refused too. `Ok(None)` means not a regular file.
+fn open_plain_file(path: &Path) -> std::io::Result<Option<(std::fs::File, u64)>> {
+    if !is_plain_file(&std::fs::symlink_metadata(path)?) {
+        return Ok(None);
+    }
+    let file = std::fs::File::open(path)?;
+    let opened = file.metadata()?;
+    if !opened.is_file() || !is_plain_file(&std::fs::symlink_metadata(path)?) {
+        return Ok(None);
+    }
+    let handle = same_file::Handle::from_file(file.try_clone()?)?;
+    if handle != same_file::Handle::from_path(path)? {
+        return Ok(None);
+    }
+    Ok(Some((file, opened.len())))
+}
+
 pub(crate) fn wait_for<T>(timeout: Duration, work: impl FnOnce() -> T + Send + 'static) -> Option<T>
 where
     T: Send + 'static,
@@ -638,6 +731,31 @@ fn canonicalize_timed(path: &Path) -> Result<PathBuf, String> {
         Some(Ok(path)) => Ok(path),
         Some(Err(err)) => Err(format!("保存先を確認できません: {err}")),
     }
+}
+
+/// The canonical form of `path`, or, while it does not exist yet, of its nearest existing
+/// folder with the rest of the path appended. The verbatim prefix is dropped so the result
+/// compares with a path as typed. `None` when nothing resolved in time.
+pub(crate) fn canonical_or_nearest(path: &Path) -> Option<PathBuf> {
+    let path = path.to_path_buf();
+    wait_for(PROBE_TIMEOUT, move || {
+        let mut tail = Vec::new();
+        let mut current = path.as_path();
+        loop {
+            if let Ok(canon) = std::fs::canonicalize(current) {
+                let full = tail
+                    .iter()
+                    .rev()
+                    .fold(canon, |full: PathBuf, part: &std::ffi::OsString| {
+                        full.join(part)
+                    });
+                return Some(without_verbatim_prefix(&full));
+            }
+            tail.push(current.file_name()?.to_os_string());
+            current = current.parent()?;
+        }
+    })
+    .flatten()
 }
 
 fn lexical_parts(path: &Path) -> Result<Vec<std::ffi::OsString>, ()> {
@@ -894,6 +1012,9 @@ pub(crate) fn place_staged_download(
             .unwrap_or(""),
     )
     .ok_or_else(|| "ファイル名を読めません".to_string())?;
+    if !is_packaged_asset(&filename) {
+        return Err(NOT_AN_ASSET_MESSAGE.into());
+    }
     place_verified_file(&source, library, booth_id, &filename)
 }
 
@@ -955,10 +1076,22 @@ pub(crate) fn locate_remote(root: &Path, booth_id: &str, filename: &str) -> Remo
         if lexical_inside(root, &candidate).is_err() {
             continue;
         }
-        match probe_file(&candidate, PROBE_TIMEOUT) {
-            Probe::Present => return RemoteHit::Found(candidate),
-            Probe::Absent => {}
+        // A link is not taken for the file, and a linked product folder must still lead
+        // to a folder inside the remote root.
+        match probe_plain_file(&candidate, PROBE_TIMEOUT) {
+            Probe::Present => {}
+            Probe::Absent => continue,
             Probe::Unreachable => return RemoteHit::Unreachable,
+        }
+        let inside = match (
+            canonicalize_timed(root),
+            candidate.parent().map(canonicalize_timed),
+        ) {
+            (Ok(root), Some(Ok(parent))) => parent.starts_with(root),
+            _ => return RemoteHit::Unreachable,
+        };
+        if inside {
+            return RemoteHit::Found(candidate);
         }
     }
     RemoteHit::Missing
@@ -989,7 +1122,9 @@ pub(crate) fn pull_file(
     if !parent_canon.starts_with(&root) {
         return Err("保存先がライブラリの外です".into());
     }
-    let outcome = copy_confirmed(&source, &dest, overwrite)?;
+    // A file taken from the remote folder came from the internet even when that folder
+    // could not keep the browser's mark.
+    let outcome = copy_confirmed(&source, &dest, overwrite, true)?;
     Ok((dest, outcome))
 }
 
@@ -1021,7 +1156,7 @@ pub(crate) fn push_file(
     if !parent_canon.starts_with(&root) {
         return Err("送信先がリモートの外です".into());
     }
-    let outcome = copy_confirmed(source, &dest, overwrite)?;
+    let outcome = copy_confirmed(source, &dest, overwrite, false)?;
     Ok((dest, outcome))
 }
 
@@ -1200,7 +1335,13 @@ pub(crate) fn remote_copy_present(
 /// different file at the name is reported as a conflict and left alone. With `overwrite`,
 /// the person confirmed replacing it. Either way the complete file is written next to the
 /// destination first and then put in place, so an interrupted copy never leaves half a file.
-fn copy_confirmed(source: &Path, dest: &Path, overwrite: bool) -> Result<CopyOutcome, String> {
+/// `mark` gives the copy the internet mark when the source carries none.
+fn copy_confirmed(
+    source: &Path,
+    dest: &Path,
+    overwrite: bool,
+    mark: bool,
+) -> Result<CopyOutcome, String> {
     match probe_file(source, PROBE_TIMEOUT) {
         Probe::Present => {}
         Probe::Absent => return Err("ファイルが見つかりません".into()),
@@ -1208,6 +1349,12 @@ fn copy_confirmed(source: &Path, dest: &Path, overwrite: bool) -> Result<CopyOut
             return Err("保存先に届きません。接続を確認してからもう一度".into());
         }
     }
+    // Only the named file itself is copied, never what a link points at.
+    let (mut input, source_size) = open_plain_file(source)
+        .map_err(|err| format!("コピー元を開けません: {err}"))?
+        .ok_or_else(|| {
+            "コピー元は通常のファイルを指定してください（リンクはコピーしません）".to_string()
+        })?;
     // std::fs::copy may truncate the source when both paths name the same file.
     // File identity also catches hard links and differently spelled share paths.
     match same_file::is_same_file(source, dest) {
@@ -1216,9 +1363,6 @@ fn copy_confirmed(source: &Path, dest: &Path, overwrite: bool) -> Result<CopyOut
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
         Err(err) => return Err(format!("コピー先を確認できません: {err}")),
     }
-    let source_size = std::fs::metadata(source)
-        .map_err(|err| format!("コピー元を確認できません: {err}"))?
-        .len();
     if !overwrite && let Some(outcome) = compare_with_existing(source, dest, source_size)? {
         return Ok(outcome);
     }
@@ -1230,8 +1374,6 @@ fn copy_confirmed(source: &Path, dest: &Path, overwrite: bool) -> Result<CopyOut
         .suffix(".tmp")
         .tempfile_in(parent)
         .map_err(|err| format!("コピー用の一時ファイルを作れません: {err}"))?;
-    let mut input =
-        std::fs::File::open(source).map_err(|err| format!("コピー元を開けません: {err}"))?;
     let copied = std::io::copy(&mut input, &mut temp)
         .map_err(|err| format!("ファイルをコピーできません: {err}"))?;
     if copied != source_size {
@@ -1241,6 +1383,9 @@ fn copy_confirmed(source: &Path, dest: &Path, overwrite: bool) -> Result<CopyOut
         .sync_all()
         .map_err(|err| format!("ファイルをコピーできません: {err}"))?;
     carry_internet_mark(source, temp.path());
+    if mark {
+        mark_from_internet(temp.path());
+    }
     if overwrite {
         temp.persist(dest)
             .map_err(|err| format!("ファイルを置き換えられません: {}", err.error))?;
@@ -1997,6 +2142,100 @@ mod tests {
         assert_eq!(std::fs::read(&file).unwrap(), b"synthetic package bytes");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn manual_copies_refuse_a_link_in_place_of_the_file() {
+        let root = tempfile::tempdir().unwrap();
+        let library = root.path().join("library");
+        let remote = root.path().join("remote");
+        let outside = root.path().join("outside");
+        std::fs::create_dir_all(library.join("424242")).unwrap();
+        std::fs::create_dir_all(remote.join("424242")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let secret = outside.join("secret.txt");
+        std::fs::write(&secret, b"not a package").unwrap();
+
+        // A link named like the package in the remote folder is not pulled.
+        std::os::unix::fs::symlink(&secret, remote.join("424242").join("body.zip")).unwrap();
+        let err = pull_file(&remote, &library, "424242", "body.zip", false).unwrap_err();
+        assert!(err.contains("ありません"), "{err}");
+        assert!(!library.join("424242").join("body.zip").exists());
+        // Nor is a file reached through a product folder that links out of the remote root.
+        std::os::unix::fs::symlink(&outside, remote.join("777777")).unwrap();
+        let err = pull_file(&remote, &library, "777777", "secret.txt", false).unwrap_err();
+        assert!(err.contains("ありません"), "{err}");
+        assert!(!library.join("777777").join("secret.txt").exists());
+        // A link given as the source of a manual push is not followed either.
+        let link = library.join("424242").join("link.zip");
+        std::os::unix::fs::symlink(&secret, &link).unwrap();
+        let err = push_file(&link, &remote, "424242", "link.zip", true).unwrap_err();
+        assert!(err.contains("通常のファイル"), "{err}");
+        assert!(!remote.join("424242").join("link.zip").exists());
+        assert_eq!(std::fs::read(&secret).unwrap(), b"not a package");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_pulled_file_is_marked_even_when_the_remote_copy_lost_its_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        let remote = dir.path().join("remote");
+        let library = dir.path().join("library");
+        std::fs::create_dir_all(remote.join("900001")).unwrap();
+        std::fs::create_dir_all(&library).unwrap();
+        std::fs::write(remote.join("900001").join("plain.zip"), b"asset").unwrap();
+        std::fs::write(remote.join("900001").join("marked.zip"), b"asset").unwrap();
+        std::fs::write(
+            zone_stream(&remote.join("900001").join("marked.zip")),
+            BROWSER_MARK,
+        )
+        .unwrap();
+        let (pulled, _) = pull_file(&remote, &library, "900001", "plain.zip", false).unwrap();
+        assert_eq!(
+            zone_mark(&pulled).as_deref(),
+            Some(&b"[ZoneTransfer]\r\nZoneId=3\r\n"[..])
+        );
+        // A mark that came along is kept as it is.
+        let (pulled, _) = pull_file(&remote, &library, "900001", "marked.zip", false).unwrap();
+        assert_eq!(zone_mark(&pulled).as_deref(), Some(BROWSER_MARK));
+    }
+
+    #[test]
+    fn file_names_windows_cannot_keep_are_refused() {
+        for name in [
+            "CON",
+            "nul",
+            "nul.zip",
+            "Aux.unitypackage",
+            "prn.tar.gz",
+            "COM1",
+            "com9.zip",
+            "lpt1.txt",
+            "LPT0",
+            "con .txt",
+            "COM¹.zip",
+            "CONIN$",
+            "a.zip.",
+            "a.zip. ",
+            "body.unitypackage...",
+        ] {
+            assert!(safe_filename(name).is_none(), "{name}");
+        }
+        for name in [
+            "body.unitypackage",
+            "console.zip",
+            "CONTROL.zip",
+            "nullify.unitypackage",
+            "COM10.zip",
+            "LPT.zip",
+            "com.zip",
+            "auxiliary.zip",
+            ".gitkeep",
+            "衣装 v1.0.zip",
+        ] {
+            assert_eq!(safe_filename(name).as_deref(), Some(name), "{name}");
+        }
+    }
+
     #[test]
     fn numbered_names_keep_the_extension() {
         assert_eq!(numbered_name("pkg.zip", 1), "pkg.zip");
@@ -2316,6 +2555,20 @@ mod tests {
             "tool.exe. .",
             "body.unitypackage.exe",
             "写真.png.lnk",
+            ".exe",
+            ".bat",
+            ".lnk",
+            ".command",
+            ". .exe",
+            "説明書.html",
+            "readme.HTM",
+            "page.xhtml",
+            "saved.mht",
+            "saved.mhtml",
+            "icon.svg",
+            "disk.iso",
+            "disk.vhdx",
+            "addin.xll",
         ] {
             assert!(
                 runs_when_opened(Path::new("/library/123456").join(name).as_path()),
@@ -2335,11 +2588,11 @@ mod tests {
             "readme.txt",
             "manual.pdf",
             "notes.md",
-            "説明書.html",
             "exe",
             "bat",
-            ".exe",
+            ".gitignore",
             "tool.exe.zip",
+            "page.html.zip",
             "My Tool",
             "123456",
         ] {

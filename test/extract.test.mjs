@@ -588,3 +588,73 @@ test("category and tags stay on public items and are dropped for adult json", ()
   assert.equal(page[0].category.parent.name, "3Dモデル");
   assert.deepEqual(page[0].tags, ["ダミー"]);
 });
+
+test("card images keep only https BOOTH and pximg hosts", () => {
+  assert.equal(cardImage("https://booth.pm/static/a.png"), "https://booth.pm/static/a.png");
+  assert.equal(cardImage("https://s2.booth.pm/a.png"), "https://s2.booth.pm/a.png");
+  assert.equal(cardImage("https://pximg.net/abc.jpg"), "https://pximg.net/c/150x150/abc.jpg");
+  for (const raw of [
+    "https://evil.example/items/1234567/a.jpg",
+    "https://evilpximg.net/a.jpg",
+    "https://booth.pm.evil.test/a.jpg",
+    "http://booth.pximg.net/a.jpg",
+    "https://user@booth.pximg.net/a.jpg",
+    "https://booth.pximg.net:8443/a.jpg",
+    "javascript:alert(1)",
+    "data:image/png;base64,AAAA",
+    "/relative/a.jpg",
+  ]) {
+    assert.equal(cardImage(raw), null, raw);
+  }
+});
+
+test("a library card linking to another site does not make that site the product URL", () => {
+  const html = `<!doctype html><body>
+    <div class="bg-white">
+      <a href="https://evil.example/items/1234567">
+        <img class="l-library-item-thumbnail" alt="罠" src="https://evil.example/items/1234567/a.jpg" />
+      </a>
+      <a class="text-text-default" href="https://evil.example/items/1234567">罠の商品</a>
+    </div>
+    <div class="bg-white">
+      <a href="https://booth.pm/ja/items/2345678">
+        <img class="l-library-item-thumbnail" alt="" src="https://evil.example/thumb.jpg" />
+      </a>
+      <a class="text-text-default" href="https://booth.pm/items/2345678">本物の商品</a>
+    </div>
+  </body>`;
+  const products = extractPage(parseHTML(html).document, "https://accounts.booth.pm/library");
+  assert.deepEqual(products.map((product) => product.boothId), ["2345678"]);
+  assert.equal(products[0].url, "https://booth.pm/ja/items/2345678");
+  assert.equal(products[0].thumbnailUrl, null);
+  // Whatever the source, a product's URL is a BOOTH address for its own ID.
+  const fromJson = detailFromItemJson({ id: 2345678, name: "見本", url: "https://evil.example/items/2345678" }, "2345678");
+  assert.equal(fromJson.url, "https://booth.pm/ja/items/2345678");
+  const shop = detailFromItemJson({ id: 2345678, name: "見本", url: "https://shop.booth.pm/items/2345678" }, "2345678");
+  assert.equal(shop.url, "https://shop.booth.pm/items/2345678");
+  const otherId = detailFromItemJson({ id: 2345678, name: "見本", url: "https://booth.pm/ja/items/9999999" }, "2345678");
+  assert.equal(otherId.url, "https://booth.pm/ja/items/2345678");
+});
+
+test("a downloadables link written in the seller's description is not a file of this product", () => {
+  const html = `<!doctype html><body>
+    <h2>架空の服</h2>
+    <section class="shop__text">
+      <h2>商品説明</h2>
+      <p class="js-autolink">おまけはこちら <a href="https://booth.pm/downloadables/7777777">bonus.zip ダウンロード</a></p>
+    </section>
+    <div class="js-market-item-detail-description description">
+      <p>別の配布 <a href="https://booth.pm/downloadables/7777778" download="other.zip">other.zip</a></p>
+    </div>
+    <ul class="variations">
+      <li class="variation-item">
+        <div class="variation-name">通常</div>
+        <a title="outfit_body.unitypackage" href="https://booth.pm/downloadables/2336025">ダウンロード</a>
+      </li>
+    </ul>
+  </body>`;
+  const [product] = extractPage(parseHTML(html).document, "https://booth.pm/ja/items/424242");
+  assert.deepEqual(product.downloads.map((file) => file.downloadableId), ["2336025"]);
+  assert.equal(product.downloads[0].filename, "outfit_body.unitypackage");
+  assert.match(product.descriptionSnippet, /おまけはこちら/, "the description itself is still read");
+});

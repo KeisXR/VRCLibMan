@@ -1,3 +1,4 @@
+import { ownString } from "./lookup";
 /**
  * 「プロジェクト同期」（docs/project-sync.md）の型と、表示の文の組み立て。
  * 同期エンジン（vcc-git-sync）が返す `TokenState` / `PairOutcome` は、エンジンの形（snake_case）のまま受け取る。
@@ -64,7 +65,7 @@ const TRANSPORT_LABELS: Record<string, string> = {
 
 /** 接続の方式。URL が無いときや、許可されていない http のときは null。 */
 export function transportText(transport: string): string | null {
-  return TRANSPORT_LABELS[transport] ?? null;
+  return ownString(TRANSPORT_LABELS, transport) ?? null;
 }
 
 /** 要対応・未確認・接続不可・認証不可など、自動で消さずに残すべき確認結果か。 */
