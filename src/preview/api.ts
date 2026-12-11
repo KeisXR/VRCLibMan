@@ -124,7 +124,7 @@ const PREVIEW_GENRE: Record<string, string> = {
 
 /** Rust の `commands::PURCHASED_FILES_NOT_FOUND` と同じ文言。 */
 const PURCHASED_FILES_NOT_FOUND =
-  "BOOTH のライブラリの新しい購入の中に、この商品は見つかりませんでした。支払いが済んでいない注文か、ギフトとして贈った注文かもしれません。前に買った商品は、インポートの「ライブラリ全取得」で読み込めます";
+  "BOOTH のライブラリの新しい購入の中に、この商品は見つかりませんでした。支払いが済んでいない注文か、ギフトとして贈った注文かもしれません。前に買った商品は、インポート画面の「すべて再取得」で読み込めます";
 
 function product(partial: Partial<Product> & Pick<Product, "boothId" | "title" | "category">): Product {
   return {
@@ -1923,16 +1923,18 @@ function previewWalkMessage(
   return `${label} ${page}/${last} ページ（商品 ${products}、ファイル ${files}、名前あり ${named}、名前なし ${unnamed}）`;
 }
 
-async function previewLibraryWalk(): Promise<LibraryWalkReport> {
+async function previewLibraryWalk(incremental = false): Promise<LibraryWalkReport> {
   if (!store.settings.builtinBrowser) {
     throw new Error("内蔵ブラウザは設定で有効にしてから使います");
   }
   previewLibraryCancel = false;
-  const steps = [
-    { label: "ライブラリ", page: 1, last: 2, products: 1, files: 2, named: 1, unnamed: 1 },
-    { label: "ライブラリ", page: 2, last: 2, products: 2, files: 3, named: 2, unnamed: 1 },
-    { label: "ギフト", page: 1, last: 1, products: 3, files: 4, named: 2, unnamed: 2 },
-  ];
+  const steps = incremental
+    ? [{ label: "ライブラリ", page: 1, last: 2, products: 1, files: 2, named: 1, unnamed: 1 }]
+    : [
+        { label: "ライブラリ", page: 1, last: 2, products: 1, files: 2, named: 1, unnamed: 1 },
+        { label: "ライブラリ", page: 2, last: 2, products: 2, files: 3, named: 2, unnamed: 1 },
+        { label: "ギフト", page: 1, last: 1, products: 3, files: 4, named: 2, unnamed: 2 },
+      ];
   let seen = steps[0];
   for (let index = 0; index < steps.length; index += 1) {
     if (previewLibraryCancel) break;
@@ -1944,25 +1946,26 @@ async function previewLibraryWalk(): Promise<LibraryWalkReport> {
       state: "running",
       message: previewWalkMessage(seen.label, seen.page, seen.last, seen.products, seen.files, seen.named, seen.unnamed),
     });
-    await new Promise((resolve) => setTimeout(resolve, 800));
+    await new Promise((resolve) => setTimeout(resolve, incremental ? 400 : 800));
     if (previewLibraryCancel) break;
   }
   if (!previewLibraryCancel) {
     emitPreviewProgress({
       job: "browser-library",
       current: 1,
-      total: 2,
+      total: incremental ? 1 : 2,
       state: "running",
-      message: "商品情報を確認中 1/2（残り1分未満）",
+      message: incremental ? "商品情報を確認中 1/1（残り1分未満）" : "商品情報を確認中 1/2（残り1分未満）",
     });
   }
   const cancelled = previewLibraryCancel;
+  if (!incremental && !cancelled) previewLibraryComplete = true;
   const report: LibraryWalkReport = {
     products: seen.products,
     files: seen.files,
     namedFiles: seen.named,
     unnamedFiles: seen.unnamed,
-    pages: cancelled ? 1 : 3,
+    pages: cancelled ? 1 : steps.length,
     cancelled,
     notice: "",
     inserted: seen.products,
@@ -1970,6 +1973,10 @@ async function previewLibraryWalk(): Promise<LibraryWalkReport> {
     unchanged: 0,
     // 見本では分類を動かさない（extract_products はデスクトップアプリだけ）。
     classifying: false,
+    incremental,
+    stoppedEarly: incremental && !cancelled,
+    scannedFiles: incremental && !cancelled ? 12 : 0,
+    linkedFiles: incremental && !cancelled ? 1 : 0,
   };
   emitPreviewProgress({
     job: "browser-library",
@@ -1981,6 +1988,7 @@ async function previewLibraryWalk(): Promise<LibraryWalkReport> {
   return report;
 }
 
+let previewLibraryComplete = true;
 let boothPageIntervalMs = 1000;
 let importMode: BoothImportMode | null = null;
 const previewIntegration = {
@@ -2292,7 +2300,11 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
         baseBodies: store.baseBodies.map((body) => ({ ...body })),
       } satisfies Knowledge as T;
     case "integration_status":
-      return { ...previewIntegration, mode: !store.settings.builtinBrowser ? "extension" : importMode === "browser" ? "browser" : "both" } satisfies IntegrationStatus as T;
+      return {
+        ...previewIntegration,
+        libraryComplete: previewLibraryComplete,
+        mode: !store.settings.builtinBrowser ? "extension" : importMode === "browser" ? "browser" : "both",
+      } satisfies IntegrationStatus as T;
     case "set_booth_import_mode": {
       const mode = args.mode as BoothImportMode;
       if (!["extension", "browser", "both"].includes(mode)) throw new Error("BOOTH の読み込み方が不正です");
@@ -2765,7 +2777,7 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
     case "open_booth_browser": previewOpenBrowser(); return undefined as T;
     case "show_booth_library": previewBrowserAction({ kind: "navigate", url: "https://accounts.booth.pm/library" }); return undefined as T;
     case "browse_booth_history": previewBrowserAction({ kind: args.forward ? "forward" : "back" }); return undefined as T;
-    case "import_booth_library": return (await previewLibraryWalk()) as T;
+    case "import_booth_library": return (await previewLibraryWalk(Boolean(args.incremental))) as T;
     case "close_booth_browser": previewCloseBrowser(); return undefined as T;
     case "cancel_booth_library":
       previewLibraryCancel = true;

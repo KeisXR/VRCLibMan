@@ -6,15 +6,16 @@
  * 利用者がホイールやキーで動かしたら、置き直しはやめる。
  */
 
+import { selectImportTarget } from "./importNav";
 import { selectSettingsTarget } from "./settingsNav";
 
 const reducedMotion = () =>
   typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-/** 見出しに付いた id は、見出しを含むカード（`.settings-section`）ごと見せる。カードの上の余白が切れないように。 */
+/** 見出しに付いた id は、見出しを含むカード（`.settings-section` / `.import-card`）ごと見せる。カードの上の余白が切れないように。 */
 export function anchorTarget(node: HTMLElement): HTMLElement {
   if (/^H[1-6]$/.test(node.tagName)) {
-    const card = node.closest<HTMLElement>(".settings-section");
+    const card = node.closest<HTMLElement>(".settings-section, .import-card");
     if (card) return card;
   }
   return node;
@@ -97,6 +98,7 @@ export type SettingsSectionId =
 /** 画面（`#/import` など）を開き、その中の節までスクロールする。その画面にいるときは、その場でなめらかに動かす。 */
 export function openPageSection(hash: string, section: string): void {
   const norm = (value: string) => value.replace(/^#/, "").replace(/\/+$/, "") || "/";
+  if (norm(hash) === "/import") selectImportTarget(section);
   const here = norm(window.location.hash) === norm(hash);
   if (!here) window.location.hash = hash;
   scrollToAnchor(section, { smooth: here });

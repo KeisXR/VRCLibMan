@@ -83,7 +83,7 @@ VRCLibMan の見た目の決まりを、ほかのプロジェクトへ持ち出�
 | 変数 | ライト | ダーク | 使いどころ |
 | --- | --- | --- | --- |
 | `--line-accent` | `#a6361f` | `#d97757` | ナビの選択棒、進捗バー、入力欄のフォーカス、タブの下線 |
-| `--line-selection` | `rgba(166, 54, 31, 0.55)` | `rgba(217, 119, 87, 0.65)` | 選択中の選択肢（`.choice-row`・`.import-compare-choice`）の枠 |
+| `--line-selection` | `rgba(166, 54, 31, 0.55)` | `rgba(217, 119, 87, 0.65)` | 選択中の選択肢（`.choice-row`・`.import-compare-choice`・`.import-step-card.is-open`）の枠 |
 | `--selection-outline` | `#7c808b` | `#73737c` | 商品カードの 1px 中立色の全周枠 |
 
 | 変数 | 値 | 使いどころ |
@@ -100,7 +100,7 @@ VRCLibMan の見た目の決まりを、ほかのプロジェクトへ持ち出�
 
 | 部品 | 書き方 | 今の使いどころ |
 | --- | --- | --- |
-| 1. 全周の枠 | `border-color`、`box-shadow: 0 0 0 1px`、`outline` で外周すべてを同じ線で囲む。角丸でも全周なら許す | 入力欄のフォーカス、`.rail-icon-button.attention`、選択中の選択肢（`.choice-row`・`.import-compare-choice`）、検索から移った先（`.search-jump-target`、2 秒だけ） |
+| 1. 全周の枠 | `border-color`、`box-shadow: 0 0 0 1px`、`outline` で外周すべてを同じ線で囲む。角丸でも全周なら許す | 入力欄のフォーカス、`.rail-icon-button.attention`、選択中の選択肢（`.choice-row`・`.import-compare-choice`・`.import-step-card.is-open`）、検索から移った先（`.search-jump-target`、2 秒だけ） |
 | 2. 直線の縦棒 | `::before` の棒（幅 `--accent-bar`、端の丸み `--accent-cap`） | `.nav-link.active`・`.nav-sub-link.active`・`.genre-link.active`（左端、高さ 55%、`left: 2px`）、設定のカテゴリ一覧 `.settings-nav button[aria-current]`（広い幅） |
 | 3. 直線の下線 | `::after` の直線。`left` / `right` は `--accent-inset`、`bottom` は `--accent-offset`、高さ `--accent-line`、端の丸み `--accent-cap`（縦棒と同じ 2px）。要素の角丸には沿わない独立した直線 | `.tab.active`、チップ帯 `.chip-bar-item.active`、設定のカテゴリ一覧 `.settings-nav button[aria-current]`（帯のとき） |
 
@@ -356,7 +356,7 @@ VRCLibMan の見た目の決まりを、ほかのプロジェクトへ持ち出�
 
 ### 設定画面・インポート画面
 
-アセット・ワールドと同じく、左サイドバーの隣に 2 本目の列（設定のカテゴリと設定内検索）を置き、本文には選んだ 1 カテゴリだけを出します（最大幅 980px）。インポート画面（`.import-page`）も設定画面と同じフラットな `.settings-section` 構造・行レイアウト・近接区切り線を共有します。
+アセット・ワールドと同じく、左サイドバーの隣に 2 本目の列（設定のカテゴリと設定内検索）を置き、本文には選んだ 1 カテゴリだけを出します（最大幅 980px）。インポート画面（`.import-page`）は初回（未登録 0 件または「初回ガイドを開く」）に 2 段階チェックリスト（`.import-checklist` / `.import-step-card`、開いた段階に `.is-open` で `--line-selection` の全周枠、完了段階は `.is-done`）を出し、2 回目以降は「取り込み・更新」タブ（未分類・古い分類があるときだけの 1 行帯 `.import-hint-strip` と、`.import-card` 2 枠「BOOTH の更新」＋「PC のファイルを結び付ける」）と「管理・詳細」タブ（設定画面と同じフラットな `.settings-section` 構造・行レイアウト・近接区切り線を共有し、検索や外部リンクから開けるよう `hidden` で DOM を保持）を切り替えます。「BOOTH の更新」枠の中段（`.import-card-subrow`）に「持っているアセットの更新を確認」を並べ、「すべて再取得」と「無料 URL を追加」は枠内ドロワー（`.import-inline-drawer`）で開きます。
 
 - **面と階層**: 本文はほかの画面と同じ地（`--bg`）のままにし、枠・グラデーション・半透明の重ねは使いません（以前の Mica 調の外枠は、カテゴリ列と本文、上と下で地の色がずれて見えたのでやめました）。カテゴリごとに角丸カードを縦積みせず、見出し（17px・600、朱の棒なし）と細い水平線（`1px solid var(--line)`）で行を並べます。カテゴリ切替時とサブパネル展開時は `switch-rise`（`--motion`・`--ease-out`）で控えめに出します。
 - **サブ見出しと配下パネル**: 複数機能が同居するカテゴリ（一般・ライブラリ・BOOTH・Unity・対応表・アプリ情報）は `.settings-subhead`（12.5px・600、`--text-secondary`）でブロック分けします。トグル ON で現れる配下設定（Unity の中から使う・AI エージェント連携）は `.settings-sub-panel`（左インデント＋左ガイド線 `2px solid var(--line)`）にまとめます。`アプリ情報` の最下部には `<details className="debug-section" id="settings-debug">` を既定で閉じたまま置きます。

@@ -405,7 +405,7 @@ export const api = {
   showBoothLibrary: () => call<void>("show_booth_library"),
   browseBoothHistory: (forward: boolean) => call<void>("browse_booth_history", { forward }),
   importBoothPage: () => call<ImportReport>("import_booth_page"),
-  importBoothLibrary: () => call<LibraryWalkReport>("import_booth_library"),
+  importBoothLibrary: (incremental = false) => call<LibraryWalkReport>("import_booth_library", { incremental }),
   cancelBoothLibrary: () => call<void>("cancel_booth_library"),
   importBoothPurchases: () => call<PurchaseWalkReport>("import_booth_purchases"),
   cancelBoothPurchases: () => call<void>("cancel_booth_purchases"),

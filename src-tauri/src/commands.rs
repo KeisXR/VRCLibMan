@@ -2678,13 +2678,37 @@ pub async fn import_booth_page(
 #[tauri::command]
 pub async fn import_booth_library(
     app: tauri::AppHandle,
+    incremental: Option<bool>,
 ) -> Result<crate::browser::LibraryWalkReport, String> {
-    // 移動と eval は import_library の中で dispatch_ui に渡す。
-    let mut report = crate::browser::import_library(app.clone()).await?;
+    let incremental = incremental.unwrap_or(false);
+    // 移動と eval は import_library_with_mode の中で dispatch_ui に渡す。
+    let mut report = crate::browser::import_library_with_mode(app.clone(), incremental).await?;
     let _ = app.emit("library-changed", ());
     // 最後まで読めたときだけ、続けて未分類を分類する。中止・途中停止では公開情報が揃っていない。
     if crate::auto_classify::after_walk(report.cancelled, &report.notice) {
         report.classifying = crate::auto_classify::request(&app);
+        // 初回セットアップで保存先を先に選んでいる場合もあるため、全取得・新着確認とも完了後に保存先を結び付ける。
+        let library_folder = {
+            let state = app.state::<AppState>();
+            let connection = db(&state)?;
+            db::settings(&connection)?.library_folder
+        };
+        let trimmed = library_folder.trim().to_string();
+        if !trimmed.is_empty() && Path::new(&trimmed).is_dir() {
+            match run_library_scan(&app, &trimmed).await {
+                Ok(scan_report) => {
+                    report.scanned_files = scan_report.indexed;
+                    report.linked_files = scan_report.linked;
+                    let _ = app.emit("library-changed", ());
+                }
+                Err(err) => {
+                    crate::browser::browser_log(
+                        &app,
+                        &format!("取り込み後のフォルダスキャンを完了できませんでした: {err}"),
+                    );
+                }
+            }
+        }
     }
     Ok(report)
 }
@@ -2940,7 +2964,7 @@ pub async fn fetch_free_files(
     })
 }
 
-pub(crate) const PURCHASED_FILES_NOT_FOUND: &str = "BOOTH のライブラリの新しい購入の中に、この商品は見つかりませんでした。支払いが済んでいない注文か、ギフトとして贈った注文かもしれません。前に買った商品は、インポートの「ライブラリ全取得」で読み込めます";
+pub(crate) const PURCHASED_FILES_NOT_FOUND: &str = "BOOTH のライブラリの新しい購入の中に、この商品は見つかりませんでした。支払いが済んでいない注文か、ギフトとして贈った注文かもしれません。前に買った商品は、インポート画面の「すべて再取得」で読み込めます";
 
 /// 「購入したファイルを読み込む」: 本人が押した 1 商品のファイル一覧を、内蔵ブラウザのログインで
 /// BOOTH のライブラリから読む（隠した子 WebView、表示中のタブは動かさない）。ファイル行と
@@ -3253,21 +3277,32 @@ pub fn reresolve(state: State<'_, AppState>) -> Result<u32, String> {
     db::reapply_catalog(&mut connection)
 }
 
-#[tauri::command]
-pub async fn scan_library(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    path: String,
-) -> Result<ScanReport, String> {
-    let root = path.clone();
+async fn run_library_scan(app: &AppHandle, path: &str) -> Result<ScanReport, String> {
+    let root = path.to_string();
     let progress = ProgressGuard::new(app.clone(), "scan");
     progress.update(0, 0, "フォルダを調べています");
-    let outcome = tauri::async_runtime::spawn_blocking(move || scan::scan_folder(Path::new(&root)))
-        .await
-        .map_err(|err| format!("スキャンを実行できません: {err}"))??;
+    let outcome =
+        match tauri::async_runtime::spawn_blocking(move || scan::scan_folder(Path::new(&root)))
+            .await
+            .map_err(|err| format!("スキャンを実行できません: {err}"))
+            .and_then(|inner| inner)
+        {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                progress.fail(&err);
+                return Err(err);
+            }
+        };
+    let state = app.state::<AppState>();
     let mut connection = db(&state)?;
-    let report = db::apply_library_scan(&mut connection, &path, &outcome)?;
-    crate::unity_index_jobs::wake(&app);
+    let report = match db::apply_library_scan(&mut connection, path, &outcome) {
+        Ok(report) => report,
+        Err(err) => {
+            progress.fail(&err);
+            return Err(err);
+        }
+    };
+    crate::unity_index_jobs::wake(app);
     progress.done_with(
         report.indexed,
         format!(
@@ -3276,6 +3311,15 @@ pub async fn scan_library(
         ),
     );
     Ok(report)
+}
+
+#[tauri::command]
+pub async fn scan_library(
+    app: AppHandle,
+    _state: State<'_, AppState>,
+    path: String,
+) -> Result<ScanReport, String> {
+    run_library_scan(&app, &path).await
 }
 
 #[tauri::command(async)]

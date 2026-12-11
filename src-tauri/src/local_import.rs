@@ -907,15 +907,20 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
                 );
             }
         };
+        let complete = request.url().split('?').next() != Some("/import-download")
+            && complete_library_export(&text);
         let imported = if request.url().split('?').next() == Some("/import-download") {
             db::extension_import_product(&mut connection, &text)
         } else {
             // 拡張がライブラリ・ギフト・無料ダウンロードを最後まで読めたときだけ、
             // 内蔵ブラウザの全取得と同じくファイル一覧の比較に使う。
-            db::import_export_json_with_mode(&mut connection, &text, complete_library_export(&text))
+            db::import_export_json_with_mode(&mut connection, &text, complete)
         };
         if let Ok(ref report) = imported {
             let _ = crate::integration::record_import(&connection, "extension", report);
+            if complete && report.inserted + report.updated + report.unchanged > 0 {
+                let _ = crate::integration::mark_library_complete(&connection);
+            }
         }
         imported
     };

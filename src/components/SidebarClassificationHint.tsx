@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { openPageSection } from "../anchorScroll";
 import { api } from "../api";
 import type { ClassificationStatus } from "../types";
 import { ReclassifyIcon } from "./navIcons";
@@ -23,11 +24,16 @@ export function SidebarClassificationHint({ revision, compact = false }: { revis
     setDismissedVersion(next.classificationDismissedVersion);
   }
 
+  const openReclassify = (event: React.MouseEvent<HTMLAnchorElement>) => {
+    event.preventDefault();
+    openPageSection("#/import", "import-classification");
+  };
+
   const message = `分類ルールが新しくなりました。再分類をおすすめします（${status.staleCount}件）`;
   if (compact) {
     // The icon rail has no room for the card; the link keeps the message as its name.
     return (
-      <a className="rail-icon-button attention" href="#/import" aria-label={`${message}。再分類へ`} title={message}>
+      <a className="rail-icon-button attention" href="#/import" onClick={openReclassify} aria-label={`${message}。再分類へ`} title={message}>
         <ReclassifyIcon />
       </a>
     );
@@ -37,7 +43,7 @@ export function SidebarClassificationHint({ revision, compact = false }: { revis
     <div className="sidebar-classify-hint">
       <p>{message}</p>
       <div className="sidebar-classify-actions">
-        <a className="button primary" href="#/import">
+        <a className="button primary" href="#/import" onClick={openReclassify}>
           再分類へ
         </a>
         <button type="button" className="button" onClick={() => void dismiss()}>
