@@ -1153,10 +1153,14 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       }
       assert.ok(rail().querySelector(".rail-status"));
       assert.ok(separator());
-      const wordmark = () => rail().querySelector(".brand .brand-wordmark");
-      assert.equal(wordmark().getAttribute("role"), "img");
-      assert.equal(wordmark().getAttribute("aria-label"), "VRCLibMan");
-      assert.equal(rail().querySelector(".brand svg.brand-mark")?.getAttribute("aria-hidden"), "true");
+      const head = () => rail().querySelector(".rail-head");
+      assert.equal(rail().querySelector(".brand"), null);
+      assert.equal(rail().querySelector(".brand-mark"), null);
+      assert.equal(rail().querySelector(".brand-wordmark"), null);
+      const searchInput = head().querySelector(".sidebar-search input");
+      assert.equal(searchInput?.getAttribute("aria-label"), "ライブラリ・設定を検索");
+      assert.equal(searchInput?.getAttribute("placeholder"), "検索");
+      assert.equal(head().querySelector("button.rail-toggle"), toggle());
 
       await click(toggle());
       await wait(() => rail().classList.contains("collapsed"));
@@ -1180,9 +1184,9 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       assert.equal(rail().querySelector('a[href="#/queue"]'), null);
       assert.equal(rail().querySelector(".rail-status"), null);
       assert.equal(separator(), null);
-      // The mark stays; the wordmark is hidden by CSS but keeps naming the app.
-      assert.ok(rail().querySelector(".brand svg.brand-mark"));
-      assert.equal(wordmark().getAttribute("aria-label"), "VRCLibMan");
+      assert.equal(rail().querySelector(".brand"), null);
+      assert.equal(head().querySelector(".sidebar-search"), null);
+      assert.equal(head().querySelector("button.rail-toggle"), toggle());
       // The genre column is separate from the rail and keeps working.
       assert.ok(document.querySelector('.genre-rail-nav a[href="#/assets"]'));
       await route("#/worlds");

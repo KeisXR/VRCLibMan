@@ -89,8 +89,8 @@ test("rail motion: the old fade mode is gone", () => {
 });
 
 test("rail motion: slide mode values are unchanged (C2)", () => {
-  assert.ok(css.includes(".app-shell[data-rail-motion] .rail:not(.collapsed) :is(.nav-label, .count, .brand-wordmark, .rail-status) {\n  animation: rail-label-in var(--motion-fast) var(--ease-out) var(--motion-delay) both;"));
-  assert.ok(css.includes(".app-shell[data-rail-motion] .rail.collapsed :is(.nav-icon, .brand-mark, .rail-toggle) {\n  animation: rail-icon-in var(--motion-fast) var(--ease-out) both;"));
+  assert.ok(css.includes(".app-shell[data-rail-motion] .rail:not(.collapsed) :is(.nav-label, .count, .sidebar-search, .rail-status) {\n  animation: rail-label-in var(--motion-fast) var(--ease-out) var(--motion-delay) both;"));
+  assert.ok(css.includes(".app-shell[data-rail-motion] .rail.collapsed :is(.nav-icon, .rail-toggle) {\n  animation: rail-icon-in var(--motion-fast) var(--ease-out) both;"));
   assert.ok(css.includes("@keyframes rail-label-in { from { opacity: 0; transform: translateX(-4px); } to { opacity: 1; transform: none; } }"));
   assert.ok(css.includes("@keyframes rail-icon-in { from { opacity: 0; } to { opacity: 1; } }"));
   assert.doesNotMatch(css, /\[data-rail-motion="slide"\][^{]*\.rail/);
