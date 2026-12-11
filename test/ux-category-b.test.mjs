@@ -132,11 +132,11 @@ test("B3: maintenance flows, knowledgeJump, and sidebar grouping are wired", asy
   assert.match(app, /collapsed \? navItems : navItems\.filter\(\(item\) => item\.icon !== "search"\)/);
 });
 
-test("B4: setup wizard orders storage before files and expands extension steps", async () => {
+test("B4: setup wizard runs three initial-setting steps before landing on ImportPage and expands extension steps", async () => {
   await withModules(["/src/pages/SetupWizard.tsx"], ({ SETUP_STEPS, setupStepLabel }) => {
-    assert.deepEqual([...SETUP_STEPS], ["extension", "library", "classify", "manual", "storage", "files", "presence"]);
-    assert.equal(setupStepLabel("storage"), "初回セットアップ · 5 / 7");
-    assert.equal(setupStepLabel("files"), "初回セットアップ · 6 / 7");
+    assert.deepEqual([...SETUP_STEPS], ["extension", "storage", "presence"]);
+    assert.equal(setupStepLabel("storage"), "初回セットアップ · 2 / 3");
+    assert.equal(setupStepLabel("presence"), "初回セットアップ · 3 / 3");
   });
 
   const boothSettings = readFileSync("src/components/BoothImportSettings.tsx", "utf8");

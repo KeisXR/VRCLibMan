@@ -74,7 +74,7 @@ namespace VRCLibMan.Editor
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
-            throw new BridgeException("VRCLibMan の設定で「Unity の中から使う」をオンにしてください。オンにしたあと、もう一度「読み直す」を押してください。");
+            throw new BridgeException("VRCLibMan の「設定 → Unity」で「Unity の中から使う」をオンにしてください。オンにしたあと、もう一度「読み直す」を押してください。");
         }
 
         /// POST して本文を返す。別のスレッドから呼ぶ（Unity の窓を止めない）。
@@ -101,7 +101,7 @@ namespace VRCLibMan.Editor
                 var body = Encoding.UTF8.GetString(ReadBytes(response));
                 var message = ErrorMessage(body);
                 throw new BridgeException(string.IsNullOrEmpty(message)
-                    ? "VRCLibMan が応答しません（" + (int)response.StatusCode + "）"
+                    ? "VRCLibMan が応答しません（エラー " + (int)response.StatusCode + "）"
                     : message);
             }
             catch (WebException)
@@ -189,7 +189,7 @@ namespace VRCLibMan.Editor
                 // 相手が本物か分からないので、本文の文は見せない。404 は VRCLibMan ではないか hello の無い古い版。
                 var status = (int)response.StatusCode;
                 response.Close();
-                if (status == 403) throw new BridgeException("VRCLibMan の設定で「Unity の中から使う」をオンにしてください。");
+                if (status == 403) throw new BridgeException("VRCLibMan の「設定 → Unity」で「Unity の中から使う」をオンにしてください。");
                 if (status == 429 || status == 503) throw new BridgeException("VRCLibMan が混み合っています。少し待ってから「読み直す」を押してください。");
                 throw new BridgeException(NotVrcLibMan);
             }

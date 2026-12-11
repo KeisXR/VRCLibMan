@@ -164,7 +164,7 @@ const SETTING_ENTRIES: AppSearchEntry[] = [
   setting("settings-unity", "settings-unity-bridge-folder", "エディタ拡張のフォルダ", ["ALCOM", "ユーザーパッケージ", "Unity 拡張", "フォルダを表示"], { requires: "unityBridge", fallback: "settings-unity-bridge" }),
   setting("settings-unity", "settings-unity-bridge-auto-thumb", "アップロード時にサムネイルを自動取得", ["サムネイル", "サムネ", "エディタ拡張", "アップロード", "プロジェクト"], { requires: "unityBridge", fallback: "settings-unity-bridge" }),
   setting("settings-unity", "settings-unity-bridge-code", "Unity 接続用のコード", ["接続用のコード", "作り直す", "トークン", "Unity 拡張"], { requires: "unityBridge", fallback: "settings-unity-bridge" }),
-  setting("settings-unity", "settings-unity-bridge-about", "Unity の窓でできること", ["エディタ拡張", "サムネを撮影", "Tools"], { requires: "unityBridge", fallback: "settings-unity-bridge" }),
+  setting("settings-unity", "settings-unity-bridge-about", "Unity の窓でできること", ["エディタ拡張", "サムネイルを撮影", "サムネを撮影", "Tools"], { requires: "unityBridge", fallback: "settings-unity-bridge" }),
   setting("settings-unity", "settings-unity-project-sync", "プロジェクト同期", ["同期", "Git", "Git LFS", "Forgejo", "試験的"]),
   setting("settings-ai-agent", "settings-ai-agent-enable", "AI エージェント連携", ["MCP", "Claude Code", "Cursor", "エージェント"]),
   setting("settings-ai-agent", "settings-ai-agent-permissions", "AI エージェントの権限", ["MCP", "権限", "許可", "制限"], { requires: "mcpEnabled", fallback: "settings-ai-agent" }),

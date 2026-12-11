@@ -46,7 +46,7 @@
         <section class="card" aria-labelledby="h-link">
           <h2 id="h-link" class="h">アプリとの接続</h2>
           <div class="setrow">
-            <label class="settext" for="token"><b>ペアリングコード</b><span class="note">アプリの「設定 → BOOTH」に出るコードです。コードを作り直したときは、ここも保存し直します。</span></label>
+            <label class="settext" for="token"><b>ペアリングコード</b><span class="note">アプリの「設定 → BOOTH」（拡張機能を選んでいるとき）やインポート画面の「管理・詳細」に出るコードです。コードを作り直したときは、ここも保存し直します。</span></label>
             <input id="token" class="field auto num" type="text" size="11" autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX" />
             <button id="save-token" class="btn secondary" type="button">接続する</button>
           </div>
@@ -67,7 +67,7 @@
             </select>
           </div>
           <div class="setrow">
-            <label class="settext" for="auto-purchase"><b>購入完了ページを自動で登録する</b><span class="note">本人が開いた購入完了ページの商品と注文番号だけを読み、アプリの分類待ちと購入履歴に入れます。購入履歴や注文詳細のページを開いたときも、そのページだけを送ります。</span></label>
+            <label class="settext" for="auto-purchase"><b>購入完了ページを自動で登録する</b><span class="note">本人が開いた購入完了ページの商品と注文番号だけを読み、アプリの未分類と購入履歴に入れます。購入履歴や注文詳細のページを開いたときも、そのページだけを送ります。</span></label>
             <input id="auto-purchase" class="switch" type="checkbox" />
           </div>
         </section>

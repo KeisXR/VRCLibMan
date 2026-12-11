@@ -431,7 +431,7 @@ async function startJob(message) {
       job.products = dedupe(await readTabProducts(tab.id));
       if (job.products.length === 0) throw new Error("このページから商品を見つけられませんでした");
     } else if (kind === "library-new" || kind === "purchases") {
-      if (!shared.isPaired(stored)) throw new Error("この操作にはアプリとの接続が必要です。設定でペアリングコードを保存してください");
+      if (!shared.isPaired(stored)) throw new Error("この操作にはアプリとの接続が必要です。ポップアップまたは設定でペアリングコードを保存してください");
       const status = await ensureApp();
       if (!reachable(status)) throw connectError(status);
       if (kind === "library-new") {
@@ -537,7 +537,7 @@ async function deliver(products, source, { complete = false } = {}) {
     }
   }
   await saveJson(payload);
-  return { text: "アプリに接続できませんでした。商品情報をファイルに保存したので、アプリのインポート画面へドロップしてください", saved: true };
+  return { text: "アプリに接続できませんでした。商品情報をファイルに保存したので、アプリのインポート画面（「管理・詳細」タブの「JSON ファイルから読み込む」）へドロップしてください", saved: true };
 }
 
 async function onResult(message) {
@@ -606,7 +606,7 @@ async function importSelected(tabId, pick) {
   const tab = await chrome.tabs.get(tabId);
   if (!companion.boothUrl(tab.url)) throw new Error("BOOTHのページを開いてください");
   const stored = await settings();
-  if (!shared.isPaired(stored)) throw new Error("拡張の設定でペアリングコードを保存してください");
+  if (!shared.isPaired(stored)) throw new Error("拡張機能のポップアップまたは設定でペアリングコードを保存してください");
   const response = await chrome.tabs.sendMessage(tabId, { type: "extract-page" });
   const product = pick(response?.products);
   if (!product) throw new Error("どの商品のファイルか確かめられません。ページを再読み込みしてください");

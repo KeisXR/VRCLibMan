@@ -341,7 +341,7 @@ pub(crate) fn gate(
     if !token_ok(expected) || !constant_eq(provided.as_bytes(), expected.as_bytes()) {
         return Err((
             401,
-            "認証コードが違います。VRCLibMan の設定で AI エージェント連携を確かめてください",
+            "接続用のコードが違います。VRCLibMan の「設定 → AI エージェント」を確かめてください",
         ));
     }
     let path = path.split('?').next().unwrap_or("");

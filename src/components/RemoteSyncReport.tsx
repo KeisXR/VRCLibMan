@@ -73,14 +73,14 @@ export function RemoteSyncReport({
             {status.sourceMissingFiles.map((file) => <li key={file}>{file}</li>)}
           </ul>
           {more(status.sourceMissing, status.sourceMissingFiles.length) && <p className="meta">{more(status.sourceMissing, status.sourceMissingFiles.length)}</p>}
-          <p className="meta">移動や名前の変更をした場合は、ライブラリを調べ直すか、インポート画面の「手元のファイル」で登録し直してください。</p>
+          <p className="meta">移動や名前の変更をした場合は、保存先フォルダをスキャンし直すか、インポート画面の「PC のファイルを結び付ける」で登録し直してください。</p>
           <div className="row-actions">
             <button
               className="button secondary"
               type="button"
               onClick={() => openPageSection("#/import", "import-existing-files")}
             >
-              インポートの「手元のファイル」へ
+              インポートの「PC のファイルを結び付ける」へ
             </button>
           </div>
         </details>

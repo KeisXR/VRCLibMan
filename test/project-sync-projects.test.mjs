@@ -172,7 +172,7 @@ test("the list shows rows, live states, and what each row can do; a conflict off
   assert.equal(document.querySelectorAll("#project-sync-projects > .project-sync-row").length, rows.length);
   assert.match(document.querySelector("#project-sync-status").textContent, /同期オン 1 件。状態を確認しています/);
   assert.equal(document.querySelector("#project-sync-status").getAttribute("role"), "status");
-  assert.match(document.querySelector("#project-sync-unity-note").textContent, /既存の「Unityで開く」.*開く前に同期しません/);
+  assert.match(document.querySelector("#project-sync-unity-note").textContent, /プロジェクト画面の「開く」.*開く前に同期しません/);
 
   const my = a.rowOf("MyWorld");
   assert.equal(my.querySelector(".project-sync-state").textContent, "同期済み");

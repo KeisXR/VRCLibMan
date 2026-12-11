@@ -351,7 +351,7 @@ export function KnowledgeEditor({ knowledge, onChanged, notify, fail, onDirtyCha
 
   async function removeBody() {
     if (!body.id) return;
-    if (!await confirmAction("素体「" + bodyBase.displayName + "」を削除します。この素体に入っているアバターは素体なしになり、共通素体を通した衣装の表示が無くなります。初期データの素体は「デバッグ → 初期データを追加」で戻せます。続けますか？")) return;
+    if (!await confirmAction("素体「" + bodyBase.displayName + "」を削除します。この素体に入っているアバターは素体なしになり、共通素体を通した衣装の表示が無くなります。初期データの素体は「設定 → アプリ情報 → デバッグ・メンテナンス」の「初期データを追加」で戻せます。続けますか？")) return;
     void run(async () => {
       await api.deleteBaseBody(body.id);
       setBody(NEW_BODY);

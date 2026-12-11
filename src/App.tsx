@@ -26,7 +26,7 @@ import { AvatarGenreProvider } from "./avatarGenreContext";
 import { ResizeSeparator } from "./components/ResizeSeparator";
 import { GenreBrowseProvider } from "./genreBrowseContext";
 import { useAppLayout } from "./useAppLayout";
-import { openSettingsSection, scrollToAnchor } from "./anchorScroll";
+import { openPageSection, openSettingsSection } from "./anchorScroll";
 import { UI_GENRE_WIDTH, UI_RAIL_COLLAPSED_WIDTH, UI_RAIL_WIDTH, UI_SEPARATOR_PX } from "./uiLayout";
 import { AppUpdaterProvider, useStartupUpdateCheck } from "./useAppUpdater";
 import { SidebarAssetUpdateButton, useSidebarAssetUpdate } from "./components/SidebarAssetUpdateButton";
@@ -231,9 +231,7 @@ export default function App() {
   const accountReload = useRef<() => void>(() => {});
   const accountGeneration = useRef(0);
   const [setupComplete, setSetupComplete] = useState<boolean | null>(null);
-  const [setupGuided, setSetupGuided] = useState(false);
-  const handleSetupModalChange = useCallback((modal: boolean) => setSetupGuided(!modal), []);
-  const setupBlocking = setupComplete === false && !setupGuided;
+  const setupBlocking = setupComplete === false;
   const [checkUpdateOnStartup, setCheckUpdateOnStartup] = useState(false);
   const route = useMemo(() => parseRoute(hash), [hash]);
   // 拡張の「アプリで開く」で、表示中と同じ行き先がもう一度届いた回数。同じ商品の分類編集を開き直すのに使う。
@@ -316,7 +314,7 @@ export default function App() {
       } else if (event.key === ",") {
         event.preventDefault();
         if (parseRoute(window.location.hash).page !== "settings") {
-          openSettingsSection("settings-library");
+          openSettingsSection("settings-general");
         }
       }
     };
@@ -635,11 +633,13 @@ export default function App() {
     void api.stats().then(
       (latest) => {
         const landing = setupLanding(latest, classificationRunning(progressRef.current));
-        window.location.hash = landing.hash;
-        if (landing.section) scrollToAnchor(landing.section);
+        if (landing.section) openPageSection(landing.hash, landing.section);
+        else window.location.hash = landing.hash;
         notify(landing.message, undefined, { persist: true });
       },
-      () => undefined,
+      () => {
+        window.location.hash = "#/import";
+      },
     );
   }, [refresh, notify]);
 
@@ -664,10 +664,7 @@ export default function App() {
           onRefresh={refresh}
           onDone={finishSetup}
           onDismiss={dismissSetup}
-          onModalChange={handleSetupModalChange}
           stats={stats}
-          progress={progressBoard}
-          railInset={railInset}
         />
       )}
       <div
@@ -838,7 +835,7 @@ export default function App() {
             {mainPane}
           </AvatarGenreProvider>
         ) : settingsColumn ? (
-          <SettingsNavProvider bar={layout.genreBar} subpageCategory={route.id === "agent-permissions" ? "settings-unity" : undefined}>
+          <SettingsNavProvider bar={layout.genreBar} subpageCategory={route.id === "agent-permissions" ? "settings-ai-agent" : undefined}>
             {layout.genreVisible && (
               <SettingsRail collapsed={layout.genreCollapsed} onToggle={toggleGenre} />
             )}

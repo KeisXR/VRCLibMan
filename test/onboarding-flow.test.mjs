@@ -35,24 +35,13 @@ test("finishing setup lands on the screen that fits the library", async () => {
   });
 });
 
-test("the guide stops short of a right panel that reaches its height", async () => {
-  await withModules(["/src/pages/SetupWizard.tsx"], ({ guideRightClearance }) => {
-    const docked = { left: 974, top: 0, width: 306, height: 800 };
-    assert.equal(guideRightClearance(1280, [docked], 600), 306);
-    // 浮かせた小さいパネルが上だけにあるなら、下端の案内は避けなくてよい。
-    assert.equal(guideRightClearance(900, [{ left: 568, top: 12, width: 320, height: 136 }], 500), 0);
-    assert.equal(guideRightClearance(900, [{ left: 468, top: 12, width: 420, height: 616 }], 500), 432);
-    assert.equal(guideRightClearance(1280, [{ left: 0, top: 0, width: 0, height: 0 }], 600), 0, "a closed panel takes no room");
-    assert.equal(guideRightClearance(1280, [], 600), 0);
-  });
-});
-
-test("guide styles keep the sidebar clear at every window size", () => {
+test("setup intro introduces the three-step flow without a floating guide bar", () => {
+  const wizard = readFileSync("src/pages/SetupWizard.tsx", "utf8");
+  assert.match(wizard, /setup-flow-grid/);
+  assert.doesNotMatch(wizard, /setup-guide/, "floating guide is replaced by ImportPage first-run steps");
   const css = readFileSync("src/styles.css", "utf8");
-  const rule = css.slice(css.indexOf(".setup-guide {"), css.indexOf("}", css.indexOf(".setup-guide {")));
-  assert.match(rule, /left:\s*max\(12px,\s*min\(calc\(var\(--guide-left/, "the guide starts right of the sidebar");
-  assert.match(rule, /right:\s*calc\(var\(--guide-right/, "the guide ends before the right panel");
-  assert.doesNotMatch(css, /\.setup-guide\.compact\s*\{/, "no separate placement for small windows");
+  assert.match(css, /\.setup-flow-grid\s*\{/);
+  assert.doesNotMatch(css, /\.setup-guide\s*\{/);
 });
 
 test("a card download explains missing settings instead of failing", async () => {
@@ -68,11 +57,13 @@ test("a card download explains missing settings instead of failing", async () =>
 test("a heading anchor scrolls its whole card into view", async () => {
   await withModules(["/src/anchorScroll.ts"], ({ anchorTarget }) => {
     const { document } = parseHTML(
-      '<main><section class="settings-section" id="settings-library"><header><h2 id="import-booth">1</h2></header><div id="settings-app-update"></div></section></main>',
+      '<main><section class="settings-section" id="settings-library"><header><h2 id="settings-head">1</h2></header><div id="settings-app-update"></div></section><section class="import-card"><h2 id="import-booth">BOOTH</h2></section></main>',
     );
-    const card = document.querySelector("section");
-    assert.equal(anchorTarget(document.getElementById("import-booth")), card, "the card top is not cut off");
-    assert.equal(anchorTarget(card), card);
+    const settingsCard = document.querySelector(".settings-section");
+    const importCard = document.querySelector(".import-card");
+    assert.equal(anchorTarget(document.getElementById("settings-head")), settingsCard, "settings card top is not cut off");
+    assert.equal(anchorTarget(document.getElementById("import-booth")), importCard, "import card top is not cut off");
+    assert.equal(anchorTarget(settingsCard), settingsCard);
     assert.equal(anchorTarget(document.getElementById("settings-app-update")).id, "settings-app-update", "a block inside a card stays itself");
   });
 });

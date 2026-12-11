@@ -343,7 +343,7 @@ pub(crate) fn status(app: &AppHandle, on: bool, auto_thumb: bool) -> UnityBridge
 pub(crate) fn manifest_file_reference(package_dir: &Path) -> Result<String, String> {
     let raw = package_dir
         .to_str()
-        .ok_or_else(|| "エディタ拡張のフォルダを文字にできません".to_string())?;
+        .ok_or_else(|| "エディタ拡張のフォルダのパスを読み取れませんでした".to_string())?;
     let cleaned = raw
         .strip_prefix(r"\\?\UNC\")
         .map(|rest| format!("//{rest}"))
@@ -479,7 +479,7 @@ pub(crate) fn gate(
     if !token_ok(expected) || !constant_eq(provided.as_bytes(), expected.as_bytes()) {
         return Err((
             401,
-            "認証コードが違います。VRCLibMan の設定で「Unity の中から使う」を確かめてください",
+            "接続用のコードが違います。VRCLibMan の「設定 → Unity → Unity の中から使う」を確かめてください",
         ));
     }
     route(path.split('?').next().unwrap_or("")).ok_or((
@@ -506,7 +506,7 @@ pub(crate) fn hello_gate(
     if !enabled {
         return Err((
             403,
-            "VRCLibMan の設定で「Unity の中から使う」をオンにしてください",
+            "VRCLibMan の「設定 → Unity」で「Unity の中から使う」をオンにしてください",
         ));
     }
     Ok(())
@@ -641,7 +641,7 @@ fn find_project_in(
         .ok_or_else(|| {
             (
                 404,
-                "このプロジェクトは VRCLibMan のプロジェクトの一覧にありません。ALCOM に登録するか、VRCLibMan の「プロジェクト」で足してください"
+                "このプロジェクトは VRCLibMan のプロジェクトの一覧にありません。ALCOM に登録するか、VRCLibMan の「プロジェクト」の「フォルダを選んで追加」から追加してください"
                     .to_string(),
             )
         })

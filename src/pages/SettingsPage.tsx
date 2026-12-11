@@ -266,7 +266,7 @@ export function SettingsPage() {
   }
 
   async function refreshCatalog() {
-    setStatus("プロファイル一覧を取得中");
+    setStatus("対応表を更新中");
     try {
       const report = await api.refreshAvatarCatalog();
       notify(`対応表を更新しました。新しく ${report.added} 件、合計 ${report.total} 件です`);
@@ -336,7 +336,7 @@ export function SettingsPage() {
       <div className="page-head">
         <div>
           <h1>設定</h1>
-          <p>一般設定は自動保存されます。対応表は、項目ごとの印（保存で確定・すぐ保存）のとおりに保存します。</p>
+          <p>ほとんどの設定は自動保存されます。対応表は、項目ごとの印（保存で確定・すぐ保存）のとおりに保存します。</p>
         </div>
         {saveStateNode}
       </div>
