@@ -633,25 +633,27 @@ test('a 401 on a key-bearing request after a good hello drops the key and asks f
   assert.equal(w.all.length,count,'nothing is sent without a key or a code');
 });
 
-test('a verified listener is trusted for a few seconds only, and any failure forgets it',async()=>{
+test('a verified listener is trusted for a few seconds only, and a network error forgets it',async()=>{
   const w=worker({},[],{app:{'/product-status':()=>({products:[]})}});
   await w.message({type:'product-status',ids:['123456']});
   await w.message({type:'product-status',ids:['123456']});
   const hellos=()=>w.all.filter(row=>row.path==='/extension/hello');
   assert.equal(hellos().length,1,'reused within a few seconds');
-  w.status(500);
-  await w.message({type:'product-status',ids:['123456']});
+  for(const code of [404,500]){
+    w.status(code);
+    await w.message({type:'product-status',ids:['123456']});
+  }
   w.status(200);
   await w.message({type:'product-status',ids:['123456']});
-  assert.equal(hellos().length,2,'a non-2xx answer forgets the verification');
-  const nonces=hellos().map(row=>row.body.nonce);
-  assert.ok(nonces.every(nonce=>/^[0-9a-f]{64}$/.test(nonce)));
-  assert.notEqual(nonces[0],nonces[1],'each hello has a fresh nonce');
+  assert.equal(hellos().length,1,'an error answer from the verified listener keeps the verification');
   w.offline();
   await w.message({type:'product-status',ids:['123456']});
   w.online();
   await w.message({type:'product-status',ids:['123456']});
-  assert.equal(hellos().length,3,'a network error forgets it too');
+  assert.equal(hellos().length,2,'a network error forgets it');
+  const nonces=hellos().map(row=>row.body.nonce);
+  assert.ok(nonces.every(nonce=>/^[0-9a-f]{64}$/.test(nonce)));
+  assert.notEqual(nonces[0],nonces[1],'each hello has a fresh nonce');
   // The cache itself expires.
   let now=1000;
   let calls=0;

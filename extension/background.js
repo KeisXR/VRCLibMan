@@ -132,10 +132,11 @@ async function dropKey(key) {
   if (stored.extensionKey === key) await chrome.storage.local.set({ extensionKey: "", connectionId: "" });
 }
 
-// 鍵を付けた要求が失敗したら、確かめた結果は使わない。
+// 鍵を付けた要求がつながらなかったか 401 なら、確かめた結果は使わない。確かめた相手が答えた 404 などでは
+// 捨てない（捨てると要求のたびに hello が飛び、受信口の hello の上限に当たる）。
 async function afterKeyRequest(auth, status) {
-  if (!auth.key || (status !== null && status >= 200 && status < 300)) return;
-  verifier.forget();
+  if (!auth.key) return;
+  if (status === null) verifier.forget();
   if (status === 401) await dropKey(auth.token);
 }
 

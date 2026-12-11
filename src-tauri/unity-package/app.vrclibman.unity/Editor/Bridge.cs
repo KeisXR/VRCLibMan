@@ -95,7 +95,9 @@ namespace VRCLibMan.Editor
             }
             catch (WebException error) when (error.Response is HttpWebResponse response)
             {
-                Forget();
+                // 確かめた相手が答えた 404 などは確かめ直さない（サムネイルの無い商品が続くと hello の上限に当たる）。
+                // 401 はコードが作り直されたということなので、次は確かめ直す。
+                if (response.StatusCode == HttpStatusCode.Unauthorized) Forget();
                 var body = Encoding.UTF8.GetString(ReadBytes(response));
                 var message = ErrorMessage(body);
                 throw new BridgeException(string.IsNullOrEmpty(message)
@@ -141,7 +143,7 @@ namespace VRCLibMan.Editor
         // ---- 受信口が本物であることの確かめ（アプリの local_import.rs の hello、mcp_api::server_proof） ----
         // アプリが止まっている間は、別のプロセスが 17321 番を先に開けられる。コードを送る前に新しい乱数（nonce）を
         // /unity/hello へ送り、HMAC-SHA256(鍵 = コードの文字列, 文 = ラベル || nonce) が返るときだけコードを送る。
-        // 確かめた結果は VerifyWindowMs の間だけ使い、どの失敗（接続できない・HTTP のエラー）でも捨てる。
+        // 確かめた結果は VerifyWindowMs の間だけ使い、接続できないときと 401 のときに捨てる（相手が答えた 404 などでは捨てない）。
         // ドメインの読み直しでも static が初期化されるので確かめ直す。
 
         const string HelloUrl = "http://127.0.0.1:17321/unity/hello";

@@ -79,7 +79,8 @@
         return { url: null, retryable: true };
       }
       if (!response.ok) {
-        onFailed?.();
+        // 404（サムネイルの無い商品）などは確かめた相手の答えなので、確かめ直さない。401 だけ確かめ直す。
+        if (response.status === 401) onFailed?.();
         return { url: null, retryable: response.status !== 404 };
       }
       const blob = await response.blob().catch(() => null);
