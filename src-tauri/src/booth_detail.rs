@@ -222,14 +222,16 @@ pub(crate) async fn fetch_item_document(
         let status = response.status();
         last_status = Some(status.as_u16());
         if is_redirect(status) {
-            let location = response
+            let Some(location) = response
                 .headers()
                 .get(LOCATION)
                 .and_then(|value| value.to_str().ok())
-                .ok_or_else(|| "商品情報を確認できません".to_string())?;
-            let joined = current
-                .join(location)
-                .map_err(|_| "商品情報を確認できません".to_string())?;
+            else {
+                return Ok((last_status, ItemDocument::Again));
+            };
+            let Ok(joined) = current.join(location) else {
+                return Ok((last_status, ItemDocument::Again));
+            };
             if age_gate_url(&joined) {
                 return Ok((last_status, ItemDocument::AgeGate));
             }

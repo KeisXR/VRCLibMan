@@ -103,7 +103,7 @@ async function refreshConnection() {
 }
 
 async function readPage() {
-  if (!state.tab?.id || !["item", "library"].includes(state.kind)) return;
+  if (!state.tab?.id || !shared.readsProducts(state.kind)) return;
   try {
     const response = await chrome.tabs.sendMessage(state.tab.id, { type: "extract-page" });
     state.products = Array.isArray(response?.products) ? response.products : [];
@@ -118,7 +118,7 @@ async function readPage() {
 }
 
 async function refreshStatuses() {
-  if (!["item", "library"].includes(state.kind) || !state.products?.length || !link().reachable) return;
+  if (!shared.readsProducts(state.kind) || !state.products?.length || !link().reachable) return;
   const ids = [...new Set(state.products.map((product) => String(product.boothId)))].slice(0, 100);
   const result = await send({ type: "product-status", ids });
   if (Array.isArray(result?.products)) {
@@ -141,6 +141,17 @@ async function startJob(kind) {
   state.busy = false;
   if (result?.error) say(result.error, "warn");
   else render();
+}
+
+// 開いているページだけで済む操作（この注文だけを送る、この購入を登録）。
+async function manual(type) {
+  if (state.busy) return null;
+  state.busy = true;
+  say("送っています…");
+  const result = await send({ type, tabId: state.tab?.id });
+  state.busy = false;
+  say(result?.ok ? result.text || "送りました" : result?.error || "送れませんでした", result?.ok ? "good" : "warn");
+  return result;
 }
 
 function openUrl(url) {
@@ -221,6 +232,7 @@ function reloadPage() {
 // カードは pagecards.js（サイドパネルと共通）。ここは操作の渡し方だけを決める。
 const act = {
   startJob,
+  manual,
   send,
   say,
   openUrl,
@@ -233,7 +245,7 @@ const act = {
 const ROUTE_HINT = "下の「ダウンロードを自動整理」をオンにすると、ここから取得できます。";
 
 function jsonButton() {
-  if (!["item", "library"].includes(state.kind) || !state.products?.length) return null;
+  if (!shared.readsProducts(state.kind) || !state.products?.length) return null;
   return h("button", {
     class: "btn secondary block",
     type: "button",
@@ -266,13 +278,14 @@ function render() {
     if (running()) parts.push(jobCard());
     else if (state.kind === "item") parts.push(cards.itemCard(state, act, cards.purchaseLines(state, act)));
     else if (state.kind === "library") parts.push(cards.libraryCard(state, act, cards.pageCountLine(state)));
-    else if (state.kind === "orders") parts.push(cards.ordersCard(state, act));
+    else if (shared.isOrdersKind(state.kind)) parts.push(cards.ordersCard(state, act));
+    else if (state.kind === "checkout") parts.push(cards.checkoutCard(state, act));
     else parts.push(cards.otherCard(state, act));
     // ペアリング済みでもアプリ未起動（オフライン）のときは、8 秒待たずにすぐ JSON 保存できる。
     if (!running() && state.connection !== undefined && !status.reachable) {
       parts.push(jsonButton());
     }
-    if (state.kind === "item") parts.push(cards.filesCard(state, act, ROUTE_HINT));
+    if (state.kind === "item" || state.kind === "order-detail") parts.push(cards.filesCard(state, act, ROUTE_HINT));
   }
   main.replaceChildren(...parts.filter(Boolean));
   const nextFiles = main.querySelector(".files");

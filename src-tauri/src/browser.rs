@@ -74,17 +74,64 @@ pub fn library_page_for_import(href: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 年齢確認のページか。`r18` / `r-18` は区切り文字に挟まれたときだけ見る（`hair18` などは対象外）。
 fn is_age_gate(path: &str, query: &str) -> bool {
-    let haystack = format!("{path}?{query}");
-    [
-        "age_verification",
-        "age-verification",
-        "age_check",
-        "r18",
-        "r-18",
-    ]
-    .iter()
-    .any(|token| haystack.contains(token))
+    library_walk::is_age_gate(path, query)
+}
+
+/// 内蔵ブラウザの「このページをインポート」で読めるページの種類。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImportPageKind {
+    /// ライブラリ、ギフト、無料ダウンロード（`library_page_for_import`）。
+    Library,
+    /// BOOTH の商品ページ 1 件（`booth.pm/{lang}/items/{id}` か `{shop}.booth.pm/items/{id}`）。
+    Item,
+}
+
+/// 商品ページとして読まない BOOTH のホスト。ログイン・購入・ショップ管理の画面。
+const NOT_ITEM_HOSTS: [&str; 3] = ["accounts.booth.pm", "checkout.booth.pm", "manage.booth.pm"];
+
+fn is_item_path(path: &str) -> bool {
+    let path = path.strip_suffix('/').unwrap_or(path);
+    let rest = path.strip_prefix('/').unwrap_or("");
+    let mut parts: Vec<&str> = rest.split('/').collect();
+    if parts.len() == 3 && ["ja", "en", "ko", "zh-cn", "zh-tw"].contains(&parts[0]) {
+        parts.remove(0);
+    }
+    parts.len() == 2
+        && parts[0] == "items"
+        && (4..=12).contains(&parts[1].len())
+        && parts[1].bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// 今開いているページをインポートできるか。ライブラリのページか、BOOTH の商品ページ 1 件だけ。
+/// 年齢確認、http、ログイン・購入・管理の画面、BOOTH 以外は断る。
+pub fn page_for_import(href: &str) -> Result<ImportPageKind, String> {
+    if library_page_for_import(href).is_ok() {
+        return Ok(ImportPageKind::Library);
+    }
+    let url = Url::parse(href).map_err(|_| "ページのURLを読めません".to_string())?;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+    {
+        return Err("https の BOOTH のページだけインポートします".into());
+    }
+    let path = url.path().to_ascii_lowercase();
+    let query = url.query().unwrap_or("").to_ascii_lowercase();
+    if is_age_gate(&path, &query) {
+        return Err(
+            "年齢確認は自動では通過しません。自分でページを開いてから、もう一度インポートしてください"
+                .into(),
+        );
+    }
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    let booth = host == "booth.pm" || host.ends_with(".booth.pm");
+    if !booth || NOT_ITEM_HOSTS.contains(&host.as_str()) || !is_item_path(&path) {
+        return Err("BOOTH のライブラリか商品ページを開いてからインポートしてください".into());
+    }
+    Ok(ImportPageKind::Item)
 }
 
 pub fn page_script() -> String {
@@ -347,15 +394,22 @@ pub fn browse_history(app: &AppHandle, forward: bool) -> Result<(), String> {
     crate::browser_surface::history(app, forward)
 }
 
+/// 「このページをインポート」の結果。`detail_ids` は、取り込んだ商品のうち公開情報（カテゴリとタグ）が
+/// まだ無いもの。年齢制限の商品と除外中の商品は入らない。
+pub struct PageImport {
+    pub report: ImportReport,
+    pub detail_ids: Vec<String>,
+}
+
 pub fn import_current_page(
     app: &AppHandle,
     caller: &str,
     tab_id: Option<String>,
-) -> Result<ImportReport, String> {
+) -> Result<PageImport, String> {
     // ページの結果を待つ間、UI スレッドを止めない。待ちはコマンド側の spawn_blocking に置く。
     let result = import_current_page_inner(app, caller, tab_id);
     match &result {
-        Ok(report) => browser_log(
+        Ok(PageImport { report, .. }) => browser_log(
             app,
             &format!(
                 "インポート完了 追加 {} 更新 {} ダウンロード {}",
@@ -371,7 +425,7 @@ fn import_current_page_inner(
     app: &AppHandle,
     caller: &str,
     tab_id: Option<String>,
-) -> Result<ImportReport, String> {
+) -> Result<PageImport, String> {
     browser_enabled(app)?;
     if library_walk_running() {
         return Err(walk_busy_message().into());
@@ -382,7 +436,7 @@ fn import_current_page_inner(
         .get_webview(&tab_id)
         .ok_or_else(|| "選択中のタブが見つかりません".to_string())?;
     let current_url = crate::browser_url::current_url(&window)?;
-    library_page_for_import(current_url.as_str())?;
+    let kind = page_for_import(current_url.as_str())?;
     let (sender, receiver) = std::sync::mpsc::channel();
     window
         .eval_with_callback(page_script(), move |result| {
@@ -396,10 +450,13 @@ fn import_current_page_inner(
     if let Ok(url) = Url::parse(&href) {
         browser_log(app, &format!("インポート対象 {}", public_url(&url)));
     }
-    library_page_for_import(&href)?;
+    if page_for_import(&href)? != kind {
+        return Err("読み取り中にページが変わりました。もう一度インポートしてください".into());
+    }
     if crate::browser_url::current_url(&window)?.as_str() != href {
         return Err("読み取り中にページが変わりました。もう一度インポートしてください".into());
     }
+    let page_ids = page_product_ids(&products);
     let state = app.state::<crate::AppState>();
     let mut connection = state
         .db
@@ -407,7 +464,171 @@ fn import_current_page_inner(
         .map_err(|_| "データベースをロックできません".to_string())?;
     let report = db::import_export_json(&mut connection, &export_json(products))?;
     let _ = crate::integration::record_import(&connection, "browser", &report);
-    Ok(report)
+    // 公開情報が未取得の商品は、ロックを放したあとで 1 件ずつ確かめる（`fill_page_details_later`）。
+    let detail_ids = db::products_needing_booth_detail(&connection)?
+        .into_iter()
+        .filter(|id| page_ids.contains(id))
+        .collect();
+    drop(connection);
+    Ok(PageImport { report, detail_ids })
+}
+
+/// ページから読んだ商品の ID。数字だけのものに限る。
+fn page_product_ids(products: &serde_json::Value) -> HashSet<String> {
+    products
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|product| match product.get("boothId") {
+            Some(serde_json::Value::String(id)) => Some(id.trim().to_string()),
+            Some(serde_json::Value::Number(number)) => number.as_u64().map(|n| n.to_string()),
+            _ => None,
+        })
+        .filter(|id| crate::library_files::valid_booth_id(id))
+        .collect()
+}
+
+static PAGE_DETAIL_QUEUE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static PAGE_DETAIL_RUNNING: AtomicBool = AtomicBool::new(false);
+static PAGE_DETAIL_CLASSIFY: AtomicBool = AtomicBool::new(false);
+/// 公開 JSON を最後に頼んだ時刻。全取得の確認と「このページをインポート」の確認で共有し、
+/// どちらからでも `library_walk::detail_pause`（3 秒以上）をあけ、並べて送らない。
+static PUBLIC_TURN: tokio::sync::Mutex<Option<std::time::Instant>> =
+    tokio::sync::Mutex::const_new(None);
+
+/// 前の公開 JSON の要求から `pause` 以上あくまで待つ。待つ間は DB のロックを持たない。
+async fn public_turn(pause: Duration) {
+    let mut last = PUBLIC_TURN.lock().await;
+    if let Some(at) = *last {
+        let elapsed = at.elapsed();
+        if elapsed < pause {
+            tokio::time::sleep(pause - elapsed).await;
+        }
+    }
+    *last = Some(std::time::Instant::now());
+}
+
+/// 「このページをインポート」で取り込んだ商品の公開情報（カテゴリとタグ）を、裏で 1 件ずつ確かめる。
+/// クッキーは送らず、年齢制限の商品は本文を残さない（`booth_detail`）。429 / 503 と通信の失敗では止め、
+/// 読み残しは次の全取得で埋まる。全取得が始まったら、確認は全取得の側に任せる。
+/// `classify` のときは、確認を終えたあとで未分類の分類を頼む。
+pub(crate) fn fill_page_details_later(app: &AppHandle, ids: Vec<String>, classify: bool) {
+    if classify {
+        PAGE_DETAIL_CLASSIFY.store(true, Ordering::SeqCst);
+    }
+    if let Ok(mut queue) = PAGE_DETAIL_QUEUE.lock() {
+        for id in ids {
+            if !queue.contains(&id) {
+                queue.push(id);
+            }
+        }
+    }
+    if PAGE_DETAIL_RUNNING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let completed_here = loop {
+            drain_page_details(&app).await;
+            PAGE_DETAIL_RUNNING.store(false, Ordering::SeqCst);
+            let more = PAGE_DETAIL_QUEUE
+                .lock()
+                .map(|queue| !queue.is_empty())
+                .unwrap_or(false);
+            if !more {
+                break true;
+            }
+            if PAGE_DETAIL_RUNNING.swap(true, Ordering::SeqCst) {
+                break false;
+            }
+        };
+        if completed_here && PAGE_DETAIL_CLASSIFY.swap(false, Ordering::SeqCst) {
+            crate::auto_classify::request(&app);
+        }
+    });
+}
+
+fn clear_page_detail_queue() {
+    if let Ok(mut queue) = PAGE_DETAIL_QUEUE.lock() {
+        queue.clear();
+    }
+}
+
+async fn drain_page_details(app: &AppHandle) {
+    let pause = match with_db(app, |connection| {
+        Ok(library_walk::detail_pause(Duration::from_millis(
+            db::booth_page_interval_ms(connection)?,
+        )))
+    })
+    .await
+    {
+        Ok(pause) => pause,
+        Err(_) => {
+            clear_page_detail_queue();
+            return;
+        }
+    };
+    loop {
+        if library_walk_running() {
+            clear_page_detail_queue();
+            return;
+        }
+        let next = PAGE_DETAIL_QUEUE.lock().ok().and_then(|mut queue| {
+            if queue.is_empty() {
+                None
+            } else {
+                Some(queue.remove(0))
+            }
+        });
+        let Some(booth_id) = next else {
+            return;
+        };
+        let wanted = booth_id.clone();
+        let needed = with_db(app, move |connection| {
+            Ok(db::products_needing_booth_detail(connection)?.contains(&wanted))
+        })
+        .await
+        .unwrap_or(false);
+        if !needed {
+            continue;
+        }
+        public_turn(pause).await;
+        if library_walk_running() {
+            clear_page_detail_queue();
+            return;
+        }
+        let interval_ms = pause.as_millis() as u64;
+        let outcome = match crate::booth_detail::fetch_public_item(&booth_id).await {
+            Ok(fetched) => {
+                browser_log(
+                    app,
+                    &crate::booth_detail::detail_log_line(
+                        &booth_id,
+                        fetched.http_status,
+                        &fetched.outcome,
+                        interval_ms,
+                    ),
+                );
+                fetched.outcome
+            }
+            Err(_) => {
+                browser_log(app, "商品情報の確認を中断しました");
+                clear_page_detail_queue();
+                return;
+            }
+        };
+        let stored_id = booth_id.clone();
+        let stop = with_db(app, move |connection| {
+            db::store_booth_detail(connection, &stored_id, &outcome)
+        })
+        .await;
+        let _ = app.emit("library-changed", ());
+        if !matches!(stop, Ok(false)) {
+            browser_log(app, "商品情報の確認を中断しました");
+            clear_page_detail_queue();
+            return;
+        }
+    }
 }
 
 pub fn close_browser(app: &AppHandle) -> Result<(), String> {
@@ -1454,7 +1675,7 @@ fn walk_page_script() -> String {
     let mut script = String::from("(function () {\n  try {\n");
     script.push_str(EXTRACT_JS);
     script.push_str(
-        "\n    var href = String(location.href || \"\");\n    var products = globalThis.VrcLibManExtract.extractPage(document, href);\n    var lastPage = globalThis.VrcLibManExtract.libraryLastPage(document, href);\n    return { ok: true, href: href, products: products, lastPage: lastPage };\n  } catch (error) {\n    return { ok: false, error: String(error && error.message ? error.message : error) };\n  }\n})()",
+        "\n    var href = String(location.href || \"\");\n    var products = globalThis.VrcLibManExtract.extractPage(document, href);\n    var info = globalThis.VrcLibManExtract.libraryLastPageInfo ? globalThis.VrcLibManExtract.libraryLastPageInfo(document, href) : { lastPage: globalThis.VrcLibManExtract.libraryLastPage(document, href), truncated: false };\n    return { ok: true, href: href, products: products, lastPage: info.lastPage, truncated: Boolean(info.truncated) };\n  } catch (error) {\n    return { ok: false, error: String(error && error.message ? error.message : error) };\n  }\n})()",
     );
     script
 }
@@ -1499,11 +1720,17 @@ fn parse_walk_snapshot(raw: &str) -> Result<PageSnapshot, String> {
     let last_page = value
         .get("lastPage")
         .and_then(|item| item.as_u64())
-        .unwrap_or(1) as u32;
+        .unwrap_or(1)
+        .min(u64::from(u32::MAX)) as u32;
+    let truncated = value
+        .get("truncated")
+        .and_then(|item| item.as_bool())
+        .unwrap_or(false);
     Ok(PageSnapshot {
         href,
         products,
         last_page,
+        truncated,
     })
 }
 
@@ -1979,6 +2206,7 @@ async fn read_library_page(
             href,
             products: Vec::new(),
             last_page: 1,
+            truncated: false,
         });
     }
     confirm_walk_page(app, &href).await?;
@@ -2067,6 +2295,7 @@ pub async fn import_library(app: AppHandle) -> Result<LibraryWalkReport, String>
             WalkStop::Login => WALK_LOGIN_NOTICE.to_string(),
             WalkStop::AgeGate => db::BROWSER_AGE_MESSAGE.to_string(),
             WalkStop::Failed => collected.error,
+            WalkStop::Finished if collected.truncated => library_walk::TRUNCATED_NOTICE.to_string(),
             WalkStop::Cancelled | WalkStop::Finished => String::new(),
         },
         inserted: 0,
@@ -2075,7 +2304,8 @@ pub async fn import_library(app: AppHandle) -> Result<LibraryWalkReport, String>
         classifying: false,
     };
     if !collected.products.is_empty() {
-        let authoritative = collected.stop == WalkStop::Finished;
+        // 200 ページの上限で読み残したときは、ライブラリに無くなった商品の判定に使わない。
+        let authoritative = collected.stop == WalkStop::Finished && !collected.truncated;
         let json = export_json(serde_json::Value::Array(collected.products));
         let app_for_db = app.clone();
         let imported = tauri::async_runtime::spawn_blocking(move || {
@@ -2181,13 +2411,15 @@ fn purchase_script(call: &str) -> String {
 /// 購入履歴の一覧 1 ページを読むスクリプト。クッキーとストレージには触れない。
 pub(crate) fn purchase_list_script() -> String {
     purchase_script(
-        "    var result = api.orderList(document, href);\n    return { ok: true, href: href, orders: result.orders, lastPage: result.lastPage };",
+        "    var result = api.orderList(document, href);\n    return { ok: true, href: href, orders: result.orders, lastPage: result.lastPage, truncated: Boolean(result.truncated), hasContainer: result.hasContainer !== false };",
     )
 }
 
 /// 注文 1 件の詳細を読むスクリプト。支払方法、住所、ギフト用 URL は返さない。
 pub(crate) fn purchase_detail_script() -> String {
-    purchase_script("    return { ok: true, href: href, detail: api.orderDetail(document, href) };")
+    purchase_script(
+        "    var detail = api.orderDetail(document, href);\n    var hasContainer = Boolean(detail || document.querySelector(\".manage-page-body, .l-order-detail-by-shop, .order-state\"));\n    return { ok: true, href: href, detail: detail, hasContainer: hasContainer };",
+    )
 }
 
 fn purchase_eval(raw: &str) -> Result<serde_json::Value, String> {
@@ -2226,6 +2458,14 @@ pub(crate) fn parse_purchase_list(raw: &str) -> Result<ListSnapshot, String> {
             .and_then(|item| item.as_u64())
             .unwrap_or(1)
             .min(u64::from(u32::MAX)) as u32,
+        truncated: value
+            .get("truncated")
+            .and_then(|item| item.as_bool())
+            .unwrap_or(false),
+        has_container: value
+            .get("hasContainer")
+            .and_then(|item| item.as_bool())
+            .unwrap_or(true),
     })
 }
 
@@ -2236,6 +2476,10 @@ pub(crate) fn parse_purchase_detail(raw: &str) -> Result<DetailSnapshot, String>
         detail: purchase_walk::parse_detail(
             value.get("detail").unwrap_or(&serde_json::Value::Null),
         ),
+        has_container: value
+            .get("hasContainer")
+            .and_then(|item| item.as_bool())
+            .unwrap_or(true),
     })
 }
 
@@ -2283,7 +2527,11 @@ async fn read_purchase_page(
 
 /// 購入履歴を 1 ページずつ読み、そのあと詳細が未取得の注文を 1 件ずつ読む。
 /// ギフトの印は詳細にしか出ないことがあるので、詳細は全注文で一度ずつ読む。移動と eval は IPC の外で行う。
-pub async fn import_purchases(app: AppHandle) -> Result<PurchaseWalkReport, String> {
+/// `force_full` のときは、前回最後まで読んだ印があっても一覧を最後のページまで読み直す。
+pub async fn import_purchases(
+    app: AppHandle,
+    force_full: bool,
+) -> Result<PurchaseWalkReport, String> {
     browser_enabled(&app)?;
     if download_job_armed() {
         return Err(db::BROWSER_BUSY_MESSAGE.into());
@@ -2304,7 +2552,7 @@ pub async fn import_purchases(app: AppHandle) -> Result<PurchaseWalkReport, Stri
     .await?;
     WALK_CANCEL.store(false, Ordering::SeqCst);
     browser_log(&app, "購入履歴の読み込みを開始");
-    let mut walk = PurchaseWalk::new(known_complete);
+    let mut walk = PurchaseWalk::new(known_complete && !force_full);
     loop {
         if walk_cancel_requested() {
             walk.cancel();
@@ -2340,8 +2588,7 @@ pub async fn import_purchases(app: AppHandle) -> Result<PurchaseWalkReport, Stri
                     Ok((href, None)) => walk.accept_list(
                         &ListSnapshot {
                             href,
-                            orders: Vec::new(),
-                            last_page: 1,
+                            ..ListSnapshot::default()
                         },
                         ListApplied::default(),
                     ),
@@ -2372,7 +2619,11 @@ pub async fn import_purchases(app: AppHandle) -> Result<PurchaseWalkReport, Stri
                 let label = "注文の詳細".to_string();
                 match read_purchase_page(&app, &url, label, purchase_detail_script()).await {
                     Ok((href, None)) => walk.accept_detail(
-                        &DetailSnapshot { href, detail: None },
+                        &DetailSnapshot {
+                            href,
+                            detail: None,
+                            ..DetailSnapshot::default()
+                        },
                         DetailApplied::default(),
                     ),
                     Ok((href, Some(raw))) => match parse_purchase_detail(&raw) {
@@ -2391,6 +2642,14 @@ pub async fn import_purchases(app: AppHandle) -> Result<PurchaseWalkReport, Stri
                                 }
                                 _ if purchase_block_reason(&snapshot.href).is_some() => {
                                     walk.accept_detail(&snapshot, DetailApplied::default())
+                                }
+                                // 頼んだ注文のページに着き、かつ注文ページの枠があるのに読めないときだけ飛ばす。
+                                // 429 / 503 やメンテナンス画面のように枠が無いページは飛ばさず止める。
+                                _ if snapshot.has_container
+                                    && same_orders_page(&snapshot.href, &url) =>
+                                {
+                                    browser_log(&app, "読めない注文の詳細を飛ばしました");
+                                    walk.skip_detail();
                                 }
                                 _ => walk.fail(purchase_walk::DETAIL_UNREADABLE),
                             }
@@ -2743,7 +3002,10 @@ fn open_order_reader(
     }
     #[cfg(target_os = "macos")]
     {
-        builder = builder.data_store_identifier(BOOTH_DATA_STORE_ID);
+        // 1px で隠した子 WebView も、見えない間に止められないよう、プローブと同じく抑制だけにする。
+        builder = builder
+            .data_store_identifier(BOOTH_DATA_STORE_ID)
+            .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Throttle);
     }
     let view = window
         .add_child(
@@ -2862,6 +3124,7 @@ async fn fill_public_details(
         if walk_cancel_requested() {
             return Ok(DetailFill::Cancelled);
         }
+        public_turn(pause).await;
         let current = (index as u32) + 1;
         emit_walk_progress(
             progress,
@@ -3026,6 +3289,115 @@ mod tests {
         assert!(library_page_for_import("https://www.pixiv.net/age_verification.php").is_err());
         assert!(library_page_for_import("https://accounts.booth.pm/library?r18=1").is_err());
         assert_eq!(LIBRARY_URL, "https://accounts.booth.pm/library");
+    }
+
+    #[test]
+    fn a_library_page_or_one_product_page_can_be_imported() {
+        assert_eq!(
+            page_for_import("https://accounts.booth.pm/library?page=2"),
+            Ok(ImportPageKind::Library)
+        );
+        for href in [
+            "https://booth.pm/ja/items/1234",
+            "https://booth.pm/en/items/1234",
+            "https://booth.pm/zh-tw/items/4876459/",
+            "https://booth.pm/items/4876459",
+            "https://shop.booth.pm/items/1234/",
+            "https://shop.booth.pm/items/1234?utm=x",
+            "https://booth.pm/ja/items/4876459?q=hair18",
+        ] {
+            assert_eq!(page_for_import(href), Ok(ImportPageKind::Item), "{href}");
+        }
+        for href in [
+            "https://manage.booth.pm/items/1234",
+            "https://accounts.booth.pm/items/1234",
+            "https://checkout.booth.pm/items/1234",
+            "https://booth.pm/ja/items/1234?r18=1",
+            "https://booth.pm/age_verification?next=/ja/items/1234",
+            "https://booth.pm/r18/items/1234",
+            "http://booth.pm/ja/items/1234",
+            "https://user@booth.pm/ja/items/1234",
+            "https://booth.pm:8443/ja/items/1234",
+            "https://evil.example/ja/items/1234",
+            "https://booth.pm.evil.example/ja/items/1234",
+            "https://booth.pm/ja/items/123",
+            "https://booth.pm/ja/items/1234567890123",
+            "https://booth.pm/ja/items/1234/edit",
+            "https://booth.pm/fr/items/1234",
+            "https://booth.pm/ja/browse/3D",
+            "https://shop.booth.pm/",
+        ] {
+            assert!(page_for_import(href).is_err(), "{href}");
+        }
+        // 商品ページは、ライブラリだけを受ける従来の判定では断られたまま。
+        assert!(library_page_for_import("https://booth.pm/ja/items/4876459").is_err());
+    }
+
+    #[test]
+    fn age_gate_is_not_matched_inside_other_words() {
+        assert!(is_age_gate("/age_verification", ""));
+        assert!(is_age_gate("/library", "r18=1"));
+        assert!(is_age_gate("/r-18/", ""));
+        assert!(!is_age_gate("/items/hair18", ""));
+        assert!(!is_age_gate("/library", "q=ver18"));
+        assert!(!is_age_gate("/library", "q=color18"));
+    }
+
+    #[test]
+    fn walk_and_purchase_scripts_carry_the_page_cap() {
+        let walk = walk_page_script();
+        assert!(walk.contains("libraryLastPageInfo"));
+        assert!(walk.contains("truncated"));
+        let snapshot = parse_walk_snapshot(
+            r#"{"ok":true,"href":"https://accounts.booth.pm/library","products":[],"lastPage":200,"truncated":true}"#,
+        )
+        .unwrap();
+        assert!(snapshot.truncated);
+        assert_eq!(snapshot.last_page, 200);
+        let old = parse_walk_snapshot(
+            r#"{"ok":true,"href":"https://accounts.booth.pm/library","products":[],"lastPage":3}"#,
+        )
+        .unwrap();
+        assert!(!old.truncated);
+
+        let list = purchase_list_script();
+        assert!(list.contains("hasContainer"));
+        assert!(list.contains("truncated"));
+        let parsed = parse_purchase_list(
+            r#"{"ok":true,"href":"https://accounts.booth.pm/orders","orders":[],"lastPage":1,"hasContainer":false,"truncated":true}"#,
+        )
+        .unwrap();
+        assert!(!parsed.has_container);
+        assert!(parsed.truncated);
+        let older = parse_purchase_list(
+            r#"{"ok":true,"href":"https://accounts.booth.pm/orders","orders":[],"lastPage":1}"#,
+        )
+        .unwrap();
+        assert!(older.has_container);
+        assert!(!older.truncated);
+    }
+
+    #[test]
+    fn page_import_reads_public_details_without_holding_the_database() {
+        let source = include_str!("browser.rs");
+        let production = &source[..source.find("#[cfg(test)]").unwrap()];
+        let inner = function_body(production, "fn import_current_page_inner");
+        assert!(inner.contains("page_for_import(current_url.as_str())"));
+        assert!(inner.contains("page_for_import(&href)"));
+        assert!(inner.contains("products_needing_booth_detail"));
+        assert!(!inner.contains("fetch_public_item"));
+        let drain = function_body(production, "async fn drain_page_details");
+        assert!(drain.contains("public_turn(pause).await"));
+        assert!(drain.contains("fetch_public_item"));
+        assert!(drain.contains("with_db("));
+        assert!(!drain.contains("state.db"));
+        let fill = function_body(production, "async fn fill_public_details");
+        assert!(fill.contains("public_turn(pause).await"));
+        let ids = page_product_ids(&serde_json::json!([
+            {"boothId": "4876459"}, {"boothId": 1234}, {"boothId": "../1"}, {"title": "x"}
+        ]));
+        assert_eq!(ids.len(), 2);
+        assert!(ids.contains("4876459") && ids.contains("1234"));
     }
 
     #[test]
@@ -3887,8 +4259,10 @@ mod tests {
         assert_eq!(parsed.items[0].booth_id, "9081346");
         let failed = serde_json::json!({ "ok": false, "error": "読めません" }).to_string();
         assert_eq!(parse_purchase_detail(&failed).unwrap_err(), "読めません");
-        let missing = serde_json::json!({ "ok": true, "href": "https://accounts.booth.pm/orders/1", "detail": null }).to_string();
-        assert!(parse_purchase_detail(&missing).unwrap().detail.is_none());
+        let missing = serde_json::json!({ "ok": true, "href": "https://accounts.booth.pm/orders/1", "detail": null, "hasContainer": false }).to_string();
+        let missing_snapshot = parse_purchase_detail(&missing).unwrap();
+        assert!(missing_snapshot.detail.is_none());
+        assert!(!missing_snapshot.has_container);
     }
 
     #[test]
@@ -3945,8 +4319,11 @@ mod tests {
         assert!(reader.contains(".on_download(|_, _| false)"));
         assert!(reader.contains("NewWindowResponse::Deny"));
         assert!(reader.contains(".hide()"));
+        assert!(reader.contains("BackgroundThrottlingPolicy::Throttle"));
         let walk = function_body(production, "pub async fn import_purchases");
         assert!(walk.contains("WALK_RUNNING.swap(true"));
         assert!(walk.contains("download_job_armed()"));
+        assert!(walk.contains("known_complete && !force_full"));
+        assert!(walk.contains("walk.skip_detail()"));
     }
 }

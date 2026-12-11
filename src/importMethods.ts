@@ -68,6 +68,7 @@ export const IMPORT_COMPARISON: ReadonlyArray<{ group: string; rows: readonly Co
     group: "商品の読み込み",
     rows: [
       { label: "ライブラリの商品をまとめて読み込む", browser: yes(), extension: yes(), both: yes() },
+      { label: "開いている商品ページを 1 件読み込む", browser: yes("右パネルの「インポート」"), extension: yes(), both: yes() },
       { label: "購入履歴（注文日と金額）を読み込む", browser: yes(), extension: yes(), both: yes() },
       { label: "買った商品を自動で登録する", browser: yes("内蔵ブラウザで購入"), extension: yes("普段のブラウザで購入"), both: yes() },
     ],

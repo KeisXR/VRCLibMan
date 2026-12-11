@@ -236,6 +236,9 @@ pub(crate) fn store_free_files(
         } else {
             None
         },
+        // The public list of a free+paid product leaves out the paid files. It is not the
+        // whole set, so undownloaded paid rows must not fold into「以前のファイル」.
+        false,
     )
 }
 
@@ -257,9 +260,13 @@ pub(crate) fn store_purchased_files(
         } else {
             None
         },
+        // One card of the library is not proof that the product has no other files.
+        false,
     )
 }
 
+/// `authoritative` は、渡したファイルがこの商品の全部だと言えるときだけ真にする。
+/// 真にすると、渡されなかった未ダウンロードの行は「以前のファイル」に回る。
 fn store_file_rows(
     connection: &mut Connection,
     booth_id: &str,
@@ -267,6 +274,7 @@ fn store_file_rows(
     variations: &[IncomingVariation],
     is_free: Option<bool>,
     is_adult: Option<bool>,
+    authoritative: bool,
 ) -> Result<usize, String> {
     free_files_target(connection, booth_id)?;
     let mut before_files = std::collections::HashMap::new();
@@ -303,7 +311,7 @@ fn store_file_rows(
         connection,
         &before_files,
         std::slice::from_ref(&incoming),
-        true,
+        authoritative,
         true,
     );
     Ok(count.max(0) as usize)
@@ -542,6 +550,7 @@ pub(crate) const BROWSER_AGE_MESSAGE: &str =
     "年齢確認は自動では通過しません。内蔵ブラウザで自分で確認してから、もう一度押してください";
 pub(crate) const BROWSER_DOWNLOAD_FAILED: &str =
     "ダウンロードできませんでした。内蔵ブラウザでログインしているか確認してください";
+pub(crate) const BROWSER_UNSUPPORTED_FILE_MESSAGE: &str = "この種類のファイルはアプリからの直接ダウンロードに対応していません。内蔵ブラウザのページから保存してください";
 pub(crate) const BROWSER_BUSY_MESSAGE: &str = "別のファイルをダウンロード中です";
 pub(crate) const BROWSER_SAME_FILE_MESSAGE: &str = "このファイルはダウンロード中です";
 pub(crate) const BROWSER_MISSING_ID_MESSAGE: &str =
@@ -593,6 +602,11 @@ pub(crate) fn plan_browser_download(
     let Some(stored) = stored else {
         return Err("ダウンロード項目がありません".into());
     };
+    // A real name that is not an asset (.mp4, .pdf, ...) would be thrown away after the
+    // download. Say so before any request instead of blaming the login afterwards.
+    if has_explicit_extension(&filename) && !crate::library_files::is_packaged_asset(&filename) {
+        return Err(BROWSER_UNSUPPORTED_FILE_MESSAGE.into());
+    }
     let downloadable_id = stored
         .as_deref()
         .filter(|id| crate::library_files::valid_booth_id(id))
@@ -605,6 +619,23 @@ pub(crate) fn plan_browser_download(
         filename,
         downloadable_id,
     })
+}
+
+/// Whether `filename` ends in a real extension such as `.mp4`. A number-only placeholder
+/// (`2336025`) and a version-like tail (`衣装 v1.0`) do not count: their real type is unknown.
+fn has_explicit_extension(filename: &str) -> bool {
+    if crate::library_files::filename_is_number(filename) {
+        return false;
+    }
+    std::path::Path::new(filename)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            !ext.is_empty()
+                && ext.len() <= 10
+                && ext.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                && ext.bytes().any(|byte| byte.is_ascii_alphabetic())
+        })
 }
 
 /// A number-only row takes the real filename. A real filename is left as it is.
@@ -691,7 +722,7 @@ pub(crate) fn commit_browser_download(
     .ok_or_else(|| "ファイル名を読めません".to_string())?;
     if !crate::library_files::is_packaged_asset(&actual) {
         let _ = std::fs::remove_file(&source);
-        return Err(BROWSER_DOWNLOAD_FAILED.into());
+        return Err(BROWSER_UNSUPPORTED_FILE_MESSAGE.into());
     }
     adopt_download_filename(
         connection,
@@ -936,6 +967,146 @@ pub(crate) fn sweep_staged_downloads(connection: &mut Connection) -> SweepReport
         }
     }
     report
+}
+
+/// 自動で動かせたときに表に出す言葉。手で「このファイルを移す」を押せば移せる状態。
+pub(crate) const STAGED_READY_NOTE: &str = "「このファイルを移す」でライブラリへ移動できます";
+
+/// `list_staged_downloads` が DB から一度に読む設定と除外印。
+pub(crate) struct StagedScanDb {
+    route_downloads: bool,
+    library_folder: String,
+    excluded: std::collections::HashSet<String>,
+}
+
+/// 待機中ファイルの一覧に必要な DB 値だけを読む（ファイルやフォルダの確認は外で行う）。
+pub(crate) fn staged_scan_snapshot(
+    connection: &Connection,
+    paths: &[std::path::PathBuf],
+) -> Result<StagedScanDb, String> {
+    let saved = settings(connection)?;
+    let mut excluded = std::collections::HashSet::new();
+    for path in paths {
+        let Some(booth_id) = path
+            .parent()
+            .and_then(|parent| parent.file_name())
+            .and_then(|name| name.to_str())
+        else {
+            continue;
+        };
+        if crate::library_files::valid_booth_id(booth_id)
+            && !excluded.contains(booth_id)
+            && product_excluded(connection, booth_id)?
+        {
+            excluded.insert(booth_id.to_string());
+        }
+    }
+    Ok(StagedScanDb {
+        route_downloads: saved.route_downloads,
+        library_folder: saved.library_folder,
+        excluded,
+    })
+}
+
+/// DB ロックを持たずに、待機中ファイルのパスと自動で移せない理由を確かめる。
+pub(crate) fn evaluate_staged_leftovers(
+    downloads: &Path,
+    paths: &[std::path::PathBuf],
+    snapshot: &StagedScanDb,
+) -> Vec<crate::model::StagedLeftover> {
+    let mut library_probe: Option<Result<(), String>> = None;
+    let mut left = Vec::new();
+    for path in paths {
+        let booth_id = path
+            .parent()
+            .and_then(|parent| parent.file_name())
+            .and_then(|name| name.to_str())
+            .unwrap_or("")
+            .to_string();
+        let filename = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("")
+            .to_string();
+        let reason =
+            staged_leftover_reason(snapshot, downloads, path, &booth_id, &mut library_probe)
+                .err()
+                .unwrap_or_else(|| STAGED_READY_NOTE.to_string());
+        left.push(crate::model::StagedLeftover {
+            path: path.display().to_string(),
+            booth_id,
+            filename,
+            reason,
+        });
+    }
+    left
+}
+
+/// `Downloads/VRCLibMan/<booth id>/<file>` に残っているファイルと、いま自動で移せない理由。
+/// ディスク上のファイルは動かさず、書き換えもしない（読み取りだけ）。データベースにも書かない。
+/// 移せる状態のものには [`STAGED_READY_NOTE`] を付ける。
+pub(crate) fn scan_staged_leftovers(
+    connection: &Connection,
+) -> Result<Vec<crate::model::StagedLeftover>, String> {
+    let downloads = crate::library_files::downloads_folder()?;
+    let paths = crate::library_files::staged_download_candidates(&downloads);
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let snapshot = staged_scan_snapshot(connection, &paths)?;
+    Ok(evaluate_staged_leftovers(&downloads, &paths, &snapshot))
+}
+
+/// The checks `route_staged_download` makes, without its writes: no product row, no move.
+fn staged_leftover_reason(
+    snapshot: &StagedScanDb,
+    downloads: &Path,
+    path: &Path,
+    booth_id: &str,
+    library_probe: &mut Option<Result<(), String>>,
+) -> Result<(), String> {
+    if !crate::library_files::valid_booth_id(booth_id) {
+        return Err("商品IDを特定できません".into());
+    }
+    let filename = crate::library_files::safe_filename(
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(""),
+    )
+    .ok_or_else(|| "ファイル名を読めません".to_string())?;
+    let source = crate::library_files::staged_download_ok(path, downloads, booth_id)?;
+    if snapshot.excluded.contains(booth_id) {
+        return Err("この商品は除外されています".into());
+    }
+    if crate::library_files::file_looks_like_login_page(&source) {
+        return Err(BROWSER_LOGIN_MESSAGE.into());
+    }
+    if !crate::library_files::is_packaged_asset(&filename) {
+        return Err(BROWSER_UNSUPPORTED_FILE_MESSAGE.into());
+    }
+    if !snapshot.route_downloads {
+        return Err("ダウンロードの自動整理はオフです".into());
+    }
+    let library = snapshot.library_folder.trim();
+    if library.is_empty() {
+        return Err("ライブラリのフォルダを選んでから、自動整理をオンにしてください".into());
+    }
+    library_probe
+        .get_or_insert_with(|| {
+            match crate::library_files::probe_path(
+                Path::new(library),
+                crate::library_files::PROBE_TIMEOUT,
+            ) {
+                crate::library_files::Probe::Present => Ok(()),
+                crate::library_files::Probe::Absent => {
+                    Err("ライブラリのフォルダが見つかりません".into())
+                }
+                crate::library_files::Probe::Unreachable => {
+                    Err("ライブラリのフォルダに届きません。接続を確認してからもう一度".into())
+                }
+            }
+        })
+        .clone()
 }
 
 pub(crate) fn require_download(

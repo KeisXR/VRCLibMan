@@ -154,8 +154,20 @@ async function startJob(kind) {
   else render();
 }
 
+// 開いているページだけで済む操作（この注文だけを送る、この購入を登録）。
+async function manual(type) {
+  if (state.busy) return null;
+  state.busy = true;
+  say("送っています…");
+  const result = await send({ type, tabId: state.tab?.id });
+  state.busy = false;
+  say(result?.ok ? result.text || "送りました" : result?.error || "送れませんでした", result?.ok ? "good" : "warn");
+  return result;
+}
+
 const act = {
   startJob,
+  manual,
   send,
   say,
   openUrl: (url) => chrome.tabs.create({ url }),
@@ -179,7 +191,9 @@ function pageCards() {
   const view = { ...state, busy: state.busy || running() };
   if (state.kind === "item") return [cards.itemCard(view, act, cards.purchaseLines(view, act)), cards.filesCard(view, act, ROUTE_HINT)];
   if (state.kind === "library") return [cards.libraryCard(view, act, cards.pageCountLine(view))];
-  if (state.kind === "orders") return [cards.ordersCard(view, act)];
+  if (state.kind === "order-detail") return [cards.ordersCard(view, act), cards.filesCard(view, act, ROUTE_HINT)];
+  if (shared.isOrdersKind(state.kind)) return [cards.ordersCard(view, act)];
+  if (state.kind === "checkout") return [cards.checkoutCard(view, act)];
   return [boothBar()];
 }
 
@@ -225,7 +239,7 @@ async function syncPage() {
     state.openingFileId = "";
   }
   render();
-  if (!["item", "library"].includes(state.kind)) {
+  if (!shared.readsProducts(state.kind)) {
     library.setPage({ productId: "", avatarIds: [] });
     return;
   }
@@ -240,7 +254,7 @@ async function syncPage() {
 // 登録・所持・保存記録と対応アバター、購入の記録をアプリに尋ねる。答えが古いページのものなら捨てる。
 async function refreshStatuses() {
   const generation = pageGeneration;
-  if (!["item", "library"].includes(state.kind) || !state.products?.length || !link().reachable) return;
+  if (!shared.readsProducts(state.kind) || !state.products?.length || !link().reachable) return;
   const ids = [...new Set(state.products.map((product) => String(product.boothId)))].slice(0, 100);
   const result = await send({ type: "product-status", ids });
   if (generation !== pageGeneration) return;
@@ -331,16 +345,32 @@ function downloadRows() {
   return rows;
 }
 
+// 1 件ずつの「再送」「取り消す」。アプリが受け付けなかった記録（permanentError）は自動では送り直さない。
+async function deliveryAction(type, id) {
+  const result = await send({ type, id });
+  state.note = result?.error || "";
+  render();
+}
+
 function pendingRows() {
   const token = shared.normalizeToken(state.stored.pairingToken);
   return (state.stored.pendingDeliveries || []).map((entry) => {
     const name = entry.kind === "checkout"
       ? `購入完了ページ（商品 ${entry.checkout?.products?.length || 0} 件）`
       : entry.notice?.filename || "ダウンロードしたファイル";
-    const reason = entry.token !== token
+    const otherToken = entry.token !== token;
+    const reason = otherToken
       ? "前のペアリングコードのときの記録です。そのコードに戻すまでアプリへ送りません"
-      : entry.lastError || state.stored.deliveryError || "アプリの起動を待っています";
-    return h("div", { class: "item" }, h("div", { class: "file" }, h("b", { text: name, title: name }), h("span", { text: reason })));
+      : entry.permanentError
+        ? `アプリが受け付けませんでした：${entry.permanentError}。自動では送り直しません`
+        : entry.lastError || state.stored.deliveryError || "アプリの起動を待っています";
+    return h("div", { class: "item", "data-delivery": entry.id },
+      h("div", { class: "file" }, h("b", { text: name, title: name }), h("span", { class: entry.permanentError ? "warn" : "", text: reason })),
+      h("div", { class: "row" },
+        otherToken ? null : h("button", { class: "btn secondary small", type: "button", text: "再送", "data-action": "retry-delivery", on: { click: () => deliveryAction("retry-delivery", entry.id) } }),
+        h("button", { class: "btn secondary small", type: "button", text: "取り消す", "data-action": "dismiss-delivery", on: { click: () => deliveryAction("dismiss-delivery", entry.id) } }),
+      ),
+    );
   });
 }
 
@@ -348,8 +378,9 @@ function historyRows() {
   return (state.stored.importHistory || []).slice(0, 8).map((entry) => {
     const label = shared.HISTORY_LABELS[entry.kind] || "取り込み";
     let counts;
-    if (entry.kind === "purchases") counts = `${entry.pages || 0} ページ、新しい注文 ${entry.added || 0} 件、詳細 ${entry.details || 0} 件`;
-    else if (entry.kind === "checkout") counts = `商品 ${entry.products || 0} 件`;
+    if (entry.kind === "purchases" || entry.kind === "purchases-full") counts = `${entry.pages || 0} ページ、新しい注文 ${entry.added || 0} 件、詳細 ${entry.details || 0} 件`;
+    else if (entry.kind === "checkout" || entry.kind === "manual-checkout") counts = `商品 ${entry.products || 0} 件`;
+    else if (entry.kind === "manual-order-detail") counts = entry.products ? `注文 1 件、商品 ${entry.products} 件` : "注文 1 件";
     else if (entry.saved) counts = `${entry.products || 0} 件の情報をファイルに保存`;
     else counts = [entry.pages ? `${entry.pages} ページ` : "", `追加 ${entry.inserted ?? 0} 件、更新 ${entry.updated ?? 0} 件`].filter(Boolean).join("、");
     return h("div", { class: "item" },

@@ -30,13 +30,17 @@
     library: "購入ライブラリを読み込み中",
     "library-new": "新しい購入を確認中",
     purchases: "購入履歴を読み込み中",
+    "purchases-full": "購入履歴を最初から読み直し中",
   };
   const HISTORY_LABELS = {
     page: "このページ",
     library: "すべて読み込み",
     "library-new": "新しい購入",
     purchases: "購入履歴",
+    "purchases-full": "購入履歴（最初から）",
     checkout: "購入完了ページ",
+    "manual-checkout": "購入完了ページ（手動）",
+    "manual-order-detail": "注文の詳細",
   };
 
   function normalizeToken(value) {
@@ -69,16 +73,18 @@
   }
 
   // 開いているページの種類。ポップアップが出す操作を決めるだけに使う。
+  // "orders" は購入履歴の一覧、"order-detail" は注文 1 件の詳細、"checkout" は購入完了ページ。
   function pageKind(href) {
     const url = boothUrl(href);
     if (!url) return "other";
     const path = url.pathname.replace(/\/+$/, "");
     if (url.hostname === "accounts.booth.pm") {
       if (path === "/library" || path.startsWith("/library/")) return "library";
-      if (path === "/orders" || /^\/orders\/\d{4,12}$/.test(path)) return "orders";
+      if (path === "/orders") return "orders";
+      if (/^\/orders\/\d{4,12}$/.test(path)) return "order-detail";
       return "booth";
     }
-    if (url.hostname === "checkout.booth.pm") return "booth";
+    if (url.hostname === "checkout.booth.pm") return /^\/orders\/\d{4,12}$/.test(path) ? "checkout" : "booth";
     if (/\/items\/\d{4,12}$/.test(path)) return "item";
     return "booth";
   }
@@ -149,6 +155,16 @@
     return { tone: "warn", label: "アプリ未起動", message: "送るときにアプリを起動します。", paired: true };
   }
 
+  // 購入履歴の操作（読み込み・最初から読み直す）を出すページ。
+  function isOrdersKind(kind) {
+    return kind === "orders" || kind === "order-detail";
+  }
+
+  // 開いているページから商品を読むページ（商品ページ、購入ライブラリ、注文の詳細）。
+  function readsProducts(kind) {
+    return kind === "item" || kind === "library" || kind === "order-detail";
+  }
+
   return {
     LOCAL_PORT,
     LOCAL_BASE,
@@ -165,6 +181,8 @@
     localHeaders,
     boothUrl,
     pageKind,
+    isOrdersKind,
+    readsProducts,
     librarySectionLabel,
     itemUrl,
     orderUrl,

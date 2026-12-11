@@ -965,7 +965,15 @@ fn mount_tab(app: &AppHandle, host_id: &str, window: &Window, url: Url) -> Resul
             tauri::webview::NewWindowResponse::Deny
         })
         .on_download(|view, mut event| {
-            if !browser::download_job_armed() {
+            // カードのダウンロード中は、ページが始めた新しいダウンロードを自動登録に回さない。
+            // ただし先に始まっていたページのダウンロードの完了は、カードのダウンロードが後から
+            // 始まっても必ず受け取る（受け取らないと、その自動登録が 1 時間待ちのまま残る）。
+            let observe = match &event {
+                tauri::webview::DownloadEvent::Requested { .. } => !browser::download_job_armed(),
+                tauri::webview::DownloadEvent::Finished { .. } => true,
+                _ => false,
+            };
+            if observe {
                 crate::browser_auto::handle_download(&view, &mut event);
             }
             browser::handle_booth_download(event)

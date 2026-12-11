@@ -163,10 +163,11 @@
     return output.slice(0, 8000);
   }
 
+  // バリエーション名やタグ。「通常版 / Normal」「PC/Quest」のような区切りの / は残す。
   function limitedName(value, max) {
     const text = clean(value);
     if (!text || text.length > max) return "";
-    if (/[\\/\u0000]/.test(text)) return "";
+    if (/[\\\u0000]/.test(text)) return "";
     return text;
   }
 
@@ -178,8 +179,19 @@
   }
 
   const DOWNLOAD_LABEL = /^(ダウンロード|無料ダウンロード|download|その他のdl方法|その他のダウンロード|ブラウザでダウンロード|ダウンロード商品)$/i;
-  const FILE_EXT = /\.[A-Za-z0-9]{1,16}$/;
-  const EXT_ONLY = /^\.[A-Za-z0-9]{1,16}$/;
+  // 末尾の拡張子。版番号（v1.0、avatar_v1.2）の数字だけの末尾と、大きさ（12.4MB、1.0GB）は拡張子にしない。
+  const SIZE_EXT = /^\d*(?:[KMGT]i?B|B|bytes?)$/i;
+  function extensionOf(value) {
+    const text = String(value || "");
+    const match = /\.([A-Za-z0-9]{1,16})$/.exec(text);
+    if (!match) return "";
+    const ext = match[1];
+    if (!/[A-Za-z]/.test(ext)) return "";
+    if (SIZE_EXT.test(ext) && /\d$/.test(text.slice(0, match.index))) return "";
+    return ext;
+  }
+  const FILE_EXT = { test: (value) => Boolean(extensionOf(value)) };
+  const EXT_ONLY = { test: (value) => /^\.[A-Za-z0-9]{1,16}$/.test(String(value || "")) && Boolean(extensionOf(value)) };
   const VARIATION_NOISE = /^(ダウンロード商品|無料|有料|デジタル|ファイル|file|download)$/i;
   const NAME_BREAK = /[\s　/\\:*?"<>|\u0000()（）[\]【】]/;
 
@@ -260,6 +272,8 @@
     }
     const own = fileNameFromText(directText(link));
     if (own) return own;
+    const inner = fileNameInsideControl(link);
+    if (inner) return inner;
     try {
       const url = new URL(link.getAttribute("href") || link.href || "", "https://booth.pm");
       const base = decodeURIComponent(url.pathname.split("/").filter(Boolean).pop() || "");
@@ -269,6 +283,22 @@
       return "";
     }
     return "";
+  }
+
+  // 「無料ダウンロード<span>name.zip</span> (34.2 MB)」のように、取得のリンクが子要素にファイル名を持つとき。
+  function fileNameInsideControl(link) {
+    if (!link.querySelectorAll) return "";
+    const names = [];
+    for (const element of link.querySelectorAll("*")) {
+      if (element.closest && element.closest("a[href*='/items/']")) continue;
+      const named = fileNameFromText(clean(element.textContent));
+      if (named) names.push(named);
+    }
+    const joined = joinedExtensionName(link);
+    if (joined) names.push(joined);
+    const best = shortestName(names);
+    if (best) return best;
+    return longestName(filenameTokens(clean(link.textContent)));
   }
 
   function visibleText(node) {
@@ -463,6 +493,18 @@
     return "";
   }
 
+  // ファイル名の前半（<span>avatar_body</span> の次に <div>.unitypackage</div>）や、title にファイル名を持つ
+  // 枠の中の文字は、バリエーション名にしない。
+  function fileStem(label, row) {
+    for (let node = label; node; node = node.parentElement) {
+      const next = node.nextElementSibling;
+      if (next && EXT_ONLY.test(directText(next))) return true;
+      if (attributeFileName(node)) return true;
+      if (node === row) break;
+    }
+    return false;
+  }
+
   function variationFromRow(node) {
     for (const row of nearbyNodes(node)) {
       if (!row || !row.querySelector) continue;
@@ -476,11 +518,14 @@
         }
         if (label.querySelector && label.querySelector("a[href*='/items/']")) continue;
         if (label.matches && label.matches(".text-text-gray600, .item-card__shop-name, .item-card__shop-name-anchor")) continue;
+        if (fileStem(label, row)) continue;
         const text = limitedName(directText(label), 40);
         if (!text || DOWNLOAD_LABEL.test(text) || VARIATION_NOISE.test(text)) continue;
         if (fileNameFromText(text) || EXT_ONLY.test(text) || filenameTokens(text).length > 0) continue;
         if (text.includes("…") || text.includes("...")) continue;
         if (/^[¥￥]/.test(text) || /^\(?\d+(?:\.\d+)?\s*(?:B|KB|MB|GB)\)?$/i.test(text)) continue;
+        // 版番号だけの文字（v1.0、1.2.3）はファイルの版で、バリエーション名ではない。
+        if (/^v?\d+(?:\.\d+)+$/i.test(text)) continue;
         if (text === "R-18" || text === "R18") continue;
         return text;
       }
@@ -857,13 +902,59 @@
     return product;
   }
 
-  function cardRoot(image) {
+  function itemIdsIn(scope, baseHref) {
+    const ids = new Set();
+    if (!scope || !scope.querySelectorAll) return ids;
+    for (const link of scope.querySelectorAll("a[href*='/items/']")) {
+      const id = idFromUrl(absoluteUrl(link.getAttribute("href") || link.href || "", baseHref));
+      if (validId(id)) ids.add(id);
+    }
+    return ids;
+  }
+
+  // bounded は、ライブラリの印（l-library-item-thumbnail）の無いページで探すとき。別の商品へのリンクを
+  // 2 種類以上含む入れ物（ページ全体の一覧）まで上がらない。
+  // 同じ商品が 2 回出たとき（同じページの別カード、別の一覧）は捨てずに合わせる。先に読んだ側を残し、
+  // 欠けている項目だけを後から埋める。もらったギフトの印は後から付けない（先に読んだ購入ライブラリの側が残る）。
+  function mergeProduct(base, incoming) {
+    if (!base) return incoming;
+    if (!incoming || base === incoming) return base;
+    if (!base.title && incoming.title) base.title = incoming.title;
+    if (!base.shop && incoming.shop) base.shop = incoming.shop;
+    if (!base.thumbnailUrl && incoming.thumbnailUrl) base.thumbnailUrl = incoming.thumbnailUrl;
+    if (!base.url && incoming.url) base.url = incoming.url;
+    if (base.isFree == null && (incoming.isFree === true || incoming.isFree === false)) base.isFree = incoming.isFree;
+    if (incoming.unpublished === true && base.unpublished !== true) base.unpublished = true;
+    if (incoming.isAdult === true) base.isAdult = true;
+    else if (base.isAdult == null && incoming.isAdult === false) base.isAdult = false;
+    if (base.isAdult === true) {
+      base.descriptionSnippet = "";
+      delete base.category;
+      delete base.tags;
+    } else {
+      if (!base.descriptionSnippet && incoming.descriptionSnippet) base.descriptionSnippet = incoming.descriptionSnippet;
+      if (!base.category && incoming.category) base.category = incoming.category;
+      if (!Array.isArray(base.tags) && Array.isArray(incoming.tags)) base.tags = incoming.tags.slice();
+    }
+    base.variations = Array.isArray(base.variations) ? base.variations : [];
+    for (const variation of incoming.variations || []) {
+      if (variation && variation.name) pushVariation(base.variations, variation.name, variation.owned === true);
+    }
+    base.downloads = Array.isArray(base.downloads) ? base.downloads : [];
+    for (const download of incoming.downloads || []) {
+      if (download && download.filename) mergeDownload(base.downloads, download);
+    }
+    return base;
+  }
+
+  function cardRoot(image, baseHref, bounded) {
     let best = image.parentElement;
     let node = image.parentElement;
     const body = image.ownerDocument && image.ownerDocument.body;
     while (node && node !== body) {
       const thumbs = node.querySelectorAll("img.l-library-item-thumbnail").length;
       if (thumbs > 1) break;
+      if (bounded && node !== best && itemIdsIn(node, baseHref).size > 1) break;
       best = node;
       node = node.parentElement;
     }
@@ -1016,8 +1107,8 @@
     return productFromLibraryCard(scope, baseHref, href, null);
   }
 
-  function libraryProduct(image, baseHref) {
-    const card = cardRoot(image) || image.parentElement;
+  function libraryProduct(image, baseHref, bounded) {
+    const card = cardRoot(image, baseHref, bounded) || image.parentElement;
     const imageAnchor = image.closest && image.closest("a[href*='/items/']");
     const anchor = imageAnchor || (card && card.querySelector("a[href*='/items/']"));
     const href = anchor ? absoluteUrl(anchor.getAttribute("href") || anchor.href || "", baseHref) : "";
@@ -1033,7 +1124,7 @@
       if (!card) continue;
       const image = card.querySelector && card.querySelector("img");
       if (image) {
-        push(libraryProduct(image, href));
+        push(libraryProduct(image, href, !document.querySelector("img.l-library-item-thumbnail")));
         continue;
       }
       const anchor = card.querySelector && card.querySelector("a[href*='/items/']");
@@ -1044,10 +1135,15 @@
 
   function extractLibrary(document, href) {
     const products = [];
-    const seen = new Set();
+    const byId = new Map();
     function push(product) {
-      if (!product || seen.has(product.boothId)) return;
-      seen.add(product.boothId);
+      if (!product) return;
+      const existing = byId.get(product.boothId);
+      if (existing) {
+        mergeProduct(existing, product);
+        return;
+      }
+      byId.set(product.boothId, product);
       products.push(product);
     }
     for (const image of document.querySelectorAll("img.l-library-item-thumbnail")) {
@@ -1063,7 +1159,7 @@
       for (const card of document.querySelectorAll(".bg-white, .item-card, li, article")) {
         const image = card.querySelector("img");
         if (image) {
-          push(libraryProduct(image, href));
+          push(libraryProduct(image, href, true));
           continue;
         }
         const anchor = card.querySelector("a[href*='/items/']");
@@ -1091,11 +1187,93 @@
     }
   }
 
+  function isOrderDetailUrl(href) {
+    try {
+      const url = new URL(href);
+      return url.protocol === "https:" && url.hostname === "accounts.booth.pm" && !url.port && !url.username && !url.password
+        && /^\/orders\/\d{4,12}\/?$/.test(url.pathname);
+    } catch {
+      return false;
+    }
+  }
+
+  function boothItemId(link, baseHref) {
+    let url;
+    try {
+      url = new URL(link.getAttribute("href") || "", baseHref);
+    } catch {
+      return "";
+    }
+    if (url.protocol !== "https:" || url.username || url.password || url.port) return "";
+    if (!(url.hostname === "booth.pm" || url.hostname.endsWith(".booth.pm"))) return "";
+    const match = url.pathname.match(/^(?:\/[a-z]{2}(?:-[a-z]{2,4})?)?\/items\/(\d{4,12})\/?$/i);
+    return match ? match[1] : "";
+  }
+
+  function orderSheetShop(sheet) {
+    const group = sheet.closest && sheet.closest(".l-order-detail-by-shop");
+    const header = group && group.querySelector(".l-order-detail-sheet-group-header");
+    if (!header) return "";
+    const named = header.querySelector("a[title]");
+    return clean(named ? named.getAttribute("title") || named.textContent : header.textContent).slice(0, 120);
+  }
+
+  /**
+   * 注文の詳細（accounts.booth.pm/orders/<番号>）。商品ごとの枠（.sheet）から、商品 ID・名前・ショップ・
+   * サムネイルと、ダウンロードの番号とファイル名だけを読む。住所・氏名・電話番号・支払方法・金額・BOOST・
+   * ギフト用 URL は読まない。バリエーションの欄は金額や数量と並ぶので、ここでは読まない。
+   */
+  function extractOrderDetail(document, href) {
+    if (!isOrderDetailUrl(href)) return [];
+    const root = document.querySelector(".manage-page-body") || document.body;
+    if (!root || !root.querySelectorAll) return [];
+    let sheets = [...root.querySelectorAll(".l-order-detail-by-shop .sheet")];
+    if (sheets.length === 0) sheets = [...root.querySelectorAll(".sheet")];
+    const products = [];
+    const byId = new Map();
+    for (const sheet of sheets) {
+      if (sheet.parentElement && sheet.parentElement.closest && sheet.parentElement.closest(".sheet")) continue;
+      const links = [...sheet.querySelectorAll("a[href]")].filter((link) => boothItemId(link, href));
+      const ids = new Set(links.map((link) => boothItemId(link, href)));
+      if (ids.size !== 1) continue;
+      const boothId = [...ids][0];
+      const image = sheet.querySelector("img");
+      const title = links.map((link) => clean(link.textContent)).find(Boolean)
+        || clean(image && image.getAttribute("alt"))
+        || links.map((link) => clean(link.getAttribute("title"))).find(Boolean)
+        || "";
+      if (!title) continue;
+      // 枠の外へ上がってファイル名を探さないよう、切り離した写しで読む。
+      const copy = sheet.cloneNode(true);
+      const downloads = readVariations(copy, true).downloads
+        .filter((row) => row.downloadableId)
+        .map((row) => ({ ...row, variation: "" }));
+      const product = makeProduct({
+        boothId,
+        title: title.slice(0, 300),
+        shop: orderSheetShop(sheet),
+        description: "",
+        url: `https://booth.pm/ja/items/${boothId}`,
+        image: image ? image.getAttribute("src") || "" : "",
+        variations: [],
+        downloads,
+      });
+      const existing = byId.get(boothId);
+      if (existing) mergeProduct(existing, product);
+      else {
+        byId.set(boothId, product);
+        products.push(product);
+      }
+    }
+    return products;
+  }
+
   function extractPage(document, href) {
     if (isItemPage(href)) {
       const item = extractItem(document, href);
       return item ? [item] : [];
     }
+    if (isOrderDetailUrl(href)) return extractOrderDetail(document, href);
     let libraryPath = false;
     try {
       libraryPath = new URL(href).pathname.includes("/library");
@@ -1129,19 +1307,29 @@
     return url.toString();
   }
 
-  function libraryLastPage(document, baseHref) {
+  const MAX_LIBRARY_PAGE = 200;
+
+  // 一覧の最後のページ。200 ページより先は読まないので 200 に丸め、その先があったことを truncated で返す。
+  function libraryLastPageInfo(document, baseHref) {
     let max = 1;
+    let truncated = false;
     const links = document.querySelectorAll("a[href*='page=']");
     for (const link of links) {
       try {
         const url = new URL(link.getAttribute("href") || "", baseHref || "https://accounts.booth.pm/library");
         const page = Number(url.searchParams.get("page"));
-        if (Number.isInteger(page) && page > max && page <= 200) max = page;
+        if (!Number.isInteger(page) || page < 1) continue;
+        if (page > MAX_LIBRARY_PAGE) truncated = true;
+        max = Math.max(max, Math.min(page, MAX_LIBRARY_PAGE));
       } catch {
         // 壊れたリンクはページ数に数えない。
       }
     }
-    return max;
+    return { lastPage: max, truncated };
+  }
+
+  function libraryLastPage(document, baseHref) {
+    return libraryLastPageInfo(document, baseHref).lastPage;
   }
 
   const UNAVAILABLE_TEXT = "公開終了（取得できず）";
@@ -1231,11 +1419,16 @@
   }
 
   function dedupeProducts(products) {
-    const seen = new Set();
+    const byId = new Map();
     const unique = [];
     for (const product of products || []) {
-      if (!product || !product.boothId || seen.has(product.boothId)) continue;
-      seen.add(product.boothId);
+      if (!product || !product.boothId) continue;
+      const existing = byId.get(product.boothId);
+      if (existing) {
+        mergeProduct(existing, product);
+        continue;
+      }
+      byId.set(product.boothId, product);
       unique.push(product);
     }
     return unique;
@@ -1252,7 +1445,11 @@
     isLibraryUrl,
     libraryPageUrl,
     libraryLastPage,
+    libraryLastPageInfo,
     dedupeProducts,
+    mergeProduct,
+    extractOrderDetail,
+    isOrderDetailUrl,
     takeUntilKnown,
     noteIfUnpublished,
     diagnose,

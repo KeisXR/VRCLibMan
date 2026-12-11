@@ -381,7 +381,9 @@ pub fn classify_download_url(url: &Url) -> Hop {
     }
     let path = url.path().to_ascii_lowercase();
     let query = url.query().unwrap_or("").to_ascii_lowercase();
-    if is_age_gate(&path, &query) {
+    // 年齢確認の判定は BOOTH のページだけに当てる。外部の署名付き配信 URL は
+    // ファイル名やクエリに `r18` を含むことがあり、それだけで止めてはいけない。
+    if booth_host(url) && is_age_gate(&path, &query) {
         return Hop::AgeGate;
     }
     if url_is_login(url) {
@@ -392,15 +394,34 @@ pub fn classify_download_url(url: &Url) -> Hop {
 
 fn is_age_gate(path: &str, query: &str) -> bool {
     let haystack = format!("{path}?{query}");
-    [
-        "age_verification",
-        "age-verification",
-        "age_check",
-        "r18",
-        "r-18",
-    ]
-    .iter()
-    .any(|token| haystack.contains(token))
+    if ["age_verification", "age-verification", "age_check"]
+        .iter()
+        .any(|token| haystack.contains(token))
+    {
+        return true;
+    }
+    // `r18` / `r-18` は区切り文字に挟まれたときだけ年齢確認とみなす
+    // （`hair18` や `ver18` のような英数字の一部は対象外）。
+    ["r18", "r-18"]
+        .iter()
+        .any(|token| contains_delimited(&haystack, token))
+}
+
+/// `token` が前後とも英数字以外（または端）に挟まれて現れるか。
+fn contains_delimited(haystack: &str, token: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let mut start = 0;
+    while let Some(offset) = haystack[start..].find(token) {
+        let at = start + offset;
+        let end = at + token.len();
+        let before_ok = at == 0 || !bytes[at - 1].is_ascii_alphanumeric();
+        let after_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if before_ok && after_ok {
+            return true;
+        }
+        start = at + 1;
+    }
+    false
 }
 
 fn url_is_login(url: &Url) -> bool {
@@ -1046,6 +1067,53 @@ mod tests {
         assert!(classify_at < send_at);
         assert!(!fetch.contains("println"));
         assert!(!fetch.contains("eprintln"));
+    }
+
+    /// 外部の署名付き配信 URL は、ファイル名に `r18` などを含んでも年齢確認扱いにしない。
+    #[test]
+    fn external_cdn_names_containing_r18_are_followed() {
+        for raw in [
+            "https://cdn.example.test/files/hair18.zip?token=secret",
+            "https://cdn.example.test/files/ver18.unitypackage",
+            "https://cdn.example.test/files/outfit_r18.zip",
+            "https://cdn.example.test/r18/outfit.zip?r18=1",
+            "https://cdn.example.test/files/age_verification.zip",
+        ] {
+            let url = Url::parse(raw).unwrap();
+            assert_eq!(classify_download_url(&url), Hop::Follow, "{raw}");
+        }
+    }
+
+    /// BOOTH 上の年齢確認ページは止め、英数字の一部に含まれるだけの `18` は通す。
+    #[test]
+    fn booth_age_gates_need_delimited_r18_tokens() {
+        for raw in [
+            "https://booth.pm/age_verification",
+            "https://booth.pm/age-verification",
+            "https://booth.pm/age_check?return=1",
+            "https://booth.pm/ja/items/123?r18=1",
+            "https://booth.pm/r18/items",
+            "https://booth.pm/r-18/items",
+            "https://booth.pm/ja/items/123?tag=outfit_r18",
+            "https://booth.pm/ja/items/123?tag=outfit-r-18",
+        ] {
+            let url = Url::parse(raw).unwrap();
+            assert_eq!(classify_download_url(&url), Hop::AgeGate, "{raw}");
+        }
+        for raw in [
+            "https://booth.pm/ja/items/123?q=hair18",
+            "https://booth.pm/ja/items/123?q=ver18",
+            "https://booth.pm/ja/items/123?q=color18",
+            "https://booth.pm/ja/items/123?q=avatar18",
+            "https://booth.pm/downloadables/2336025",
+        ] {
+            let url = Url::parse(raw).unwrap();
+            assert_eq!(classify_download_url(&url), Hop::Follow, "{raw}");
+        }
+        assert!(is_age_gate("/r18", ""));
+        assert!(is_age_gate("/", "r18=1"));
+        assert!(!is_age_gate("/hair18.zip", ""));
+        assert!(!is_age_gate("/r180", ""));
     }
 
     /// 受け取ったファイルは、閉じてログイン画面でないと分かったあと、返す前に印を付ける。

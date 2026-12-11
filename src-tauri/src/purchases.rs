@@ -1606,6 +1606,59 @@ mod tests {
         assert_eq!(status(&connection, false).unwrap().orders, 0);
     }
 
+    /// 読めずに飛ばした注文（詳細が未取得のまま）は次の読み込みでも新しい順で残り、
+    /// ほかの注文の詳細を読む妨げにならない。途中で止まった読み直し（`force_full`）は
+    /// 前回の「最後まで読んだ」印を消さない。
+    #[test]
+    fn skipped_details_stay_pending_and_partial_rewalks_keep_the_complete_mark() {
+        let mut connection = db();
+        apply_list_page(
+            &mut connection,
+            &[
+                listed("1001", OrderState::Confirmed, "2026-11-01T10:00:00+09:00"),
+                listed("1002", OrderState::Confirmed, "2026-11-02T10:00:00+09:00"),
+                listed("1003", OrderState::Confirmed, "2026-11-03T10:00:00+09:00"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            pending_detail_ids(&connection).unwrap(),
+            vec!["1003".to_string(), "1002".to_string(), "1001".to_string()]
+        );
+        // 1003 is unreadable and skipped; the walk goes on to read the others.
+        for (id, at) in [
+            ("1002", "2026-11-02T10:00:00+09:00"),
+            ("1001", "2026-11-01T10:00:00+09:00"),
+        ] {
+            apply_detail(
+                &mut connection,
+                &detail(
+                    id,
+                    at,
+                    false,
+                    vec![item("2001", "見本の衣装", Some(500), None)],
+                ),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            pending_detail_ids(&connection).unwrap(),
+            vec!["1003".to_string()]
+        );
+        assert!(!history_complete(&connection).unwrap());
+        finish_walk(&connection, true).unwrap();
+        assert!(history_complete(&connection).unwrap());
+        assert!(history_read(&connection).unwrap());
+        // A forced re-walk that stopped before the last page does not erase the mark.
+        finish_walk(&connection, false).unwrap();
+        assert!(history_complete(&connection).unwrap());
+        // The skipped order is still offered to the next walk.
+        assert_eq!(
+            pending_detail_ids(&connection).unwrap(),
+            vec!["1003".to_string()]
+        );
+    }
+
     #[test]
     fn a_checkout_record_is_completed_by_its_detail_and_keeps_labels() {
         let mut connection = db();

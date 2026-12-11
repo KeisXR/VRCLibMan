@@ -626,37 +626,7 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
                     );
                 }
             };
-            match db::settings(&connection).and_then(|settings| {
-                db::save_settings(
-                    &connection,
-                    &crate::model::SettingsInput {
-                        confidence_threshold: settings.confidence_threshold,
-                        library_folder: settings.library_folder,
-                        builtin_browser: settings.builtin_browser,
-                        browser_force_dark: settings.browser_force_dark,
-                        browser_auto_register: settings.browser_auto_register,
-                        booth_link_target: settings.booth_link_target,
-                        remote_library_folder: settings.remote_library_folder,
-                        remote_auto_sync: settings.remote_auto_sync,
-                        route_downloads: enabled,
-                        background_mode: settings.background_mode,
-                        launch_at_login: settings.launch_at_login,
-                        classification_dismissed_version: settings.classification_dismissed_version,
-                        ui_rail_width: settings.ui_rail_width,
-                        ui_rail_collapsed: settings.ui_rail_collapsed,
-                        ui_genre_width: settings.ui_genre_width,
-                        ui_genre_collapsed: settings.ui_genre_collapsed,
-                        ui_projects_view: settings.ui_projects_view,
-                        preview_pane: settings.preview_pane,
-                        preview_pane_width: settings.preview_pane_width,
-                        avatar_hero: crate::model::DEFAULT_AVATAR_HERO.into(),
-                        right_panel_tabs: settings.right_panel_tabs,
-                        sidebar_avatars: settings.sidebar_avatars,
-                        check_update_on_startup: settings.check_update_on_startup,
-                        ui_update_dismissed_version: settings.ui_update_dismissed_version,
-                    },
-                )
-            }) {
+            match save_route_downloads(&connection, enabled) {
                 Ok(()) => enabled,
                 Err(err) => {
                     return response_for(
@@ -1535,6 +1505,18 @@ fn tokens_match(provided: &str, expected: &str) -> bool {
     diff == 0
 }
 
+/// 拡張からの「自動整理」切り替えを保存する。ほかの設定はいまの値をそのまま保つ。
+fn save_route_downloads(connection: &rusqlite::Connection, enabled: bool) -> Result<(), String> {
+    db::update_settings(
+        connection,
+        &crate::model::SettingsPatch {
+            route_downloads: Some(enabled),
+            ..Default::default()
+        },
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2262,5 +2244,46 @@ mod companion_tests {
             .query_row("SELECT COUNT(*) FROM settings", [], |r| r.get(0))
             .unwrap();
         assert_eq!(count, 1);
+    }
+
+    /// 拡張から自動整理を切り替えても、利用者が選んだアバター見出しの表示は残る。
+    #[test]
+    fn toggling_route_downloads_keeps_the_avatar_hero_setting() {
+        let connection = crate::db::open_memory().unwrap();
+        crate::db::update_settings(
+            &connection,
+            &crate::model::SettingsPatch {
+                avatar_hero: Some("large".into()),
+                preview_pane_width: Some(720),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let library = tempfile::tempdir().unwrap();
+        let library_path = library.path().to_string_lossy().to_string();
+        crate::db::update_settings(
+            &connection,
+            &crate::model::SettingsPatch {
+                library_folder: Some(library_path.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        save_route_downloads(&connection, true).unwrap();
+        let on = crate::db::settings(&connection).unwrap();
+        assert!(on.route_downloads);
+        assert_eq!(on.avatar_hero, "large");
+        assert_eq!(on.preview_pane_width, 720);
+        assert_eq!(on.library_folder, library_path);
+        save_route_downloads(&connection, false).unwrap();
+        let off = crate::db::settings(&connection).unwrap();
+        assert!(!off.route_downloads);
+        assert_eq!(off.avatar_hero, "large");
+        assert_eq!(off.preview_pane_width, 720);
+        let production = include_str!("local_import.rs")
+            .split("mod tests")
+            .next()
+            .unwrap();
+        assert!(!production.contains("avatar_hero: crate::model::DEFAULT_AVATAR_HERO"));
     }
 }

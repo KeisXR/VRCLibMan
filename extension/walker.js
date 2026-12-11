@@ -7,8 +7,12 @@
   root.VrcLibManWalker = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   const LOGIN_NOTICE = "BOOTH のログインが切れているようです。BOOTH にログインしてから、もう一度読み込んでください";
+  const LIST_UNREADABLE = "購入履歴の一覧を読めませんでした。時間を空けてもう一度お試しください";
   const DETAIL_UNREADABLE = "注文の詳細を読めませんでした。BOOTH のページの形が変わった可能性があります";
+  const MAX_CONSECUTIVE_DETAIL_SKIPS = 3;
   const MAX_PAGE = 200;
+  const TRUNCATED_NOTICE = "一覧が 200 ページを超えていたため、200 ページ目までで止めました。それより古いものは読んでいません";
+  const PURCHASES_TRUNCATED_NOTICE = "購入履歴が 200 ページを超えていたため、200 ページ目までで止めました。それより古い注文は読んでいません";
 
   function stop(message) {
     const error = new Error(message);
@@ -123,7 +127,12 @@
         const doc = parse(await response.text(), landed);
         const found = extract.extractPage(doc, landed);
         collected.pages += 1;
-        if (page === 1) lastPage = Math.min(MAX_PAGE, Math.max(1, extract.libraryLastPage(doc, landed)));
+        // 前後数ページだけを並べるページ送りもあるので、2 ページ目以降でも最後のページを読み直す。
+        const info = extract.libraryLastPageInfo
+          ? extract.libraryLastPageInfo(doc, landed)
+          : { lastPage: extract.libraryLastPage(doc, landed), truncated: false };
+        lastPage = Math.min(MAX_PAGE, Math.max(lastPage, Number(info.lastPage) || 1));
+        if (info.truncated) collected.truncated = true;
         if (found.length === 0) return;
         const taken = extract.takeUntilKnown(found, knownIds);
         collected.products = extract.dedupeProducts(collected.products.concat(taken.products));
@@ -136,12 +145,13 @@
 
     // knownIds があれば、各一覧で登録済みの商品に出会うまで読む（新しい購入だけ）。
     async function walkLibrary({ knownIds = null } = {}) {
-      const collected = { products: [], pages: 0, stopped: false };
+      const collected = { products: [], pages: 0, stopped: false, truncated: false };
       try {
         for (const section of shared.LIBRARY_SECTIONS) {
           await readLibrarySection(section, knownIds, collected);
         }
-        // 3 つの一覧を最後まで読めたときだけ、ファイル一覧の比較に使える。
+        // 3 つの一覧を最後まで読めたときだけ、ファイル一覧の比較に使える。200 ページで切ったときは最後まで読めていない。
+        if (collected.truncated) return { ...collected, complete: false, notice: TRUNCATED_NOTICE };
         return { ...collected, complete: !knownIds };
       } catch (error) {
         return {
@@ -214,8 +224,10 @@
 
     // 購入履歴：一覧を新しい順に 1 ページずつ読み、アプリに保存する。一度最後まで読んだあとは、
     // 新しい注文の無いページで一覧を止める。続けて、アプリが詳細を持っていない注文を 1 件ずつ読む。
-    async function walkPurchases({ complete = false } = {}) {
-      const report = { pages: 0, added: 0, removed: 0, details: 0, listComplete: false, notice: "", cancelled: false };
+    // forceFull は「最初から読み直す」。前回最後まで読んだかどうかに関わらず、一覧を最後のページまで読む。
+    async function walkPurchases({ complete = false, forceFull = false } = {}) {
+      const report = { pages: 0, added: 0, removed: 0, details: 0, skippedDetails: 0, listComplete: false, truncated: false, notice: "", cancelled: false };
+      const stopEarly = complete && !forceFull;
       try {
         let lastPage = 1;
         for (let page = 1; page <= lastPage; page += 1) {
@@ -229,24 +241,38 @@
           const { landed, doc } = await readOrdersPage(url, { list: true });
           const listed = purchases.orderList(doc, landed);
           checkCancel();
+          if (listed.orders.length === 0 && listed.hasContainer === false) {
+            throw stop(LIST_UNREADABLE);
+          }
           const applied = await deps.app("/purchases/list", { href: landed, orders: listed.orders });
           report.pages += 1;
           report.added += Number(applied.added) || 0;
           report.removed += Number(applied.removed) || 0;
-          if (page === 1) lastPage = Math.min(MAX_PAGE, Math.max(1, Number(listed.lastPage) || 1));
-          if (listed.orders.length === 0 || page >= lastPage || (complete && !applied.news)) {
-            report.listComplete = true;
+          lastPage = Math.min(MAX_PAGE, Math.max(lastPage, Number(listed.lastPage) || 1));
+          if (listed.truncated || Number(listed.lastPage) > MAX_PAGE) report.truncated = true;
+          if (listed.orders.length === 0 || page >= lastPage || (stopEarly && !applied.news)) {
+            // 200 ページの上限で読み残したときだけ、最後まで読んだ印を付けない。
+            report.listComplete = !(report.truncated && page >= MAX_PAGE);
             break;
           }
         }
         const pending = await deps.app("/purchases/pending");
         const ids = (Array.isArray(pending.ids) ? pending.ids : []).filter((id) => /^\d{4,12}$/.test(String(id)));
+        let consecutiveSkips = 0;
         for (let index = 0; index < ids.length; index += 1) {
           const id = String(ids[index]);
           progress({ line: `注文の詳細 ${index + 1} / ${ids.length}`, current: index + 1, total: ids.length, count: report.details });
           const { landed, doc } = await readOrdersPage(`${shared.ORDERS_URL}/${id}`, { detail: id });
           const detail = purchases.orderDetail(doc, landed);
-          if (!detail || detail.orderId !== id) throw stop(DETAIL_UNREADABLE);
+          // 読めない注文が 1 件あっても、残りの注文は読み続ける（ログイン切れ・429 / 503・通信の失敗は上で止まる）。
+          // ただし 3 件続けて読めないときはページの形が変わった可能性が高いため止める。
+          if (!detail || detail.orderId !== id) {
+            report.skippedDetails += 1;
+            consecutiveSkips += 1;
+            if (consecutiveSkips >= MAX_CONSECUTIVE_DETAIL_SKIPS) throw stop(DETAIL_UNREADABLE);
+            continue;
+          }
+          consecutiveSkips = 0;
           checkCancel();
           const applied = await deps.app("/purchases/detail", { href: landed, detail });
           report.details += 1;
@@ -256,6 +282,16 @@
         if (error.cancelled) report.cancelled = true;
         else report.notice = messageOf(error);
       }
+      const notes = [report.notice];
+      if (report.truncated) notes.push(PURCHASES_TRUNCATED_NOTICE);
+      if (report.skippedDetails > 0) {
+        if (report.notice === DETAIL_UNREADABLE) {
+          notes[0] = `${DETAIL_UNREADABLE}（${report.skippedDetails} 件続けて読めなかったため止めました）`;
+        } else {
+          notes.push(`${DETAIL_UNREADABLE}（${report.skippedDetails} 件。ほかの注文は読み続けました）`);
+        }
+      }
+      report.notice = notes.filter(Boolean).join("。");
       if (report.listComplete || report.pages > 0 || report.details > 0) {
         try {
           await deps.app("/purchases/finish", { listComplete: report.listComplete });
@@ -279,7 +315,7 @@
   }
 
   function summaryLine(kind, result, report) {
-    if (kind === "purchases") {
+    if (kind === "purchases" || kind === "purchases-full") {
       const base = `購入履歴 ${result.pages} ページ、新しい注文 ${result.added} 件、詳細 ${result.details} 件`;
       if (result.cancelled) return `中止しました。${base}を保存しました`;
       return result.notice ? `${base}。${result.notice}` : base;
@@ -287,5 +323,5 @@
     return report || "";
   }
 
-  return { createWalker, summaryLine, LOGIN_NOTICE, DETAIL_UNREADABLE, ordersPath, libraryPage };
+  return { createWalker, summaryLine, LOGIN_NOTICE, DETAIL_UNREADABLE, TRUNCATED_NOTICE, PURCHASES_TRUNCATED_NOTICE, ordersPath, libraryPage };
 });

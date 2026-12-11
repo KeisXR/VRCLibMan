@@ -159,3 +159,25 @@ test("dates, yen and states are parsed strictly", () => {
   assert.equal(parseYen("無料"), null);
   assert.equal(orderState(null), "unknown");
 });
+
+test("an order list past page 200 is clamped to 200 and reported as truncated", () => {
+  const document = listPage(listCard("90000001", "completed", "発送完了", "見本", "2026/11/02 09:30:20"), 3);
+  const extra = parseHTML('<a href="/orders?page=210">210</a>').document.querySelector("a");
+  document.querySelector(".l-orders-index").append(extra);
+  const result = orderList(document, "https://accounts.booth.pm/orders?page=2");
+  assert.equal(result.lastPage, 200, "not 1, and not the window's own last page");
+  assert.equal(result.truncated, true);
+  assert.equal(result.hasContainer, true);
+  const short = orderList(listPage(listCard("90000001", "completed", "発送完了", "見本", "2026/11/02 09:30:20"), 3), "https://accounts.booth.pm/orders");
+  assert.equal(short.lastPage, 3);
+  assert.equal(short.truncated, false);
+});
+
+test("an order list without the order history frame says so, and an empty history still has its frame", () => {
+  const stripped = orderList(parseHTML("<html><body><p>エラーが発生しました</p></body></html>").document, "https://accounts.booth.pm/orders");
+  assert.deepEqual(stripped, { orders: [], lastPage: 1, truncated: false, hasContainer: false });
+  const empty = orderList(parseHTML('<html><body><div class="manage-page-body"><div class="l-orders-index"><p>注文はありません</p></div></div></body></html>').document, "https://accounts.booth.pm/orders");
+  assert.equal(empty.orders.length, 0);
+  assert.equal(empty.hasContainer, true);
+  assert.equal(orderList(listPage(""), "https://booth.pm/orders").hasContainer, false);
+});

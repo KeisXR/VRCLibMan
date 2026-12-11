@@ -932,11 +932,12 @@ export function PurchasesPage({ view, group, year }: { view: PurchaseView; group
   const running = starting || Boolean(status?.running) || walkProgress !== null;
   const walkMessage = walkProgress?.message || message || "購入履歴を読み込んでいます";
 
-  async function read() {
+  /** `forceFull` は「最初から読み直す」。前回最後まで読んだ印があっても、一覧を最後のページまで読む。 */
+  async function read(forceFull = false) {
     setStarting(true);
     setMessage("");
     try {
-      const report = await api.importBoothPurchases();
+      const report = await api.importBoothPurchases({ forceFull });
       const counts = walkSummary(report);
       if (report.notice) fail(`${counts}。${report.notice}`);
       else if (report.cancelled) notify(`中止しました。${counts}`);
@@ -982,6 +983,18 @@ export function PurchasesPage({ view, group, year }: { view: PurchaseView; group
             // 読み込み済みなら閲覧が主役なので、読み込みは副操作の見た目にする。
             <button id="purchase-read" className={empty ? "button primary" : "button secondary"} type="button" disabled={running} onClick={() => void read()}>
               購入履歴を読み込む
+            </button>
+          )}
+          {builtinBrowser && !empty && (
+            <button
+              id="purchase-read-full"
+              className="button secondary"
+              type="button"
+              disabled={running}
+              title="前回の続きからではなく、購入履歴の一覧を最後のページまで読み直します"
+              onClick={() => void read(true)}
+            >
+              最初から読み直す
             </button>
           )}
           {running && (

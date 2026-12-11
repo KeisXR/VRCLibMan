@@ -410,7 +410,8 @@ export const api = {
   importBoothPage: () => call<ImportReport>("import_booth_page"),
   importBoothLibrary: () => call<LibraryWalkReport>("import_booth_library"),
   cancelBoothLibrary: () => call<void>("cancel_booth_library"),
-  importBoothPurchases: () => call<PurchaseWalkReport>("import_booth_purchases"),
+  importBoothPurchases: (options?: { forceFull?: boolean }) =>
+    call<PurchaseWalkReport>("import_booth_purchases", { forceFull: options?.forceFull ?? false }),
   cancelBoothPurchases: () => call<void>("cancel_booth_purchases"),
   purchaseHistory: (query: PurchaseQuery) =>
     readWithTimeout(() => call<PurchasePage>("purchase_history", { query }), "購入履歴"),

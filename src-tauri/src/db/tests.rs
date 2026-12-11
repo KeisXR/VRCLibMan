@@ -4367,10 +4367,10 @@ fn browser_download_needs_the_opt_in_and_routing_before_any_file_moves() {
             .contains("自動整理はオフ")
     );
     browser_settings(&connection, &library, true, true).unwrap();
-    assert!(
-        plan_browser_download(&connection, "424242", "", "note.txt")
-            .unwrap_err()
-            .contains("ダウンロード番号")
+    // A real name that is not an asset is refused before any request, with its own reason.
+    assert_eq!(
+        plan_browser_download(&connection, "424242", "", "note.txt").unwrap_err(),
+        BROWSER_UNSUPPORTED_FILE_MESSAGE
     );
     let plan = plan_browser_download(&connection, "424242", "通常", "2336025").unwrap();
     assert_eq!(plan.downloadable_id, "2336025");
@@ -6341,4 +6341,347 @@ fn merging_or_deleting_an_avatar_updates_the_sidebar_list() {
     plain_avatars(&connection, &["pin-e"]);
     delete_avatar(&mut connection, "pin-e").unwrap();
     assert_eq!(settings(&connection).unwrap().sidebar_avatars, ["pin-d"]);
+}
+
+fn paid_and_free_product(connection: &mut Connection, id: &str) {
+    let payload = format!(
+        r#"[{{"boothId":"{id}","title":"架空の衣装","downloads":[{{"filename":"paid_body.zip","variation":"有料版","downloadableId":"9500001"}}]}}]"#
+    );
+    import_products(connection, &parse_export(&payload).unwrap()).unwrap();
+}
+
+fn watched_current(connection: &Connection, id: &str) -> Option<HashSet<String>> {
+    crate::asset_updates::file_watches(connection)
+        .unwrap()
+        .get(id)
+        .and_then(|watch| watch.current_files.clone())
+}
+
+/// 無料・有料が混ざった商品で無料分だけ取得しても、未取得の有料ファイルは
+/// 「以前のファイル」に回らない（無料一覧は商品のファイル全部ではない）。
+#[test]
+fn free_files_of_a_hybrid_product_keep_missing_paid_files_current() {
+    let mut connection = open_memory().unwrap();
+    paid_and_free_product(&mut connection, "7171717");
+    let free = vec![IncomingDownload {
+        filename: "free_sample.zip".into(),
+        size_bytes: None,
+        variation: "無料版".into(),
+        downloadable_id: "9500002".into(),
+    }];
+    assert_eq!(
+        store_free_files(&mut connection, "7171717", &free, Some(true), None).unwrap(),
+        2
+    );
+    let current = watched_current(&connection, "7171717");
+    assert!(
+        current
+            .as_ref()
+            .is_none_or(|set| set.contains("9500001") || set.contains("paid_body.zip")),
+        "{current:?}"
+    );
+    let still: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM product_files WHERE booth_id = '7171717' AND downloadable_id = '9500001'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(still, 1);
+    let production = include_str!("downloads.rs");
+    let free_body = &production[production.find("pub(crate) fn store_free_files").unwrap()..];
+    let free_body = &free_body[..free_body
+        .find("pub(crate) fn store_purchased_files")
+        .unwrap()];
+    assert!(free_body.contains("        false,\n    )"));
+}
+
+/// ライブラリの 1 枚のカードから読んだファイルも、商品の全部とはみなさない。
+#[test]
+fn single_card_purchased_files_do_not_supersede_other_rows() {
+    let mut connection = open_memory().unwrap();
+    paid_and_free_product(&mut connection, "7272727");
+    let card = IncomingProduct {
+        booth_id: "7272727".into(),
+        title: String::new(),
+        shop: String::new(),
+        description_snippet: String::new(),
+        url: String::new(),
+        thumbnail_url: None,
+        variations: vec![IncomingVariation {
+            name: "別版".into(),
+            owned: true,
+        }],
+        downloads: vec![IncomingDownload {
+            filename: "other_edition.zip".into(),
+            size_bytes: None,
+            variation: "別版".into(),
+            downloadable_id: "9500003".into(),
+        }],
+        is_free: None,
+        is_adult: None,
+        unpublished: None,
+        received_gift: None,
+        booth_category: None,
+        booth_tags: None,
+    };
+    store_purchased_files(&mut connection, &card).unwrap();
+    let current = watched_current(&connection, "7272727");
+    assert!(
+        current
+            .as_ref()
+            .is_none_or(|set| set.contains("9500001") || set.contains("paid_body.zip")),
+        "{current:?}"
+    );
+}
+
+/// 動画や PDF は、ダウンロードの前にも後にも「種類に対応していない」と伝える
+/// （ログインを確かめるよう案内しない）。
+#[test]
+fn unsupported_browser_files_say_so_before_and_after_the_download() {
+    let mut connection = open_memory().unwrap();
+    let root = crate::library_files::resolved_temp_dir().join(format!(
+        "vrclibman-browser-unsupported-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let library = root.join("library");
+    let downloads = root.join("Downloads");
+    std::fs::create_dir_all(&library).unwrap();
+    std::fs::create_dir_all(&downloads).unwrap();
+    let payload = r#"{"boothId":"434343","title":"架空の衣装","downloads":[{"filename":"howto.mp4","variation":"","downloadableId":"9600001"},{"filename":"manual.PDF","variation":"","downloadableId":"9600002"},{"filename":"9600003","variation":"通常","downloadableId":"9600003"},{"filename":"衣装 v1.0","variation":"","downloadableId":"9600004"}]}"#;
+    import_products(&mut connection, &parse_export(payload).unwrap()).unwrap();
+    browser_settings(&connection, &library, true, true).unwrap();
+    for name in ["howto.mp4", "manual.PDF"] {
+        assert_eq!(
+            plan_browser_download(&connection, "434343", "", name).unwrap_err(),
+            BROWSER_UNSUPPORTED_FILE_MESSAGE,
+            "{name}"
+        );
+    }
+    // A number-only placeholder or a version-like tail is still tried: its type is unknown.
+    let plan = plan_browser_download(&connection, "434343", "通常", "9600003").unwrap();
+    assert_eq!(plan.downloadable_id, "9600003");
+    assert!(plan_browser_download(&connection, "434343", "", "衣装 v1.0").is_ok());
+
+    struct ClearDownloads;
+    impl Drop for ClearDownloads {
+        fn drop(&mut self) {
+            crate::library_files::set_test_downloads(None);
+        }
+    }
+    let _clear = ClearDownloads;
+    crate::library_files::set_test_downloads(Some(downloads.clone()));
+    let staging = crate::library_files::prepare_staging_dir(&downloads, "434343").unwrap();
+    let video = staging.join("howto.mp4");
+    std::fs::write(&video, b"\x00\x00\x00\x18ftypmp42").unwrap();
+    let refused = commit_browser_download(&mut connection, &plan, &video).unwrap_err();
+    assert_eq!(refused, BROWSER_UNSUPPORTED_FILE_MESSAGE);
+    assert!(!refused.contains("ログイン"));
+    assert!(!video.exists());
+    let still: String = connection
+        .query_row(
+            "SELECT filename FROM product_files WHERE booth_id = '434343' AND variation = '通常'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(still, "9600003");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 残ったファイルの一覧は読むだけで、ファイルを動かさず、商品も作らない。
+/// 新しく置かれたファイルも、呼ぶたびに見つける。
+#[test]
+fn scan_staged_leftovers_lists_files_without_moving_them() {
+    let connection = open_memory().unwrap();
+    let root = crate::library_files::resolved_temp_dir()
+        .join(format!("vrclibman-staged-scan-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let library = root.join("library");
+    let downloads = root.join("Downloads");
+    std::fs::create_dir_all(&library).unwrap();
+    std::fs::create_dir_all(&downloads).unwrap();
+    struct ClearDownloads;
+    impl Drop for ClearDownloads {
+        fn drop(&mut self) {
+            crate::library_files::set_test_downloads(None);
+        }
+    }
+    let _clear = ClearDownloads;
+    crate::library_files::set_test_downloads(Some(downloads.clone()));
+    assert!(scan_staged_leftovers(&connection).unwrap().is_empty());
+
+    let staging = crate::library_files::prepare_staging_dir(&downloads, "818181").unwrap();
+    let first = staging.join("body.unitypackage");
+    std::fs::write(&first, b"pkg").unwrap();
+    let off = scan_staged_leftovers(&connection).unwrap();
+    assert_eq!(off.len(), 1);
+    assert_eq!(off[0].booth_id, "818181");
+    assert_eq!(off[0].filename, "body.unitypackage");
+    assert!(off[0].reason.contains("自動整理はオフ"));
+    assert!(first.exists());
+
+    browser_settings(&connection, &library, false, true).unwrap();
+    let second = staging.join("howto.mp4");
+    std::fs::write(&second, b"\x00\x00\x00\x18ftypmp42").unwrap();
+    let other = crate::library_files::prepare_staging_dir(&downloads, "828282").unwrap();
+    let login = other.join("hair.zip");
+    std::fs::write(
+        &login,
+        b"<!doctype html><html><head><title>login</title></head></html>",
+    )
+    .unwrap();
+    let found = scan_staged_leftovers(&connection).unwrap();
+    assert_eq!(found.len(), 3);
+    let reason = |name: &str| {
+        found
+            .iter()
+            .find(|item| item.filename == name)
+            .map(|item| item.reason.clone())
+            .unwrap()
+    };
+    assert_eq!(reason("body.unitypackage"), STAGED_READY_NOTE);
+    assert_eq!(reason("howto.mp4"), BROWSER_UNSUPPORTED_FILE_MESSAGE);
+    assert_eq!(reason("hair.zip"), BROWSER_LOGIN_MESSAGE);
+    // Nothing moved, nothing rewritten, no product row created.
+    assert_eq!(std::fs::read(&first).unwrap(), b"pkg");
+    assert!(second.exists());
+    assert!(login.exists());
+    assert!(!library.join("818181").exists());
+    let products: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM products WHERE booth_id IN ('818181', '828282')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(products, 0);
+
+    connection
+        .execute_batch(
+            "INSERT INTO products (booth_id, title, imported_at, updated_at) VALUES ('818181', '架空の服', 't', 't');
+             INSERT INTO product_exclusions (booth_id, excluded_at) VALUES ('818181', 't');",
+        )
+        .unwrap();
+    let excluded = scan_staged_leftovers(&connection).unwrap();
+    assert!(
+        excluded
+            .iter()
+            .filter(|item| item.booth_id == "818181")
+            .all(|item| item.reason.contains("除外"))
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 拡張に「もうある」と返す商品から、まだライブラリの本当の行ではない 4 種類だけを外す。
+#[test]
+fn known_booth_ids_leaves_out_stubs_exclusions_and_unowned_rows() {
+    let mut connection = open_memory().unwrap();
+    let json = r#"{"products":[
+        {"boothId":"9100001","title":"持っている服","shop":"工房","variations":[{"name":"通常","owned":true}]},
+        {"boothId":"9100002","title":"無料の小物","shop":"工房","description":"無料配布です。","isFree":true},
+        {"boothId":"9100003","title":"除外した服","shop":"工房"},
+        {"boothId":"9100004","title":"購入途中の服","shop":"工房"},
+        {"boothId":"9100005","title":"登録だけの服","shop":"工房","variations":[{"name":"通常","owned":false}]},
+        {"boothId":"9100006","title":"ファイルのある服","shop":"工房","variations":[{"name":"通常","owned":false}],"downloads":[{"filename":"body.zip","variation":"通常","downloadableId":"9100606"}]},
+        {"boothId":"9100007","title":"購入済みの服","shop":"工房","variations":[{"name":"通常","owned":true}]},
+        {"boothId":"9100008","title":"ファイルを取った服","shop":"工房","downloads":[{"filename":"hair.zip","variation":"","downloadableId":"9100808"}]}
+    ]}"#;
+    import_products(&mut connection, &parse_export(json).unwrap()).unwrap();
+    // (d) The bare row「無料の商品を追加」leaves before the public read fills it.
+    let provisional =
+        add_free_product(&mut connection, "https://booth.pm/ja/items/9100009").unwrap();
+    assert_eq!(provisional, "9100009");
+    // A provisional row that already has a file row is a real entry.
+    add_free_product(&mut connection, "https://booth.pm/ja/items/9100010").unwrap();
+    store_free_files(
+        &mut connection,
+        "9100010",
+        &[IncomingDownload {
+            filename: "free.zip".into(),
+            size_bytes: None,
+            variation: String::new(),
+            downloadable_id: "9101010".into(),
+        }],
+        Some(true),
+        None,
+    )
+    .unwrap();
+    connection
+        .execute_batch(
+            // (a) excluded.
+            "INSERT INTO product_exclusions (booth_id, excluded_at) VALUES ('9100003', 't');
+             -- (b) a checkout stub with no file and no owned edition.
+             INSERT INTO settings (key, value) VALUES ('browser_auto_pending:9100004', '1');
+             INSERT INTO settings (key, value) VALUES ('browser_auto_seen:9100004', '1');
+             -- A pending mark on an owned product does not hide it.
+             INSERT INTO settings (key, value) VALUES ('extension_import_pending:9100007', '1');
+             -- A pending mark on a product with files does not hide it.
+             INSERT INTO settings (key, value) VALUES ('browser_auto_seen:9100008', '1');",
+        )
+        .unwrap();
+    let known: HashSet<String> = known_booth_ids(&connection).unwrap().into_iter().collect();
+    for kept in [
+        "9100001", "9100002", "9100006", "9100007", "9100008", "9100010",
+    ] {
+        assert!(known.contains(kept), "{kept} should stay known");
+    }
+    for left in ["9100003", "9100004", "9100005", "9100009"] {
+        assert!(!known.contains(left), "{left} should not be known");
+    }
+
+    // A pending mark that was cleared ('0') is not a stub.
+    connection
+        .execute(
+            "UPDATE settings SET value = '0' WHERE key IN ('browser_auto_pending:9100004', 'browser_auto_seen:9100004')",
+            [],
+        )
+        .unwrap();
+    assert!(
+        known_booth_ids(&connection)
+            .unwrap()
+            .iter()
+            .any(|id| id == "9100004")
+    );
+    // Owning an edition later makes the registration-only row known.
+    connection
+        .execute(
+            "UPDATE product_variations SET owned = 1 WHERE booth_id = '9100005'",
+            [],
+        )
+        .unwrap();
+    assert!(
+        known_booth_ids(&connection)
+            .unwrap()
+            .iter()
+            .any(|id| id == "9100005")
+    );
+    // The public read fills the provisional row's text, and then it is known.
+    connection
+        .execute(
+            "UPDATE products SET shop = '工房' WHERE booth_id = '9100009'",
+            [],
+        )
+        .unwrap();
+    assert!(
+        known_booth_ids(&connection)
+            .unwrap()
+            .iter()
+            .any(|id| id == "9100009")
+    );
+}
+
+/// `/library/free_downloads` から読んだ、ファイル行のない普通の無料商品は「もうある」に残る。
+#[test]
+fn known_booth_ids_keeps_free_library_products_without_files() {
+    let mut connection = open_memory().unwrap();
+    let json = r#"{"products":[
+        {"boothId":"9200001","title":"無料のギミック","shop":"工房","descriptionSnippet":"無料です","isFree":true},
+        {"boothId":"9200002","title":"無料の服","shop":"","isFree":true}
+    ]}"#;
+    import_products(&mut connection, &parse_export(json).unwrap()).unwrap();
+    let known = known_booth_ids(&connection).unwrap();
+    assert!(known.iter().any(|id| id == "9200001"));
+    assert!(known.iter().any(|id| id == "9200002"));
 }

@@ -2417,13 +2417,30 @@ pub async fn unity_project_suggestions(
     .await
 }
 
+/// 整理を待っているダウンロードを、開くたびにフォルダから数え直す（起動時の一覧だけに頼らない）。
+/// フォルダの走査は UI スレッドと非同期の実行器の外で行う。
 #[tauri::command]
-pub fn list_staged_downloads(state: State<'_, AppState>) -> Result<Vec<StagedLeftover>, String> {
-    state
-        .staged_left
-        .lock()
-        .map(|left| left.clone())
-        .map_err(|_| "一覧を読めません".to_string())
+pub async fn list_staged_downloads(app: AppHandle) -> Result<Vec<StagedLeftover>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let downloads = crate::library_files::downloads_folder()?;
+        let paths = crate::library_files::staged_download_candidates(&downloads);
+        let state = app.state::<AppState>();
+        let left = if paths.is_empty() {
+            Vec::new()
+        } else {
+            let snapshot = {
+                let connection = db(&state)?;
+                db::staged_scan_snapshot(&connection, &paths)?
+            };
+            db::evaluate_staged_leftovers(&downloads, &paths, &snapshot)
+        };
+        if let Ok(mut slot) = state.staged_left.lock() {
+            *slot = left.clone();
+        }
+        Ok(left)
+    })
+    .await
+    .map_err(|_| "一覧を読めません".to_string())?
 }
 
 #[tauri::command]
@@ -2643,12 +2660,23 @@ pub async fn import_booth_page(
     trusted_browser_controls(&webview)?;
     let handle = app.clone();
     let caller = webview.label().to_string();
-    let report = tauri::async_runtime::spawn_blocking(move || {
+    let imported = tauri::async_runtime::spawn_blocking(move || {
         crate::browser::import_current_page(&handle, &caller, None)
     })
     .await
     .map_err(|err| err.to_string())??;
     let _ = app.emit("library-changed", ());
+    let report = imported.report;
+    // 拡張と全取得と同じく、取り込んだ商品は続けて未分類を分類する。公開情報（カテゴリとタグ）が
+    // まだ無い商品は、先にそれを 1 件ずつ確かめてから分類を頼む。
+    let changed = report.inserted + report.updated > 0;
+    if imported.detail_ids.is_empty() {
+        if changed {
+            crate::auto_classify::request(&app);
+        }
+    } else {
+        crate::browser::fill_page_details_later(&app, imported.detail_ids, changed);
+    }
     Ok(report)
 }
 
@@ -2674,9 +2702,11 @@ pub fn cancel_booth_library() {
 #[tauri::command]
 pub async fn import_booth_purchases(
     app: tauri::AppHandle,
+    force_full: Option<bool>,
 ) -> Result<crate::purchase_walk::PurchaseWalkReport, String> {
     // 移動と eval は import_purchases の中で dispatch_ui に渡す。
-    crate::browser::import_purchases(app).await
+    // `force_full` は「最初から読み直す」。前回の完了印があっても一覧を最後まで読む。
+    crate::browser::import_purchases(app, force_full.unwrap_or(false)).await
 }
 
 #[tauri::command]
@@ -2913,7 +2943,7 @@ pub async fn fetch_free_files(
     })
 }
 
-pub(crate) const PURCHASED_FILES_NOT_FOUND: &str = "BOOTH のライブラリの新しい購入の中に、この商品は見つかりませんでした。支払いが済んでいない注文か、ギフトとして贈った注文かもしれません。前に買った商品は、インポートの「ライブラリ全取得」で読み込めます";
+pub(crate) const PURCHASED_FILES_NOT_FOUND: &str = "BOOTH のライブラリの新しい購入（3 ページ目まで）の中に、この商品は見つかりませんでした。支払いが済んでいない注文か、ギフトとして贈った注文かもしれません。前に買った商品は、インポートの「ライブラリ全取得」で読み込めます";
 
 /// 「購入したファイルを読み込む」: 本人が押した 1 商品のファイル一覧を、内蔵ブラウザのログインで
 /// BOOTH のライブラリから読む（隠した子 WebView、表示中のタブは動かさない）。ファイル行と

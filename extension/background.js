@@ -35,6 +35,10 @@ function normalized(token) {
 function bare(url) {
   return String(url || "").split("#")[0].split("?")[0];
 }
+// 末尾の / の有無だけが違う URL は同じページとして比べる。
+function samePage(left, right) {
+  return bare(left).replace(/\/+$/, "") === bare(right).replace(/\/+$/, "");
+}
 async function settings() {
   return chrome.storage.local.get({
     ...shared.DEFAULTS,
@@ -325,7 +329,7 @@ async function startJob(message) {
       if (!companion.boothUrl(tab.url)) throw new Error("BOOTH の商品ページかライブラリを開いてから実行してください");
       job.products = dedupe(await readTabProducts(tab.id));
       if (job.products.length === 0) throw new Error("このページから商品を見つけられませんでした");
-    } else if (kind === "library-new" || kind === "purchases") {
+    } else if (kind === "library-new" || kind === "purchases" || kind === "purchases-full") {
       if (!stored.pairingToken) throw new Error("この操作にはアプリとの接続が必要です。設定でペアリングコードを保存してください");
       const status = await ensureApp(stored.pairingToken);
       if (!reachable(status)) throw connectError(status);
@@ -438,7 +442,7 @@ async function onResult(message) {
   const job = await readJob();
   if (!job || job.id !== message.id) return;
   closeOffscreenLater();
-  if (message.kind === "purchases") {
+  if (message.kind === "purchases" || message.kind === "purchases-full") {
     const result = message.purchases || {};
     const base = `購入履歴 ${result.pages || 0} ページ、新しい注文 ${result.added || 0} 件、詳細 ${result.details || 0} 件`;
     const read = Boolean(result.pages || result.details);
@@ -448,7 +452,7 @@ async function onResult(message) {
         ? (read ? `${base}。${result.notice}` : result.notice)
         : base;
     if (result.pages || result.details) {
-      await addHistory({ kind: "purchases", pages: result.pages || 0, added: result.added || 0, details: result.details || 0, note: result.notice || "" });
+      await addHistory({ kind: message.kind, pages: result.pages || 0, added: result.added || 0, details: result.details || 0, note: result.notice || "" });
     }
     await finishJob(job.id, { state: result.cancelled ? "cancelled" : result.notice ? "error" : "done", line });
     return;
@@ -460,7 +464,7 @@ async function onResult(message) {
       : job.kind === "library-new" && message.stopped
         ? "新しい購入はありません"
         : "ライブラリから商品を見つけられませんでした";
-    const line = message.cancelled ? "中止しました" : message.error || empty;
+    const line = message.cancelled ? "中止しました" : message.error || [empty, message.notice].filter(Boolean).join("。");
     if (!message.cancelled && !message.error) await addHistory({ kind: job.kind, products: 0, pages: message.pages || 0 });
     await finishJob(job.id, { state: message.cancelled ? "cancelled" : message.error ? "error" : "done", line });
     return;
@@ -473,6 +477,7 @@ async function onResult(message) {
     if (job.kind === "library-new" && message.stopped) notes.push("前に取り込んだ商品まで来たので、そこで止めました");
     if (message.cancelled) notes.push("中止したので、読んだところまでを送りました");
     if (message.error) notes.push(message.error);
+    if (message.notice) notes.push(message.notice);
     const report = sent.report || {};
     await addHistory({
       kind: job.kind,
@@ -483,7 +488,7 @@ async function onResult(message) {
       pages: message.pages || 0,
       complete: message.complete === true && !sent.saved,
       saved: Boolean(sent.saved),
-      note: message.error || "",
+      note: message.error || message.notice || "",
     });
     await finishJob(job.id, {
       state: message.error ? "error" : message.cancelled ? "cancelled" : "done",
@@ -517,8 +522,8 @@ async function importSelected(tabId, pick) {
 function cleanCheckout(message, sender) {
   const url = companion.boothUrl(message?.href);
   const orderId = String(message?.orderId || "");
-  if (!url || url.hostname !== "checkout.booth.pm" || url.pathname !== `/orders/${orderId}` || !/^\d{4,12}$/.test(orderId)) return null;
-  if (bare(sender.url) !== bare(message.href)) return null;
+  if (!url || url.hostname !== "checkout.booth.pm" || url.pathname.replace(/\/+$/, "") !== `/orders/${orderId}` || !/^\d{4,12}$/.test(orderId)) return null;
+  if (!samePage(sender.url, message.href)) return null;
   const products = (Array.isArray(message.products) ? message.products : [])
     .filter((product) => /^\d{4,12}$/.test(String(product?.boothId || "")) && String(product?.title || "").trim())
     .slice(0, 50)
@@ -556,12 +561,77 @@ async function readCheckoutOrder(orderId, token, intervalMs) {
   if (answer?.value) await appRequest("/purchases/detail", { token, body: answer.value, timeoutMs: 8000 });
 }
 
+function needToken(stored) {
+  if (!stored.pairingToken) throw new Error("この操作にはアプリとの接続が必要です。設定でペアリングコードを保存してください");
+}
+
+async function askTab(tabId, type) {
+  try {
+    return await chrome.tabs.sendMessage(tabId, { type });
+  } catch {
+    throw new Error("ページを読めませんでした。ページを再読み込みしてから、もう一度押してください");
+  }
+}
+
+// 本人が押した「この購入を登録」。自動登録の設定に関わらず、開いている購入完了ページの 1 件だけを送る。
+async function manualCheckout(tabId) {
+  const tab = await chrome.tabs.get(tabId);
+  const url = companion.boothUrl(tab.url);
+  if (!url || url.hostname !== "checkout.booth.pm") throw new Error("購入完了ページを開いてから実行してください");
+  const stored = await settings();
+  needToken(stored);
+  const page = await askTab(tabId, "manual-checkout");
+  const checkout = cleanCheckout(page || {}, { url: tab.url });
+  if (!checkout) throw new Error("このページから購入した商品を読めませんでした。購入完了ページで押してください");
+  const status = await ensureApp(stored.pairingToken);
+  if (!reachable(status)) throw connectError(status);
+  const result = await appRequest("/purchases/checkout", { token: stored.pairingToken, body: checkout, timeoutMs: 8000 });
+  const current = await settings();
+  if (!current.checkoutSeen.includes(checkout.orderId)) {
+    await chrome.storage.local.set({ checkoutSeen: [checkout.orderId, ...current.checkoutSeen].slice(0, 200) });
+  }
+  await addHistory({ kind: "manual-checkout", products: checkout.products.length, inserted: result.registered || 0 });
+  if (result.needsDetail) readCheckoutOrder(checkout.orderId, stored.pairingToken, stored.boothIntervalMs).catch(() => {});
+  return { ok: true, text: `購入を登録しました（商品 ${checkout.products.length} 件）` };
+}
+
+// 本人が押した「この注文だけを送る」。開いている注文の詳細を購入履歴へ送り、ページにダウンロードのある
+// 商品があれば、その商品情報（商品 ID・名前・ショップ・ファイル名）も送る。贈ったギフトの商品は送らない。
+async function manualOrderDetail(tabId) {
+  const tab = await chrome.tabs.get(tabId);
+  const url = companion.boothUrl(tab.url);
+  const orderId = url && url.hostname === "accounts.booth.pm" ? /^\/orders\/(\d{4,12})\/?$/.exec(url.pathname)?.[1] : "";
+  if (!orderId) throw new Error("注文の詳細を開いてから実行してください");
+  const stored = await settings();
+  needToken(stored);
+  const page = await askTab(tabId, "manual-order-detail");
+  if (!page?.detail || String(page.detail.orderId) !== orderId || !samePage(page.href, tab.url)) {
+    throw new Error("この注文の詳細を読めませんでした。BOOTH のページの形が変わった可能性があります");
+  }
+  const status = await ensureApp(stored.pairingToken);
+  if (!reachable(status)) throw connectError(status);
+  await appRequest("/purchases/detail", { token: stored.pairingToken, body: { href: page.href, detail: page.detail }, timeoutMs: 8000 });
+  const parts = ["この注文を購入履歴に送りました"];
+  let products = [];
+  if (page.detail.gift !== true) {
+    products = dedupe(await readTabProducts(tabId).catch(() => [])).filter((product) => (product.downloads || []).length > 0);
+  }
+  let report = {};
+  if (products.length > 0) {
+    const sent = await deliver(products, "current-page");
+    report = sent.report || {};
+    parts.push(sent.text);
+  }
+  await addHistory({ kind: "manual-order-detail", products: products.length, inserted: report.inserted ?? 0, updated: report.updated ?? 0 });
+  return { ok: true, text: parts.join("。") };
+}
+
 async function ordersPage(message, sender) {
   const stored = await settings();
   if (!stored.autoPurchase || !stored.pairingToken) return { ok: true };
-  if (bare(sender.url) !== bare(message.href)) return { ok: false };
+  if (!samePage(sender.url, message.href)) return { ok: false };
   const job = await readJob();
-  if (job?.state === "running" && job.kind === "purchases") return { ok: true };
+  if (job?.state === "running" && (job.kind === "purchases" || job.kind === "purchases-full")) return { ok: true };
   const body = message.kind === "detail"
     ? { href: message.href, detail: message.detail }
     : { href: message.href, orders: Array.isArray(message.orders) ? message.orders : [] };
@@ -598,12 +668,21 @@ async function addDownloadErrorLog(id, filename, variation, boothId, message) {
   });
 }
 
-async function flush() {
+// アプリが内容を受け付けなかった送信（4xx。認証・時間切れ・回数制限は除く）。送り直しても通らないので、
+// 1 分ごとの自動の送り直しから外し、サイドパネルで本人が「再送」か「取り消す」を選ぶ。
+function permanentRejection(error) {
+  const status = Number(error?.status);
+  return status >= 400 && status < 500 && status !== 401 && status !== 408 && status !== 429;
+}
+
+async function flush({ ids = null, includePermanent = false } = {}) {
   const stored = await settings();
   if (!stored.pairingToken) return;
   let failure = "";
   for (const entry of stored.pendingDeliveries) {
     if (entry.token !== normalized(stored.pairingToken)) continue;
+    if (ids && !ids.includes(entry.id)) continue;
+    if (entry.permanentError && !includePermanent) continue;
     try {
       if (entry.kind === "checkout") {
         const result = await appRequest("/purchases/checkout", { token: stored.pairingToken, body: entry.checkout, timeoutMs: 8000 });
@@ -623,13 +702,42 @@ async function flush() {
     } catch (error) {
       failure ||= error.message;
       const current = await settings();
+      const permanent = permanentRejection(error);
       await chrome.storage.local.set({
-        pendingDeliveries: current.pendingDeliveries.map((row) => row.id === entry.id ? { ...row, lastError: error.message } : row),
+        pendingDeliveries: current.pendingDeliveries.map((row) => {
+          if (row.id !== entry.id) return row;
+          const next = { ...row, lastError: error.message };
+          if (permanent) next.permanentError = error.message;
+          else delete next.permanentError;
+          return next;
+        }),
       });
       if (entry.kind !== "checkout") await markLog(entry.notice?.notificationId, "pending", error.message);
     }
   }
   await chrome.storage.local.set({ deliveryError: failure });
+}
+
+// サイドパネルの「再送」。アプリが断った記録も、本人が押したときは 1 回送り直す。
+async function retryDelivery(id) {
+  const key = String(id || "");
+  const stored = await settings();
+  if (!stored.pendingDeliveries.some((row) => row.id === key)) return { ok: true };
+  await flush({ ids: [key], includePermanent: true });
+  const current = await settings();
+  const left = current.pendingDeliveries.find((row) => row.id === key);
+  return left ? { ok: false, error: left.permanentError || left.lastError || "送れませんでした" } : { ok: true };
+}
+
+// サイドパネルの「取り消す」。送らずに未送信の記録から外す（ファイルや商品はそのまま）。
+async function dismissDelivery(id) {
+  const key = String(id || "");
+  const stored = await settings();
+  const entry = stored.pendingDeliveries.find((row) => row.id === key);
+  if (!entry) return { ok: true };
+  await chrome.storage.local.set({ pendingDeliveries: stored.pendingDeliveries.filter((row) => row.id !== key) });
+  if (entry.kind !== "checkout") await markLog(entry.notice?.notificationId, "error", "送らずに取り消しました");
+  return { ok: true };
 }
 
 async function queueNotice(notice, intent, downloadId) {
@@ -688,7 +796,7 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
   return true;
 });
 
-async function handleDownload(item) {
+async function handleDownload(item, { skipFlush = false } = {}) {
   if (item?.state === "interrupted") {
     const stored = await settings();
     const intent = stored.downloadIntents.find((row) => row.downloadId === item.id);
@@ -732,7 +840,7 @@ async function handleDownload(item) {
     if (note) notice = { ...notice, title: note.title || "", ...(note.isFree ? { isFree: true } : {}), ...(note.isAdult ? { isAdult: true } : {}) };
   }
   await queueNotice({ ...notice, startedAt: item.startTime || intent?.startedAt || "" }, intent, item.id);
-  await flush();
+  if (!skipFlush) await flush();
 }
 
 chrome.downloads.onChanged.addListener((delta) => {
@@ -744,7 +852,8 @@ chrome.downloads.onChanged.addListener((delta) => {
   }
 });
 
-async function reconcile() {
+async function reconcile({ includePermanent = false } = {}) {
+  await pruneIntents({ flushNow: false });
   const stored = await settings();
   for (const intent of stored.downloadIntents) {
     const items = intent.downloadId == null
@@ -759,8 +868,49 @@ async function reconcile() {
       await handleDownload(items[0]);
     }
   }
-  await flush();
+  await flush({ includePermanent });
 }
+
+// 取得の記録の後片付け。ダウンロードに結び付かないまま 5 分たった記録と、ブラウザの一覧から消えた・
+// 取得中でなくなったダウンロードの記録を消す（残ると同じファイルを「取得中」として二度と取得できない）。
+// 再開できる中断だけは残す。完了したものは handleDownload が先に知らせを残してから消す。
+const UNBOUND_INTENT_MS = 5 * 60 * 1000;
+async function pruneIntents({ flushNow = true } = {}) {
+  const stored = await settings();
+  const now = Date.now();
+  const stale = new Set();
+  let queued = false;
+  for (const intent of stored.downloadIntents) {
+    if (intent.downloadId == null) {
+      const started = Date.parse(intent.startedAt || "");
+      if (!Number.isFinite(started) || now - started > UNBOUND_INTENT_MS) stale.add(intent.id);
+      continue;
+    }
+    const [item] = await chrome.downloads.search({ id: intent.downloadId }).catch(() => [null]);
+    if (item?.state === "in_progress") continue;
+    // 再開できる中断は、ブラウザのダウンロード画面で再開できるので、取得中の行として残す。
+    if (item?.state === "interrupted" && item.canResume) continue;
+    // 完了・再開できない中断は、先に知らせや失敗の記録を残す（残せないもの、ID が合わないものも記録は消す）。
+    if (item?.state === "complete" || item?.state === "interrupted") {
+      await handleDownload(item, { skipFlush: true }).catch(() => {});
+      if (item.state === "complete") queued = true;
+    }
+    stale.add(intent.id);
+  }
+  if (stale.size > 0) {
+    const current = await settings();
+    await chrome.storage.local.set({ downloadIntents: current.downloadIntents.filter((row) => !stale.has(row.id)) });
+  }
+  if (flushNow && queued) await flush().catch(() => {});
+}
+
+chrome.downloads.onErased?.addListener((downloadId) => {
+  exclusive(async () => {
+    const stored = await settings();
+    if (!stored.downloadIntents.some((row) => row.downloadId === downloadId)) return;
+    await chrome.storage.local.set({ downloadIntents: stored.downloadIntents.filter((row) => row.downloadId !== downloadId) });
+  }).catch(() => {});
+});
 
 function eligibleFile(selected) {
   return selected && /^\d{4,12}$/.test(selected.product.boothId)
@@ -777,6 +927,7 @@ async function startDownload(tabId, downloadableId) {
   if (!selected) throw new Error("どのファイルか確かめられません。ページを再読み込みしてください");
   if (!eligibleFile(selected)) throw new Error("このファイルはここからは取得できません");
   const { product, file } = selected;
+  await pruneIntents();
   const stored = await settings();
   if (!stored.pairingToken || !stored.routeDownloads) throw new Error("アプリとの接続と「ダウンロードを自動整理」を設定してください");
   if (stored.downloadIntents.some((row) => row.file.downloadableId === file.downloadableId)) {
@@ -798,8 +949,10 @@ async function startDownload(tabId, downloadableId) {
 }
 
 async function rememberDownload(tabId, downloadableId) {
-  const stored = await settings();
+  let stored = await settings();
   if (!stored.routeDownloads || !stored.pairingToken) return { ok: true };
+  await pruneIntents();
+  stored = await settings();
   const result = await chrome.tabs.sendMessage(tabId, { type: "extract-page" });
   const selected = companion.choose(result?.products, downloadableId);
   if (!eligibleFile(selected)) return { ok: true };
@@ -964,7 +1117,15 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       case "start-download":
         return answer(exclusive(() => startDownload(message.tabId, message.downloadableId)), respond);
       case "retry-deliveries":
-        return answer(exclusive(reconcile), respond, "送り直せませんでした");
+        return answer(exclusive(() => reconcile({ includePermanent: true })), respond, "送り直せませんでした");
+      case "retry-delivery":
+        return answer(exclusive(() => retryDelivery(message.id)), respond);
+      case "dismiss-delivery":
+        return answer(exclusive(() => dismissDelivery(message.id)), respond);
+      case "manual-checkout":
+        return answer(exclusive(() => manualCheckout(message.tabId)), respond);
+      case "manual-order-detail":
+        return answer(exclusive(() => manualOrderDetail(message.tabId)), respond);
       case "set-route":
         return answer(setRoute(message.enabled === true), respond);
       case "save-page-json":
@@ -1001,11 +1162,11 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name !== "retry-deliveries") return;
   // Finish pending deliveries first, so a reload never cuts one off midway.
-  exclusive(reconcile).catch(() => {}).finally(() => checkForUpdate().catch(() => {}));
+  exclusive(() => reconcile()).catch(() => {}).finally(() => checkForUpdate().catch(() => {}));
 });
 function initialize() {
   chrome.alarms.create("retry-deliveries", { periodInMinutes: 1 });
-  exclusive(reconcile).catch(() => {}).finally(() => checkForUpdate({ force: true }).catch(() => {}));
+  exclusive(() => reconcile()).catch(() => {}).finally(() => checkForUpdate({ force: true }).catch(() => {}));
   recoverJob().catch(() => {});
 }
 chrome.runtime.onStartup.addListener(initialize);

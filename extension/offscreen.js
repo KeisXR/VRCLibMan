@@ -48,8 +48,8 @@ async function run(job) {
   active = state;
   const walker = walkerFor(job, state);
   try {
-    if (job.kind === "purchases") {
-      const result = await walker.walkPurchases({ complete: job.complete === true });
+    if (job.kind === "purchases" || job.kind === "purchases-full") {
+      const result = await walker.walkPurchases({ complete: job.complete === true, forceFull: job.kind === "purchases-full" });
       await report({ type: "walk-result", id: job.id, kind: job.kind, purchases: result });
       return;
     }
@@ -59,6 +59,7 @@ async function run(job) {
     let stopped = false;
     let error = "";
     let wasCancelled = false;
+    let notice = "";
     if (job.kind === "library" || job.kind === "library-new") {
       const known = job.kind === "library-new" ? new Set((job.knownIds || []).map(String)) : null;
       const walked = await walker.walkLibrary({ knownIds: known });
@@ -68,8 +69,10 @@ async function run(job) {
       stopped = walked.stopped;
       error = walked.error || "";
       wasCancelled = Boolean(walked.cancelled);
+      notice = walked.notice || "";
     }
-    if (products.length > 0 && !wasCancelled) {
+    // 429 / 503、ログイン切れ、通信の失敗で止まったときは、説明の補完でも BOOTH へ読みに行かない。
+    if (products.length > 0 && !wasCancelled && !error) {
       try {
         await walker.enrich(products);
       } catch (enrichError) {
@@ -77,7 +80,7 @@ async function run(job) {
         else error = error || enrichError.message;
       }
     }
-    await report({ type: "walk-result", id: job.id, kind: job.kind, products, pages, complete: complete && !error && !wasCancelled, stopped, error, cancelled: wasCancelled });
+    await report({ type: "walk-result", id: job.id, kind: job.kind, products, pages, complete: complete && !error && !wasCancelled, stopped, error, notice, cancelled: wasCancelled });
   } catch (error) {
     await report({ type: "walk-result", id: job.id, kind: job.kind, products: [], error: error.message || String(error) });
   } finally {

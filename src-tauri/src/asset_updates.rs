@@ -934,9 +934,49 @@ fn interpret_observation(id: &str, body: &str) -> Result<FetchedObservation, Str
 fn interpret(id: &str, body: &str) -> Result<Snapshot, String> {
     interpret_observation(id, body).map(|obs| obs.snapshot)
 }
+/// BOOTH 全体が混み合っているとき（429 / 503）。バッチ全体を止めて時間を空ける。
+const BUSY_ERROR: &str = "BOOTH が混み合っています。時間を空けて確認します";
+/// BOOTH へ届かないとき（通信エラー）。これもバッチ全体を止める。
+const NETWORK_ERROR: &str = "BOOTH に接続できません。時間を空けて確認します";
+/// 1 件だけの問題（年齢確認・読めない・公開終了）。その行に記録して次の商品へ進む。
+const AGE_GATE_ERROR: &str = "ログインまたは年齢確認が必要です";
+const UNREADABLE_ERROR: &str = "商品情報を確認できません";
+const MISSING_ERROR: &str = "商品が公開されていません";
+const MAX_CONSECUTIVE_AGE_GATES: usize = 5;
+
+/// Only BOOTH-wide trouble ends the batch and sets the global backoff. A per-item gate or an
+/// unreadable item is recorded on its own row; stopping on it would let one early row in
+/// `asset_watch` block every later product on every hourly retry.
+fn stops_batch(error: &str) -> bool {
+    error == BUSY_ERROR || error == NETWORK_ERROR
+}
+
+fn next_age_gate_streak(current: usize, error: Option<&str>) -> (usize, bool) {
+    if error == Some(AGE_GATE_ERROR) {
+        let next = current + 1;
+        (next, next >= MAX_CONSECUTIVE_AGE_GATES)
+    } else {
+        (0, false)
+    }
+}
+
+/// The order of one check: the least recently attempted first (never attempted counts as 0),
+/// then the stored order. A row that keeps failing moves behind the others.
+fn check_order(rows: &mut [Row]) {
+    rows.sort_by_key(|row| row.attempted_at.unwrap_or(0));
+}
+
 async fn fetch(id: &str) -> Result<FetchedObservation, String> {
     use booth_detail::ItemDocument;
-    match booth_detail::fetch_item_document(id).await?.1 {
+    if booth_detail::item_json_url(id).is_err() {
+        return Err(UNREADABLE_ERROR.into());
+    }
+    // The request itself failed (connection, TLS, body read): BOOTH-wide, not this item.
+    let document = match booth_detail::fetch_item_document(id).await {
+        Ok((_, document)) => document,
+        Err(_) => return Err(NETWORK_ERROR.into()),
+    };
+    match document {
         ItemDocument::Body {
             status,
             final_url,
@@ -945,19 +985,17 @@ async fn fetch(id: &str) -> Result<FetchedObservation, String> {
         } => {
             if let Some(gate) = booth_detail::gate_http(status, &final_url, &content_type, &body) {
                 return Err(match gate {
-                    booth_detail::DetailOutcome::Missing => "商品が公開されていません",
-                    booth_detail::DetailOutcome::RetryLater => {
-                        "BOOTH が混み合っています。時間を空けて確認します"
-                    }
-                    booth_detail::DetailOutcome::AgeGate => "ログインまたは年齢確認が必要です",
-                    _ => "商品情報を確認できません",
+                    booth_detail::DetailOutcome::Missing => MISSING_ERROR,
+                    booth_detail::DetailOutcome::RetryLater => BUSY_ERROR,
+                    booth_detail::DetailOutcome::AgeGate => AGE_GATE_ERROR,
+                    _ => UNREADABLE_ERROR,
                 }
                 .into());
             }
             interpret_observation(id, &body)
         }
-        ItemDocument::AgeGate => Err("ログインまたは年齢確認が必要です".into()),
-        ItemDocument::Again => Err("商品情報を確認できません".into()),
+        ItemDocument::AgeGate => Err(AGE_GATE_ERROR.into()),
+        ItemDocument::Again => Err(UNREADABLE_ERROR.into()),
     }
 }
 fn due(row: &Row, now: i64) -> bool {
@@ -1036,9 +1074,10 @@ async fn check_inner(app: &AppHandle, manual: bool) -> Result<(), String> {
         let c = state.db.lock().map_err(|_| "設定を読めません")?;
         let meta = load_meta(&c)?;
         let now = chrono::Utc::now().timestamp();
+        let mut rows = target_rows(&c, &meta)?;
+        check_order(&mut rows);
         (
-            target_rows(&c, &meta)?
-                .iter()
+            rows.iter()
                 .filter(|r| {
                     (manual || meta.retry_after.is_none_or(|until| now >= until))
                         && r.enabled
@@ -1051,6 +1090,7 @@ async fn check_inner(app: &AppHandle, manual: bool) -> Result<(), String> {
     };
     CHECK_TOTAL.store(ids.len(), Ordering::Relaxed);
     let _ = app.emit_to("main", "asset-updates-changed", ());
+    let mut age_gate_streak = 0usize;
     for (index, id) in ids.iter().enumerate() {
         if index > 0 {
             tokio::time::sleep(Duration::from_secs(3)).await;
@@ -1076,9 +1116,10 @@ async fn check_inner(app: &AppHandle, manual: bool) -> Result<(), String> {
             row.generation
         };
         let result = fetch(id).await;
-        let stop = result.as_ref().err().is_some_and(|e| {
-            e.contains("BOOTH が") || e.contains("ログイン") || e == "商品情報を確認できません"
-        });
+        let err = result.as_ref().err().map(String::as_str);
+        let stop = err.is_some_and(|e| stops_batch(e));
+        let (next_streak, too_many_age_gates) = next_age_gate_streak(age_gate_streak, err);
+        age_gate_streak = next_streak;
         let mut files_updated = false;
         {
             let mut c = state.db.lock().map_err(|_| "設定を読めません")?;
@@ -1138,8 +1179,9 @@ async fn check_inner(app: &AppHandle, manual: bool) -> Result<(), String> {
         }
         CHECK_DONE.store(index + 1, Ordering::Relaxed);
         let _ = app.emit_to("main", "asset-updates-changed", ());
-        // A gate or rate limit ends the batch; do not continue requesting other products.
-        if stop {
+        // A rate limit or a network failure ends the batch; do not continue requesting other
+        // products. Several age gates in a row also pause this pass without locking the batch.
+        if stop || too_many_age_gates {
             break;
         }
     }
@@ -1662,5 +1704,116 @@ mod tests {
             2,
             "acknowledging the candidate keeps the evidence"
         );
+    }
+
+    fn watched(id: &str, attempted_at: Option<i64>, error: Option<&str>) -> Row {
+        let mut row = new_row(id.to_owned());
+        row.attempted_at = attempted_at;
+        row.error = error.map(str::to_owned);
+        row
+    }
+
+    /// 1 件の年齢確認・読めない・公開終了は、その行に記録するだけでバッチを止めない。
+    #[test]
+    fn per_item_failures_do_not_stop_the_batch() {
+        for error in [AGE_GATE_ERROR, UNREADABLE_ERROR, MISSING_ERROR] {
+            assert!(!stops_batch(error), "{error}");
+        }
+        assert!(stops_batch(BUSY_ERROR));
+        assert!(stops_batch(NETWORK_ERROR));
+        // The check loop decides with this one rule, and only it sets the global backoff.
+        let production = include_str!("asset_updates.rs")
+            .split("mod tests")
+            .next()
+            .unwrap();
+        let body = &production[production.find("async fn check_inner").unwrap()..];
+        let body = &body[..body.find("pub fn start").unwrap()];
+        assert!(body.contains("stops_batch(e)"));
+        assert!(!body.contains("e.contains(\"ログイン\")"));
+        assert!(!body.contains("== \"商品情報を確認できません\""));
+        let backoff = body.find("meta.retry_after = Some(").unwrap();
+        let guard = body[..backoff].rfind("if stop {").unwrap();
+        assert!(guard < backoff);
+        assert!(body.contains("check_order(&mut rows);"));
+    }
+
+    /// 先頭の行が年齢確認で失敗し続けても、次の確認では後ろの行が先に回る。
+    #[test]
+    fn a_failing_first_row_does_not_starve_the_others() {
+        let now = 1_900_000_000;
+        // The first stored row failed an hour ago; the second was never attempted.
+        let mut rows = vec![
+            watched("111111", Some(now - 3600), Some(AGE_GATE_ERROR)),
+            watched("222222", None, None),
+            watched("333333", Some(now - 90_000), None),
+        ];
+        assert!(rows.iter().all(|r| due(r, now)));
+        check_order(&mut rows);
+        let order: Vec<&str> = rows.iter().map(|r| r.booth_id.as_str()).collect();
+        assert_eq!(order, ["222222", "333333", "111111"]);
+    }
+
+    /// 試した時刻が同じ（または未試行どうし）なら、保存された順を保つ。
+    #[test]
+    fn check_order_prefers_least_recently_attempted_then_stored_order() {
+        let mut rows = vec![
+            watched("1", Some(50), None),
+            watched("2", None, None),
+            watched("3", Some(10), Some(UNREADABLE_ERROR)),
+            watched("4", None, None),
+            watched("5", Some(10), None),
+        ];
+        check_order(&mut rows);
+        let order: Vec<&str> = rows.iter().map(|r| r.booth_id.as_str()).collect();
+        assert_eq!(order, ["2", "4", "3", "5", "1"]);
+    }
+
+    /// 混雑と通信失敗だけが全体の待ち時間を設ける。
+    #[test]
+    fn rate_limits_and_network_failures_still_back_off() {
+        let busy = booth_detail::gate_http(
+            429,
+            "https://booth.pm/ja/items/123.json",
+            "application/json",
+            "{}",
+        );
+        assert!(matches!(
+            busy,
+            Some(booth_detail::DetailOutcome::RetryLater)
+        ));
+        let unavailable = booth_detail::gate_http(
+            503,
+            "https://booth.pm/ja/items/123.json",
+            "application/json",
+            "{}",
+        );
+        assert!(matches!(
+            unavailable,
+            Some(booth_detail::DetailOutcome::RetryLater)
+        ));
+        assert!(stops_batch(BUSY_ERROR));
+        assert!(stops_batch(NETWORK_ERROR));
+        assert!(!stops_batch("ファイル一覧を確認できません"));
+    }
+
+    #[test]
+    fn five_consecutive_age_gates_pause_the_pass_and_success_resets_the_streak() {
+        let mut streak = 0;
+        for _ in 0..4 {
+            let (next, halt) = next_age_gate_streak(streak, Some(AGE_GATE_ERROR));
+            streak = next;
+            assert!(!halt);
+        }
+        let (next, halt) = next_age_gate_streak(streak, Some(AGE_GATE_ERROR));
+        assert_eq!(next, 5);
+        assert!(halt);
+
+        let (reset, halt) = next_age_gate_streak(next, None);
+        assert_eq!(reset, 0);
+        assert!(!halt);
+        let (reset_other, halt) = next_age_gate_streak(4, Some(UNREADABLE_ERROR));
+        assert_eq!(reset_other, 0);
+        assert!(!halt);
+        assert!(!stops_batch(UNREADABLE_ERROR));
     }
 }

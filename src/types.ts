@@ -622,6 +622,7 @@ export interface PurchaseWalkReport {
   added: number;
   removed: number;
   details: number;
+  skippedDetails?: number;
   cancelled: boolean;
   notice: string;
 }

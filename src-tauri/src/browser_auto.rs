@@ -13,22 +13,27 @@ use url::Url;
 const SCRIPT: &str = include_str!("../../extension/auto-register.js");
 const EXTRACT: &str = include_str!("../../extension/extract.js");
 
+/// 本人が押したダウンロードの操作を覚える。ダウンロードの操作でないクリックでは、前の印を消さない
+/// （印は 15 秒で古くなり、`DownloadEvent::Requested` で使ったときに消える）。
+/// BOOTH の「ダウンロード」は `<a href>` のほか、`data-href` を持つ入れ物（中のボタンを押す形）もある。
 pub(crate) fn initialization_script() -> String {
     r#"(function() {
       document.addEventListener('click', function(event) {
         if (!event.isTrusted) return;
-        globalThis.__vrclibmanDownload = null;
-        const anchor = event.target.closest?.('a[href]');
-        if (!anchor) return;
+        const target = event.target && event.target.closest ? event.target.closest('a[href], [data-href], .js-download-button, .js-download-free-button') : null;
+        if (!target) return;
+        const raw = target.getAttribute('href') || target.getAttribute('data-href');
+        if (!raw) return;
         try {
-          const url = new URL(anchor.href, location.href);
+          const url = new URL(raw, location.href);
           if (url.protocol !== 'https:' || !(url.hostname === 'booth.pm' || url.hostname.endsWith('.booth.pm'))) return;
-          const match = url.pathname.match(/^\/downloadables\/(\d{4,12})$/);
+          const match = url.pathname.match(/^\/downloadables\/(\d{1,12})\/?$/);
           if (!match) return;
           globalThis.__vrclibmanDownload = { downloadableId: match[1], href: location.href, at: Date.now() };
         } catch (_) {}
       }, true);
-    })()"#.to_string()
+    })()"#
+        .to_string()
 }
 
 fn booth_url(url: &Url) -> bool {
@@ -454,6 +459,82 @@ fn complete_download(
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// 生成したクリック監視のスクリプトを node と linkedom で動かし、押したあとの印を返す。
+    fn clicks_leave(html: &str, clicks: &[&str]) -> serde_json::Value {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let dir = tempfile::tempdir().unwrap();
+        let runner = dir.path().join("clicks.cjs");
+        let script = dir.path().join("init.js");
+        std::fs::write(&script, initialization_script()).unwrap();
+        std::fs::write(
+            &runner,
+            r#"
+const { parseHTML } = require(process.argv[2]);
+const fs = require("fs");
+const { document, window } = parseHTML(process.argv[4]);
+globalThis.document = document;
+globalThis.location = new URL("https://accounts.booth.pm/library");
+eval(fs.readFileSync(process.argv[3], "utf8"));
+const log = [];
+for (const selector of JSON.parse(process.argv[5])) {
+  const node = document.querySelector(selector);
+  const event = new window.Event("click", { bubbles: true });
+  Object.defineProperty(event, "isTrusted", { value: true });
+  node.dispatchEvent(event);
+  const mark = globalThis.__vrclibmanDownload;
+  log.push(mark ? mark.downloadableId : null);
+}
+process.stdout.write(JSON.stringify(log));
+"#,
+        )
+        .unwrap();
+        let output = std::process::Command::new("node")
+            .arg(&runner)
+            .arg(root.join("node_modules/linkedom"))
+            .arg(&script)
+            .arg(html)
+            .arg(serde_json::to_string(clicks).unwrap())
+            .output()
+            .expect("node が必要です");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    #[test]
+    fn download_controls_are_remembered_and_other_clicks_keep_the_mark() {
+        let script = initialization_script();
+        assert!(script.contains("[data-href]"));
+        assert!(script.contains(".js-download-button"));
+        assert!(script.contains(".js-download-free-button"));
+        assert!(script.contains(r"\/?$"));
+        assert!(!script.contains("__vrclibmanDownload = null"));
+        let html = r#"<body>
+          <a id="plain" href="https://booth.pm/downloadables/2336025">DL</a>
+          <a id="slash" href="https://booth.pm/downloadables/2336026/">DL</a>
+          <div class="js-download-button" data-href="https://booth.pm/downloadables/2336027"><button id="inner">DL</button></div>
+          <div class="js-download-free-button" data-href="/downloadables/2336028"><span id="free">DL</span></div>
+          <a id="other" href="https://booth.pm/ja/items/4876459">商品</a>
+          <p id="text">ただの文</p>
+          <a id="evil" href="https://evil.example/downloadables/2336029">DL</a>
+        </body>"#;
+        let marks = clicks_leave(
+            html,
+            &[
+                "#plain", "#other", "#text", "#slash", "#inner", "#evil", "#free",
+            ],
+        );
+        assert_eq!(
+            marks,
+            serde_json::json!([
+                "2336025", "2336025", "2336025", "2336026", "2336027", "2336027", "2336028"
+            ])
+        );
+    }
+
     #[test]
     fn checkout_scope_is_exact() {
         assert!(checkout_url(
