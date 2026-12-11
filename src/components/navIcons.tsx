@@ -95,26 +95,6 @@ export function NavIcon({ name }: { name: NavIconName }) {
   return <Icon>{PATHS[name]}</Icon>;
 }
 
-/**
- * The app mark: the app icon's tile (`public/vrclibman.svg`, `src-tauri/icons`) with the two
- * cards and the V cut out, painted in the text colour so it follows dark mode. Same geometry as
- * the icon; the cut strokes are thicker (28 / 40 instead of 20 / 32) so they stay open at 20px.
- * The macOS menu bar icon in `src-tauri/src/presence.rs` draws the same shape.
- */
-export function BrandMark() {
-  return (
-    <svg className="brand-mark" width="20" height="20" viewBox="16 16 480 480" aria-hidden="true" focusable="false">
-      <mask id="vrclibman-brand-mark-cut" maskUnits="userSpaceOnUse" x="16" y="16" width="480" height="480">
-        <rect x="16" y="16" width="480" height="480" rx="104" fill="#fff" />
-        <rect x="112" y="104" width="248" height="272" rx="32" fill="none" stroke="#000" strokeWidth="28" />
-        <rect x="152" y="152" width="248" height="272" rx="32" fill="#000" />
-        <path d="m210 236 66 100 66-100" fill="none" stroke="#fff" strokeWidth="40" strokeLinecap="round" strokeLinejoin="round" />
-      </mask>
-      <rect x="16" y="16" width="480" height="480" rx="104" fill="currentColor" mask="url(#vrclibman-brand-mark-cut)" />
-    </svg>
-  );
-}
-
 /** The sidebar itself, with an arrow showing which way the toggle moves it. */
 export function SidebarToggleIcon({ collapsed }: { collapsed: boolean }) {
   return (

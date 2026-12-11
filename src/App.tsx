@@ -55,7 +55,7 @@ import {
   type AccountSnapshot,
 } from "./accountStatus";
 import { SidebarClassificationHint } from "./components/SidebarClassificationHint";
-import { BrandMark, NavIcon, SidebarToggleIcon, type NavIconName } from "./components/navIcons";
+import { NavIcon, SidebarToggleIcon, type NavIconName } from "./components/navIcons";
 import { RightPanelColumn, RightPanelLauncher, RightPanelProvider, useRightPanelState } from "./components/RightPanel";
 import { errorText } from "./ui";
 import { BrowserAutoClassification } from "./components/BrowserAutoClassification";
@@ -653,50 +653,48 @@ export default function App() {
           data-collapsed={collapsed ? "true" : "false"}
           data-auto-collapsed={layout.railAuto ? "true" : undefined}
         >
-          <div className="brand">
-            <span className="brand-lockup">
-              <BrandMark />
-              {/* Wordmark image outlined from Urbanist Black 900; see docs/design/README.md. */}
-              <span className="brand-wordmark" role="img" aria-label="VRCLibMan" title="VRCLibMan" />
-            </span>
-            {/* A narrow window shows icons only without touching the saved state, so the toggle is hidden. */}
-            {!layout.railAuto && (
-            <button
-              type="button"
-              className="rail-toggle"
-              aria-expanded={!collapsed}
-              aria-controls="main-sidebar-nav"
-              aria-label={collapsed ? "サイドバーを開く" : "サイドバーを閉じる"}
-              title={collapsed ? "サイドバーを開く" : "サイドバーを閉じる"}
-              onClick={() => layout.setRailCollapsed(!collapsed)}
-            >
-              <SidebarToggleIcon collapsed={collapsed} />
-            </button>
-            )}
-          </div>
-          {!collapsed && (
-            <div className="sidebar-search">
-              <input
-                className="search"
-                type="search"
-                aria-label="ライブラリ・設定を検索"
-                placeholder="ライブラリ・設定を検索"
-                value={searchQuery}
-                onChange={(event) => {
-                  setSearchQuery(event.target.value);
-                  if (!searchComposing.current && route.page !== "search") window.location.hash = "#/search";
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" && !searchComposing.current && route.page !== "search") {
-                    window.location.hash = "#/search";
-                  }
-                }}
-                onCompositionStart={() => { searchComposing.current = true; }}
-                onCompositionEnd={() => {
-                  searchComposing.current = false;
-                  if (route.page !== "search") window.location.hash = "#/search";
-                }}
-              />
+          {(!collapsed || !layout.railAuto) && (
+            <div className="rail-head">
+              {!collapsed && (
+                <div className="sidebar-search">
+                  <input
+                    className="search"
+                    type="search"
+                    aria-label="ライブラリ・設定を検索"
+                    placeholder="検索"
+                    title="ライブラリ・設定を検索"
+                    value={searchQuery}
+                    onChange={(event) => {
+                      setSearchQuery(event.target.value);
+                      if (!searchComposing.current && route.page !== "search") window.location.hash = "#/search";
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && !searchComposing.current && route.page !== "search") {
+                        window.location.hash = "#/search";
+                      }
+                    }}
+                    onCompositionStart={() => { searchComposing.current = true; }}
+                    onCompositionEnd={() => {
+                      searchComposing.current = false;
+                      if (route.page !== "search") window.location.hash = "#/search";
+                    }}
+                  />
+                </div>
+              )}
+              {/* A narrow window shows icons only without touching the saved state, so the toggle is hidden. */}
+              {!layout.railAuto && (
+                <button
+                  type="button"
+                  className="rail-toggle"
+                  aria-expanded={!collapsed}
+                  aria-controls="main-sidebar-nav"
+                  aria-label={collapsed ? "サイドバーを開く" : "サイドバーを閉じる"}
+                  title={collapsed ? "サイドバーを開く" : "サイドバーを閉じる"}
+                  onClick={() => layout.setRailCollapsed(!collapsed)}
+                >
+                  <SidebarToggleIcon collapsed={collapsed} />
+                </button>
+              )}
             </div>
           )}
           <nav id="main-sidebar-nav" aria-label="メイン">
