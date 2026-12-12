@@ -2161,6 +2161,7 @@ pub async fn import_library_with_mode(
         linked_files: 0,
     };
     let authoritative = !effective_incremental && collected.stop == WalkStop::Finished;
+    let finished_walk_stop = collected.stop.clone();
     if !collected.products.is_empty() {
         let json = export_json(serde_json::Value::Array(collected.products));
         let app_for_db = app.clone();
@@ -2174,6 +2175,8 @@ pub async fn import_library_with_mode(
             let _ = crate::integration::record_import(&connection, "browser", &report);
             if authoritative {
                 let _ = crate::integration::mark_library_complete(&connection);
+            } else if finished_walk_stop != WalkStop::Finished {
+                let _ = crate::integration::clear_library_complete(&connection);
             }
             Ok::<_, String>(report)
         })
@@ -2208,7 +2211,10 @@ pub async fn import_library_with_mode(
     if report.cancelled {
         browser_log(&app, &format!("{mode_label}を中止しました"));
     } else if report.notice == WALK_LOGIN_NOTICE {
-        browser_log(&app, &format!("ログインが必要なので、{mode_label}を止めました"));
+        browser_log(
+            &app,
+            &format!("ログインが必要なので、{mode_label}を止めました"),
+        );
     } else if report.notice == db::BROWSER_AGE_MESSAGE {
         browser_log(
             &app,

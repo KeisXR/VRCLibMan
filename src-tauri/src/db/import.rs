@@ -743,9 +743,7 @@ pub(crate) fn known_library_files(
 ) -> Result<HashMap<String, HashSet<String>>, String> {
     let mut map: HashMap<String, HashSet<String>> = HashMap::new();
     {
-        let mut statement = connection
-            .prepare("SELECT booth_id FROM products")
-            .sql()?;
+        let mut statement = connection.prepare("SELECT booth_id FROM products").sql()?;
         let rows = statement
             .query_map([], |row| row.get::<_, String>(0))
             .sql()?;

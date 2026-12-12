@@ -58,9 +58,10 @@ pub fn status(connection: &Connection) -> Result<IntegrationStatus, String> {
     };
     let extension_import = receipt("extension_import")?;
     let browser_import = receipt("browser_import")?;
-    let library_complete = read(connection, "library_walk_complete")?.as_deref() == Some("1")
-        || browser_import.is_some()
-        || extension_import.is_some();
+    // 取り込み履歴は途中で止まった全取得や 1 件だけの取り込みでも残るため、最後まで
+    // 読み切ったときだけ立つ印で判断する。ここを誤って true にすると新着確認が既知の商品で
+    // 止まり、読めていない残りの商品を取りこぼす。
+    let library_complete = read(connection, "library_walk_complete")?.as_deref() == Some("1");
     Ok(IntegrationStatus {
         mode: mode.into(),
         paired: read(connection, "extension_origin")?.is_some_and(|value| !value.is_empty()),
@@ -75,6 +76,12 @@ pub fn status(connection: &Connection) -> Result<IntegrationStatus, String> {
 
 pub fn mark_library_complete(connection: &Connection) -> Result<(), String> {
     write(connection, "library_walk_complete", "1")
+}
+
+/// 途中で止まった巡回の結果を取り込んだとき、次の新着確認が取り込んだ商品で止まって
+/// 読めなかった残りを取りこぼさないよう、次はすべて取り込むように戻す。
+pub fn clear_library_complete(connection: &Connection) -> Result<(), String> {
+    write(connection, "library_walk_complete", "0")
 }
 
 pub fn set_mode(connection: &mut Connection, mode: &str) -> Result<(), String> {
@@ -219,13 +226,15 @@ mod tests {
     }
 
     #[test]
-    fn library_complete_tracks_marker_and_legacy_imports() {
+    fn library_complete_follows_only_the_finished_walk_marker() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
             .unwrap();
         assert!(!status(&conn).unwrap().library_complete);
         mark_library_complete(&conn).unwrap();
         assert!(status(&conn).unwrap().library_complete);
+        clear_library_complete(&conn).unwrap();
+        assert!(!status(&conn).unwrap().library_complete);
 
         let conn2 = Connection::open_in_memory().unwrap();
         conn2
@@ -241,7 +250,9 @@ mod tests {
             unnamed_downloads: 0,
             warnings: vec![],
         };
+        // 途中で止まった全取得や 1 件だけの取り込みでも履歴は残るので、履歴だけでは全取得済みにしない。
         record_import(&conn2, "browser", &report).unwrap();
-        assert!(status(&conn2).unwrap().library_complete);
+        record_import(&conn2, "extension", &report).unwrap();
+        assert!(!status(&conn2).unwrap().library_complete);
     }
 }
