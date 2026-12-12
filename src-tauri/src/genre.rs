@@ -554,7 +554,8 @@ pub fn classify_text(category: Category, title: &str, description: &str) -> Opti
     let key = if category == Category::World {
         if has(&["skybox", "スカイボックス"]) {
             "skybox"
-        } else if has(&["ベッド", "椅子", "いす", "家具", "ソファ", "インテリア"]) {
+        } else if has(&["ベッド", "椅子", "いす", "家具", "ソファ", "インテリア"])
+        {
             "furniture_props"
         } else if has(&["udon", "ワールドギミック", "ギミック"]) {
             "world_gimmick"

@@ -886,7 +886,10 @@ pub fn avatar_names_in_tags(
             let Some(avatar) = index.resolve(avatars, candidate, |_| true) else {
                 continue;
             };
-            if !names.iter().any(|existing: &String| existing == &avatar.display_name) {
+            if !names
+                .iter()
+                .any(|existing: &String| existing == &avatar.display_name)
+            {
                 names.push(avatar.display_name.clone());
             }
         }

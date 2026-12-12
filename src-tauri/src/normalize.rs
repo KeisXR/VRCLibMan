@@ -67,7 +67,10 @@ pub fn is_punct(ch: char) -> bool {
 }
 
 pub fn is_boundary_char(ch: char) -> bool {
-    ch.is_whitespace() || is_punct(ch) || ch.is_ascii_digit() || (!ch.is_alphabetic() && !is_cjk(ch))
+    ch.is_whitespace()
+        || is_punct(ch)
+        || ch.is_ascii_digit()
+        || (!ch.is_alphabetic() && !is_cjk(ch))
 }
 
 /// Hiragana or kanji followed by katakana splits a name: まめひなたフェイス.

@@ -65,22 +65,21 @@ pub fn coarse_tool_override(
     if crate::booth_category::world_side_tag(&tag_text) {
         let combined = format!("{title}\n{description}");
         if crate::compat::gpu_particle(&combined)
-            || crate::normalize::nfkc(&tag_text).to_lowercase().contains("udon")
+            || crate::normalize::nfkc(&tag_text)
+                .to_lowercase()
+                .contains("udon")
             || tag_text.contains("ワールドギミック")
         {
-            let world_genre = crate::genre::prefer_listing(
-                crate::model::Category::World,
-                title,
-                description,
-            )
-            .or_else(|| {
-                crate::genre::classify_title_gap(
-                    crate::model::Category::World,
-                    title,
-                    description,
-                )
-            })
-            .unwrap_or_else(|| "tool_other".into());
+            let world_genre =
+                crate::genre::prefer_listing(crate::model::Category::World, title, description)
+                    .or_else(|| {
+                        crate::genre::classify_title_gap(
+                            crate::model::Category::World,
+                            title,
+                            description,
+                        )
+                    })
+                    .unwrap_or_else(|| "tool_other".into());
             return Some((crate::model::Category::World, world_genre));
         }
     }

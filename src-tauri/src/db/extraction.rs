@@ -138,7 +138,13 @@ pub(super) fn apply_extraction_inner(
             &avatars,
         )
     };
-    if names.is_empty() && !says_generic && category.is_some_and(file_names_apply) {
+    // A BOOTH-settled listing reaches here with is_generic = false, so check the
+    // text too: a 汎用 item tagged with avatar names for search must stay generic.
+    if names.is_empty()
+        && !says_generic
+        && !crate::compat::says_generic(&existing.title, &existing.description_snippet)
+        && category.is_some_and(file_names_apply)
+    {
         let dedication_only = !matches!(
             category,
             Some(Category::Outfit | Category::Hair | Category::Texture)
@@ -196,10 +202,7 @@ pub(super) fn apply_extraction_inner(
                     .or(from_title)
                     .or(extraction_genre)
             } else {
-                preferred
-                    .or(extraction_genre)
-                    .or(from_tags)
-                    .or(from_title)
+                preferred.or(extraction_genre).or(from_tags).or(from_title)
             };
             crate::genre::validate(category, selected.as_deref())
         })

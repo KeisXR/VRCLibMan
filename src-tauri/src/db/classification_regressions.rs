@@ -252,7 +252,14 @@ fn clothing_with_texture_word_or_shoe_tags_stays_outfit() {
         "【期間限定無料配布】Sample Casual for Chilltime【マリシア・しなの対応】",
         "ゆったりフーディでホリデーカジュアル！",
         Some((209, "3D衣装")),
-        &["パーカー", "衣装", "靴下", "シューズ", "Shoes", "フーディー"],
+        &[
+            "パーカー",
+            "衣装",
+            "靴下",
+            "シューズ",
+            "Shoes",
+            "フーディー",
+        ],
     );
     assert!(apply_booth_settlement(&mut fullset, ID).unwrap());
     expect(&fullset, Category::Outfit, "outfit");
@@ -388,8 +395,14 @@ fn specific_non_outfit_titles_override_booth_category_safely() {
     ];
     for (title, desc, cat, tags, expected_cat, expected_genre) in cases {
         let mut connection = imported(title, desc, Some(cat), &tags);
-        assert!(!skip_settled(&mut connection, ID).unwrap(), "skip_settled should not hijack {title}");
-        assert!(apply_booth_settlement(&mut connection, ID).unwrap(), "{title}");
+        assert!(
+            !skip_settled(&mut connection, ID).unwrap(),
+            "skip_settled should not hijack {title}"
+        );
+        assert!(
+            apply_booth_settlement(&mut connection, ID).unwrap(),
+            "{title}"
+        );
         expect(&connection, expected_cat, expected_genre);
     }
     let mut plum_emo = imported(
@@ -437,10 +450,8 @@ fn rule_misclassifications_and_world_genres_are_fixed() {
         None,
         &[],
     );
-    let ext = crate::classifier::rule_extraction(
-        "プラムちゃん専用ナチュラルメイク＆ボディブラシ",
-        "",
-    );
+    let ext =
+        crate::classifier::rule_extraction("プラムちゃん専用ナチュラルメイク＆ボディブラシ", "");
     apply_extraction(&mut makeup, ID, &ext, 0.6).unwrap();
     expect(&makeup, Category::Texture, "makeup_skin");
 
@@ -577,7 +588,10 @@ fn avatar_links_handle_for_prefix_emoji_boundaries_ambiguous_aliases_and_tags() 
     import_export_json(&mut connection, &item1.to_string()).unwrap();
     let ext1 = crate::classifier::rule_extraction("テスト音ギミックforKaguya", "");
     apply_extraction(&mut connection, "9900001", &ext1, 0.6).unwrap();
-    assert_eq!(link_ids(&connection, "9900001").unwrap(), vec!["owned-8562330"]);
+    assert_eq!(
+        link_ids(&connection, "9900001").unwrap(),
+        vec!["owned-8562330"]
+    );
 
     // 2. 絵文字境界 ✿Plum✿ でプラムが結ばれる
     let item2 = serde_json::json!({
@@ -598,7 +612,10 @@ fn avatar_links_handle_for_prefix_emoji_boundaries_ambiguous_aliases_and_tags() 
     });
     import_export_json(&mut connection, &item3.to_string()).unwrap();
     assert!(apply_booth_settlement(&mut connection, "9900003").unwrap());
-    assert_eq!(link_ids(&connection, "9900003").unwrap(), vec!["test-amb-1"]);
+    assert_eq!(
+        link_ids(&connection, "9900003").unwrap(),
+        vec!["test-amb-1"]
+    );
 
     // 4. 【ModularAvatar対応】【順逆対応】は未収録名にならない
     let item4 = serde_json::json!({
@@ -608,7 +625,11 @@ fn avatar_links_handle_for_prefix_emoji_boundaries_ambiguous_aliases_and_tags() 
     import_export_json(&mut connection, &item4.to_string()).unwrap();
     assert!(apply_booth_settlement(&mut connection, "9900004").unwrap());
     let p4 = require_product(&connection, "9900004").unwrap();
-    assert!(p4.unresolved_names.is_empty(), "unresolved={:?}", p4.unresolved_names);
+    assert!(
+        p4.unresolved_names.is_empty(),
+        "unresolved={:?}",
+        p4.unresolved_names
+    );
 
     // 5. タイトル・説明に名前が無い衣装でタグから補完される
     let item5 = serde_json::json!({
@@ -630,9 +651,26 @@ fn avatar_links_handle_for_prefix_emoji_boundaries_ambiguous_aliases_and_tags() 
     assert!(apply_booth_settlement(&mut connection, "9900006").unwrap());
     let links6 = link_ids(&connection, "9900006").unwrap();
     assert!(links6.contains(&"rurune".to_string()), "links={links6:?}");
-    assert!(links6.contains(&"test-amb-1".to_string()), "links={links6:?}");
-    assert!(!links6.contains(&"test-amb-2".to_string()), "links={links6:?}");
+    assert!(
+        links6.contains(&"test-amb-1".to_string()),
+        "links={links6:?}"
+    );
+    assert!(
+        !links6.contains(&"test-amb-2".to_string()),
+        "links={links6:?}"
+    );
     assert!(!require_product(&connection, "9900006").unwrap().is_generic);
+
+    // 7. 汎用と書かれた商品は、検索用のアバター名タグがあってもタグから補完しない
+    let item7 = serde_json::json!({
+        "boothId": "9900007", "title": "汎用メイクテクスチャ", "description": "どのアバターでも使えます",
+        "category": {"id": 214, "name": "3Dテクスチャ"},
+        "tags": ["メイク", "ルルネ", "ライム"],
+    });
+    import_export_json(&mut connection, &item7.to_string()).unwrap();
+    assert!(apply_booth_settlement(&mut connection, "9900007").unwrap());
+    let links7 = link_ids(&connection, "9900007").unwrap();
+    assert!(links7.is_empty(), "links={links7:?}");
 }
 
 #[test]
@@ -652,7 +690,13 @@ fn windows_library_world_variants_and_name_only_outfit_category_settle_cleanly()
         "【無料版あり】VRC向けワールドプレハブ「六角形のおうちキット」",
         "VRChat向けのワールド作成キットです。ミラーやテレポート等のギミックは、自身で配置してください。",
         Some((211, "3D環境・ワールド")),
-        &["FBX", "VRChat", "3D用テクスチャ", "vrchatワールド", "VRCワールドキット"],
+        &[
+            "FBX",
+            "VRChat",
+            "3D用テクスチャ",
+            "vrchatワールド",
+            "VRCワールドキット",
+        ],
     );
     assert!(apply_booth_settlement(&mut kit, ID).unwrap());
     expect(&kit, Category::World, "building_terrain");
