@@ -38,7 +38,7 @@ test("images that are not saved yet load only from BOOTH's image servers", async
       "https://pximg.net.example.test/a.jpg",
       "https://user@booth.pximg.net/a.jpg",
       "https://booth.pximg.net:8443/a.jpg",
-      "file:///C:/Users/kei/secret.png",
+      "file:///C:/Users/you/secret.png",
       "javascript:alert(1)",
       "data:image/png;base64,AAAA",
       "asset://localhost/etc/passwd",

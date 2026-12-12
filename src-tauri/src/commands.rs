@@ -1438,7 +1438,12 @@ pub async fn install_unity_bridge_to_project(
     unity_project_task(app, move |app| {
         let project = find_unity_project(app, &projectId)?;
         if project.state != "ok" {
-            return Err("このプロジェクトのフォルダが見つからないため、追加できません".into());
+            let reason = if project.state == "timeout" {
+                "このプロジェクトのフォルダを読み込めなかったため、追加できません"
+            } else {
+                "このプロジェクトのフォルダが見つからないため、追加できません"
+            };
+            return Err(reason.into());
         }
         let directory = app
             .path()
@@ -1824,7 +1829,7 @@ pub async fn launch_unity_packages(
                     app.opener()
                         .open_path(package.display().to_string(), None::<&str>)
                         .map_err(|_| {
-                            "関連付けで開けませんでした。Unity Hub で .unitypackage の関連付けを確かめてください"
+                            "関連付けで開けませんでした。OS の .unitypackage の関連付け、または「設定 → Unity」の「既定の Unity」を確かめてください"
                                 .to_string()
                         })?;
                 }

@@ -3397,46 +3397,50 @@ html.has-setup-guide .browser-auto-resume { bottom: calc(var(--setup-guide-heigh
   vertical-align: bottom;
 }
 
-/* The guide stays available while the app's own screens remain interactive. */
-/* 使い方ガイド。どの大きさの窓でも、左サイドバーの右（--guide-left）から、右パネルの手前（--guide-right、
-   SetupWizard.tsx が測る）までの下端に置く。右パネルのページはネイティブで、重なるとページを隠すため。
-   300px 取れないほど狭いときだけ、サイドバーに掛けてでも右パネルを避ける。 */
-.setup-guide {
-  position: fixed;
-  z-index: 30;
-  left: max(12px, min(calc(var(--guide-left, 0px) + 12px), calc(100vw - var(--guide-right, 0px) - 312px)));
-  right: calc(var(--guide-right, 0px) + 12px);
-  bottom: 12px;
-  max-width: 560px;
-  max-height: min(65vh, 600px);
-  overflow: auto;
-}
-.setup-guide-card { margin: 0; padding: 20px; border-radius: var(--radius-lg); box-shadow: 0 12px 36px #0004; }
-.setup-guide-card h1 { margin: 2px 0 var(--space-3); font-size: 21px; }
-.setup-guide-card p { margin: 0 0 var(--space-3); }
-.setup-guide-head { display: flex; align-items: flex-start; gap: var(--space-3); }
-.setup-guide-heading { flex: 1 1 auto; min-width: 0; }
-.setup-guide-card .setup-guide-heading .meta { margin: 0; }
-.setup-guide-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; }
-.setup-guide-toggle { flex: 0 0 auto; }
-.setup-guide-head-actions { display: flex; align-items: center; gap: var(--space-1); flex: 0 0 auto; }
-/* 手順の状態。「次へ」を押しただけで完了に見えないよう、未実施・処理中・完了を文字で出す。 */
-.setup-guide-card .setup-status { display: flex; align-items: baseline; gap: var(--space-2); margin: var(--space-2) 0 var(--space-3); color: var(--text-note); font-size: 14px; line-height: 1.5; }
-.setup-status-text { min-width: 0; }
+/* 状態の小さな札（未実施・処理中・完了など）。地を塗らず 1px の枠と文字色で示す。 */
 .state-chip { flex: 0 0 auto; padding: 0 8px; border: 1px solid currentColor; border-radius: var(--radius-xs); font-size: 11.5px; font-weight: 600; line-height: 18px; }
 .state-chip.todo { color: var(--warn); }
 .state-chip.running { color: var(--text-secondary); }
 .state-chip.done { color: var(--good); }
-.setup-guide .setup-actions { margin-top: var(--space-2); }
-/* 折りたたんだ案内は細い帯にする。小さい窓（.compact）では最初から折りたたむ。 */
-.setup-guide.collapsed .setup-guide-card { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: 10px 14px; }
-.setup-guide.collapsed .setup-guide-head { flex: 1 1 100%; align-items: center; }
-.setup-guide.collapsed .setup-guide-card .setup-status { flex: 1 1 200px; min-width: 0; margin: 0; }
-.setup-guide.collapsed .setup-status-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.setup-guide.collapsed .setup-actions { flex: 0 0 auto; margin: 0 0 0 auto; }
-.setup-guide.collapsed .setup-guide-card > p[role="alert"] { flex: 1 1 100%; margin: 0; }
-/* 案内が出ている間は、中身の下に案内の高さぶんの余白を取り、最後の行まで案内の上へ出せるようにする。 */
-html.has-setup-guide .content { padding-bottom: calc(var(--setup-guide-height, 0px) + 24px); }
+/* 初回セットアップ「ようこそ」画面の 3 ステップ流れカード。 */
+.setup-flow-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-2);
+  margin: var(--space-3) 0;
+}
+.setup-flow-card {
+  padding: var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.setup-flow-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 13px;
+}
+.setup-flow-head strong { font-weight: 600; }
+.setup-flow-num {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-pill);
+  background: var(--button);
+  color: var(--button-text);
+  font-size: 11.5px;
+  font-weight: 600;
+  display: grid;
+  place-items: center;
+}
+.setup-flow-card .meta { margin: 0; line-height: 1.45; }
+@media (max-width: 600px) {
+  .setup-flow-grid { grid-template-columns: 1fr; }
+}
 /* インポート画面のペアリングコード。拡張へ貼る値なので、読み間違えない等幅で出す。 */
 .pairing-code { padding: 6px 10px; border-radius: var(--radius-sm); background: var(--surface-secondary); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; letter-spacing: .04em; }
 /* ファイルの置き場所の手順で、選んだフォルダを出す欄。 */

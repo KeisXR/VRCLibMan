@@ -131,7 +131,7 @@ export function AssetUpdates({ hidden = false }: { hidden?: boolean }) {
   return (
     <div className="settings-subsection" id="settings-asset-updates">
       <h3 className="settings-subhead">アセットの更新</h3>
-      <p className="settings-subsection-note">公開情報を比較して変更を確認します。有料ファイルの更新や、同じ名前・番号のファイル差し替えは検出できません。</p>
+      <p className="settings-subsection-note">公開情報（商品説明・無料ファイル一覧）の変更を確認します。内蔵ブラウザが有効なときは、手動確認で最新の配布ファイル一覧も読み直します（同じ名前・番号のファイル差し替えは検出できません）。</p>
       <SettingRow
         id="settings-asset-updates-all"
         label="全商品をまとめて確認対象にする"
@@ -193,7 +193,7 @@ export function AssetUpdates({ hidden = false }: { hidden?: boolean }) {
           </button>
           {(checking || status?.running) && (
             <button type="button" className="button secondary" disabled={pending} onClick={() => void configure({ automatic: false })}>
-              自動確認をオフ
+              {status?.automatic ? "自動確認をオフ" : "確認を中止"}
             </button>
           )}
         </div>

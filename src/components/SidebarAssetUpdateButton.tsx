@@ -100,7 +100,7 @@ export function SidebarAssetUpdateButton({ compact, status, running, run }: {
         onClick={() => void run()}
         disabled={running}
         aria-label={compact ? label : undefined}
-        title={running ? `${label} ${progressText}` : compact ? label : "確認対象は設定の「アセットの更新設定」に従います"}
+        title={running ? `${label} ${progressText}` : compact ? label : "確認対象は設定の「アセットの更新」に従います"}
       >
         <ReclassifyIcon />
         {!compact && <span className="sidebar-asset-update-label">{label}</span>}

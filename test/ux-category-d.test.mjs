@@ -54,7 +54,7 @@ test("Category D: D-1 through D-7 safety, feedback, prompts, progress, downloads
     const { DownloadsProvider } = await server.ssrLoadModule("/src/useDownloads.tsx");
     const { AssetUpdatePrompt } = await server.ssrLoadModule("/src/components/AssetUpdatePrompt.tsx");
     const { ProgressStripBar } = await server.ssrLoadModule("/src/components/ProgressStripBar.tsx");
-    const { BuiltinBrowserImport } = await server.ssrLoadModule("/src/components/BuiltinBrowserControls.tsx");
+    const { ImportPage } = await server.ssrLoadModule("/src/pages/ImportPage.tsx");
     const { SidebarDownloads } = await server.ssrLoadModule("/src/components/SidebarDownloads.tsx");
     const { ProductExclusions } = await server.ssrLoadModule("/src/components/ProductExclusions.tsx");
     const { SettingsPage } = await server.ssrLoadModule("/src/pages/SettingsPage.tsx");
@@ -248,14 +248,32 @@ test("Category D: D-1 through D-7 safety, feedback, prompts, progress, downloads
           searchQuery: "",
           setSearchQuery() {},
         };
-        await act(async () => {
-          root.render(createElement(ShellProvider, { value: shell }, createElement(BuiltinBrowserImport)));
+        const prevIntegration = api.integrationStatus;
+        api.integrationStatus = async () => ({
+          mode: "browser",
+          paired: false,
+          libraryComplete: true,
+          expectedExtensionVersion: "0.9.9",
+          extensionVersion: null,
+          extensionLastSeenAt: null,
+          extensionImport: null,
+          browserImport: null,
         });
-        const walkBtn = [...document.querySelectorAll("button")].find((b) => b.textContent === "ライブラリ全取得");
-        const stopBtn = [...document.querySelectorAll("button")].find((b) => b.textContent === "中止");
-        assert.equal(walkBtn?.disabled, true);
-        assert.equal(stopBtn?.disabled, false);
-        assert.ok(document.querySelector('[role="progressbar"]'), "inline ProgressTrack renders while running");
+        try {
+          await act(async () => {
+            root.render(createElement(ShellProvider, { value: shell }, createElement(ImportPage)));
+            await new Promise((resolve) => setTimeout(resolve, 60));
+          });
+          const walkBtn = [...document.querySelectorAll("button")].find(
+            (b) => b.textContent === "新しい商品を取り込む" || b.textContent === "すべて取り込む" || b.textContent === "すべて取り込んで分類する",
+          );
+          const stopBtn = [...document.querySelectorAll("button")].find((b) => b.textContent === "中止");
+          assert.equal(walkBtn?.disabled, true);
+          assert.equal(stopBtn?.disabled, false);
+          assert.ok(document.querySelector('[role="progressbar"]'), "inline ProgressTrack renders while running");
+        } finally {
+          api.integrationStatus = prevIntegration;
+        }
 
         const unityDialogSrc = readFileSync("src/components/UnityOpenDialog.tsx", "utf8");
         assert.match(unityDialogSrc, /<ProgressTrack/);

@@ -215,9 +215,9 @@ test("the passphrase form sends the typed values, clears the passphrase, and sho
     assert.match(document.body.textContent, /「バックグラウンドで動作」がオンなら、ウィンドウを閉じても続き/);
     assert.match(document.body.textContent, /競合と、手を入れるまで同期が止まるエラーは OS の通知でも知らせます/);
     assert.doesNotMatch(document.body.textContent, /常駐・トレイ・OS の通知はまだありません/);
-    assert.match(document.body.textContent, /Unity エディタ拡張からの呼び出しは、まだありません（後の段階）/);
+    assert.match(document.body.textContent, /Unity エディタ拡張からの同期操作には現在対応していません/);
     assert.doesNotMatch(document.body.textContent, /次の段階でこの画面に追加します/);
-    assert.match(document.querySelector("#project-sync-unity-note").textContent, /既存の「Unityで開く」.*開く前に同期しません/);
+    assert.match(document.querySelector("#project-sync-unity-note").textContent, /プロジェクト画面の「開く」.*開く前に同期しません/);
 
     const form = document.querySelector("#project-sync-pair");
     const [urlInput, passInput, userInput] = form.querySelectorAll("input");

@@ -160,7 +160,7 @@ const extensionLink: ExtensionLink = {
 
 const extensionPackage: ExtensionPackage = {
   path: "C:\\Users\\example\\AppData\\Local\\app.vrclibman.desktop\\browser-extension",
-  bundledVersion: "0.9.0",
+  bundledVersion: extensionManifest.version,
   installedVersion: null,
   upToDate: false,
 };
@@ -615,10 +615,19 @@ store.avatars.push(
   },
 );
 
-if (typeof location !== "undefined" && new URLSearchParams(location.search).get("browser") === "1") {
-  store.settings.builtinBrowser = true;
-  store.settings.routeDownloads = true;
-  store.setupComplete = true;
+if (typeof location !== "undefined") {
+  const params = new URLSearchParams(location.search);
+  if (params.get("browser") === "1") {
+    store.settings.builtinBrowser = true;
+    store.settings.routeDownloads = true;
+    store.setupComplete = true;
+  }
+  if (params.get("empty") === "1") {
+    store.products = [];
+    store.downloads = [];
+    store.files = [];
+    store.links = [];
+  }
 }
 
 const assetUpdatesCount = typeof location !== "undefined"
@@ -1768,7 +1777,7 @@ function importExport(json: string): ImportReport {
   }
   if (inserted + updated + unchanged > 0 && variations === 0 && downloads === 0) {
     warnings.push(
-      "バリエーションもダウンロードも 0 件です。ファイルの有無は分かりません。拡張の「解析結果をコピー」で構造を確認するか、ライブラリを再インポートするか、フォルダを調べてください",
+      "バリエーションもダウンロードも 0 件です。ファイルの有無は分かりません。拡張の「診断情報をコピー」で構造を確認するか、ライブラリを再インポートするか、フォルダを調べてください",
     );
   }
   return {
@@ -1988,7 +1997,7 @@ async function previewLibraryWalk(incremental = false): Promise<LibraryWalkRepor
   return report;
 }
 
-let previewLibraryComplete = true;
+let previewLibraryComplete = !(typeof location !== "undefined" && new URLSearchParams(location.search).get("empty") === "1");
 let boothPageIntervalMs = 1000;
 let importMode: BoothImportMode | null = null;
 const previewIntegration = {
@@ -2029,9 +2038,9 @@ const previewMcp = {
     allowUnityImport: false,
     includeAdult: false,
   },
-  command: "C:\Program Files\VRCLibMan\VRCLibMan.exe",
+  command: "C:\\Program Files\\VRCLibMan\\VRCLibMan.exe",
 };
-const previewUnityBridge = { enabled: false, autoThumb: false, folder: "", version: "0.9.3" };
+const previewUnityBridge = { enabled: false, autoThumb: false, folder: "", version: extensionManifest.version };
 
 /** AI エージェントの見本。実際のファイルには書かない。 */
 const previewAgents: AgentClient[] = [
@@ -2468,6 +2477,11 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
     case "register_existing_import":
       return { registered: (args.selections as unknown[]).length, errors: [] } as T;
     case "scan_library":
+      return {
+        indexed: store.files.length,
+        linked: store.downloads.filter((row) => Boolean(row.localPath)).length,
+        truncated: false,
+      } as T;
     case "classification_status": {
       const classifierVersion = 6;
       const staleCount = store.products.filter(
@@ -2767,6 +2781,7 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
       return avatarId as T;
     }
     case "refresh_avatar_catalog":
+      return { added: 0, total: 932 } as T;
     case "booth_browser_log":
       return { path: "", text: "見本では記録はありません" } as T;
     case "browser_state": return previewBrowserState() as T;

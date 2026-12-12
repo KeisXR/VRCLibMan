@@ -216,7 +216,7 @@ export function ProjectsPage() {
       <div className="page-head">
         <div>
           <h1>プロジェクト</h1>
-          <p>ALCOM や VCC のプロジェクトを、アバターと結び付けて開けます。プロジェクトの中身は読むだけで、書き換えません。</p>
+          <p>ALCOM や VCC のプロジェクトを、アバターと結び付けて開けます。原則読み取り専用で、エディタ拡張の追加を選んだときだけ参照を足します。</p>
         </div>
         <div className="button-row">
           <button className="button secondary" type="button" onClick={reload} disabled={loading}>

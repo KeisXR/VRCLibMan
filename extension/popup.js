@@ -243,7 +243,7 @@ function jsonButton() {
     on: {
       click: async () => {
         const result = await send({ type: "save-page-json", tabId: state.tab.id });
-        say(result?.ok ? `商品 ${result.count} 件の情報をファイルに保存しました。アプリのインポート画面へドロップしてください` : result?.error, result?.ok ? "good" : "warn");
+        say(result?.ok ? `商品 ${result.count} 件の情報をファイルに保存しました。アプリのインポート画面（「管理・詳細」タブの「JSON ファイルから読み込む」）へドロップしてください` : result?.error, result?.ok ? "good" : "warn");
       },
     },
   });

@@ -164,6 +164,10 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
       Promise.all([api.unityProjectContents(markId), api.unityProjects()]).then(
         ([contents, list]) => {
           if (cancelled) return;
+          if (contents.scannedAt == null || contents.stale) {
+            setMarks(null);
+            return;
+          }
           const name = list.projects.find((project) => project.id === markId)?.name ?? "";
           setMarks({ project: name, verdicts: installMarks(contents) });
         },
@@ -1128,7 +1132,7 @@ export function ItemCard({
         <div id={`files-${item.boothId}`}>
           {/* 「ファイル情報なし」は題の横の印で分かる。ファイルを読むボタンが無いときだけ、次にすることを添える。 */}
           {!hideFiles && item.downloads.length === 0 && item.localFileCount === 0 && !checkKind && (
-            <p className="meta">ファイル情報がまだありません。BOOTH のライブラリを読み込み直すか、インポートの「3. 手元のファイル」でフォルダを調べてください。</p>
+            <p className="meta">ファイル情報がまだありません。BOOTH のライブラリを取り込み直すか、インポートの「PC のファイルを結び付ける」でフォルダをスキャンしてください。</p>
           )}
           {!hideFiles && checkKind && (
             <div className="free-file-check">

@@ -247,7 +247,7 @@
   // 受信口の応答から、接続の印と説明を決める。過去の通信から今の接続は断定しない。
   function connectionState(status, hasToken) {
     if (!hasToken) {
-      return { tone: "warn", label: "未接続", message: "VRCLibMan の「設定 → BOOTH」に出るペアリングコードを貼ります。", paired: false };
+      return { tone: "warn", label: "未接続", message: "VRCLibMan の「設定 → BOOTH」（またはインポート画面の「管理・詳細」）に出るペアリングコードを貼ります。", paired: false };
     }
     if (status === undefined) return { tone: "", label: "確認中", message: "", paired: true };
     if (status === UNVERIFIED) {

@@ -466,13 +466,13 @@ mod tests {
             macos_scan_block(Path::new("/Volumes/Data/Assets"), None, None),
             None
         );
-        let home = Path::new("/Users/kei");
+        let home = Path::new("/Users/you");
         assert_eq!(
             macos_scan_block(home, Some(home), None),
             Some("ホームフォルダ直下はスキャンできません。中のフォルダを選んでください")
         );
         assert_eq!(
-            macos_scan_block(Path::new("/Users/kei/Assets"), Some(home), None),
+            macos_scan_block(Path::new("/Users/you/Assets"), Some(home), None),
             None
         );
         assert_eq!(

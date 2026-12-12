@@ -10,9 +10,9 @@ const require = createRequire(import.meta.url);
 test("A-02: setup wizard offers dismissal on every step and chooseLater preserves existing presence settings", () => {
   const wizard = readFileSync("src/pages/SetupWizard.tsx", "utf8");
   assert.match(wizard, /async function dismissSetup\(\)/);
-  assert.equal((wizard.match(/セットアップを閉じる/g) ?? []).length, 2, "both modal steps and guided bar have a close button");
+  assert.equal((wizard.match(/セットアップを閉じる/g) ?? []).length, 1, "setup modal has a close button on every step");
   const chooseLater = wizard.slice(wizard.indexOf("async function chooseLater()"), wizard.indexOf("async function dismissSetup()"));
-  assert.doesNotMatch(chooseLater, /savePresence\(false,\s*false\)/, "skipping step 7 must not overwrite background/login settings");
+  assert.doesNotMatch(chooseLater, /savePresence\(false,\s*false\)/, "skipping presence step must not overwrite background/login settings");
   assert.match(chooseLater, /await api\.completeSetup\(\)/);
 });
 

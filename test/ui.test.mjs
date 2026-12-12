@@ -105,8 +105,8 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       });
     root = createRoot(document.getElementById("root"));
     await act(async () => root.render(createElement(App)));
-    await wait(() => button("はじめる", document.querySelector(".setup-screen")));
-    await click(button("はじめる", document.querySelector(".setup-screen")));
+    await wait(() => button("1 の準備へ進む", document.querySelector(".setup-screen")));
+    await click(button("1 の準備へ進む", document.querySelector(".setup-screen")));
     await wait(() => button("読み込み方を選ぶ", document.querySelector(".setup-screen")));
 
     await t.test(
@@ -157,7 +157,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
         assert.equal((await api.integrationStatus()).mode, "browser");
         assert.ok((await api.settings()).builtinBrowser);
         assert.equal(document.querySelector('.setup-screen a[href="#/import"]'), null, "no duplicate import link next to 次へ in setup");
-        assert.match(setup().textContent, /「次へ」を押すとインポート画面が開きます/);
+        assert.match(setup().textContent, /セットアップが終わるとインポート画面が開き/);
         assert.equal(setup().querySelector(".import-current strong").textContent, "内蔵ブラウザ");
         // 今の読み込み方は選び直しても次へ進めない。内蔵ブラウザが有効なら、両方へは確認なしで拡張の手順だけを出す。
         await click(button("変更", setup()));
@@ -183,45 +183,22 @@ test("setup, import and version flows with synthetic local data", async (t) => {
         await wait(() => document.querySelector(".setup-screen .connection-state"));
         assert.match(document.querySelector(".setup-screen .connection-state .state-chip").textContent, /^(受信済み|受信待ち|受信できません)$/);
         await click(button("次へ", document.querySelector(".setup-screen")));
-        await wait(() => document.querySelector(".setup-guide"));
-        assert.ok(document.querySelector(".setup-guide").textContent.includes("拡張機能を選択"));
-        assert.equal(button("スキップ", document.querySelector(".setup-guide")), undefined);
-        // 進む操作の文言は手順の状態に合わせる。未実施なら「あとで行う」で、終わったようには見せない。
-        const primary = () => document.querySelector(".setup-guide .button.primary");
-        const checkPrimary = () => {
-          const chip = document.querySelector(".setup-guide .state-chip")?.textContent;
-          const label = primary().textContent;
-          if (chip === "未実施") assert.equal(label, "あとで行う");
-          else if (chip === "完了" || chip === undefined) assert.equal(label, "次へ");
-        };
-        await wait(() => document.querySelector(".setup-guide .state-chip"));
-        checkPrimary();
-        await click(primary());
-        checkPrimary();
-        await click(primary());
-        assert.equal(document.querySelector(".setup-guide .state-chip"), null, "the optional manual step has no status");
-        await click(primary());
-        // 5 / 7: ダウンロードしたファイルの置き場所（ファイル登録より先）。自動整理を選ぶまで「次へ」は押せず、「あとで設定する」は何も変えずに進む。
+        // 2 / 3: ダウンロードしたファイルの置き場所。自動整理を選ぶまで「次へ」は押せず、「あとで設定する」は何も変えずに進む。
         const screen = () => document.querySelector(".setup-screen");
         await wait(() => screen()?.textContent.includes("ダウンロードしたファイルの置き場所"));
         assert.ok(button("次へ", screen()).disabled, "next waits for an organizing choice");
         const routedBefore = (await api.settings()).routeDownloads;
         await click(button("あとで設定する", screen()));
         assert.equal((await api.settings()).routeDownloads, routedBefore, "skipping changes nothing");
-        // 6 / 7: ダウンロード済みファイルを登録する
-        await wait(() => document.querySelector(".setup-guide"));
-        assert.equal(button("スキップ", document.querySelector(".setup-guide")), undefined);
-        await wait(() => document.querySelector(".setup-guide .state-chip"));
-        checkPrimary();
-        await click(button("戻る", document.querySelector(".setup-guide")));
+        // 3 / 3: 終了と起動の設定 → 「戻る」で 2 / 3 に戻って自動整理を保存できる。
+        await wait(() => screen()?.textContent.includes("終了と起動の設定"));
+        await click(button("戻る", screen()));
         await wait(() => screen()?.textContent.includes("ダウンロードしたファイルの置き場所"));
         await wait(() => screen().querySelector('input[aria-label="ライブラリのフォルダ"]').value !== "");
         await click(button("ライブラリへ自動整理する", screen()));
         await click(button("次へ", screen()));
-        await wait(() => document.querySelector(".setup-guide"));
-        assert.equal((await api.settings()).routeDownloads, true, "the chosen organizing is saved");
-        await click(primary());
         await wait(() => screen()?.textContent.includes("終了と起動の設定"));
+        assert.equal((await api.settings()).routeDownloads, true, "the chosen organizing is saved");
         await click(button("あとで設定する", screen()));
         await wait(() => !document.querySelector(".setup-screen"));
         // 終えたら、未分類が残っているので分類の節へ移り、その旨を伝える。
@@ -342,7 +319,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
       "settings selections apply immediately without a save button",
       async () => {
         assert.equal(button("設定を保存"), undefined);
-        assert.ok(text().includes("一般設定は自動保存"));
+        assert.ok(text().includes("ほとんどの設定は自動保存"));
         assert.ok(text().includes("対応表は、項目ごとの印（保存で確定・すぐ保存）のとおりに保存します"));
         await click(radio("大（400px）"));
         await wait(async () => (await api.settings()).avatarHero === "large");

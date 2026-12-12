@@ -280,7 +280,7 @@ export function BoothImportSettings({
           <span className="meta">現在の読み込み方</span>
           <strong>{!state ? "確認しています" : method ? method.name : "まだ選んでいません"}</strong>
           <span className="meta">
-            {method ? method.summary : "内蔵ブラウザと拡張機能のできることを比べて選びます。"}
+            {method ? method.summary : "内蔵ブラウザ・拡張機能・両方から選びます。"}
           </span>
         </div>
         <button
@@ -305,7 +305,7 @@ export function BoothImportSettings({
       )}
       {requireChoice && state && !chosen && (
         <p className="note-strong" role="status">
-          「読み込み方を選ぶ」で比べて選ぶと、次へ進めます。おすすめは内蔵ブラウザです。
+          「読み込み方を選ぶ」から選んでください。おすすめは内蔵ブラウザです。
         </p>
       )}
       {state && chosen && state.mode !== "browser" && (
@@ -366,8 +366,8 @@ export function BoothImportSettings({
           <h3>内蔵ブラウザで読み込む</h3>
           <p>
             {requireChoice
-              ? "「次へ」を押すとインポート画面が開きます。「1. BOOTH から読み込む」で BOOTH にログインして商品情報を取得できます。"
-              : "インポート画面の「1. BOOTH から読み込む」で BOOTH を開き、ログインして商品情報を取得します。"}
+              ? "セットアップが終わるとインポート画面が開き、そのまま BOOTH にログインして商品を取り込めます。"
+              : "インポート画面の「BOOTH の更新」から BOOTH を開き、ログインして商品を取り込めます。"}
           </p>
           {!requireChoice && (
             <a

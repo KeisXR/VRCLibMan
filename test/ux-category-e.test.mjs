@@ -265,12 +265,11 @@ test("E-3: rightPanel tab cap aligns canAddTab/canAddWebTab with openTab and car
   assert.match(rp, /right-panel-tab-index/);
 });
 
-test("E-4 & E-5: SetupWizard modal ARIA/inert & compactGuide resize tracking, AgentClients live region, ImportMethodWizard overflow edges, compact floating move", async () => {
+test("E-4 & E-5: SetupWizard modal ARIA/inert, AgentClients live region, ImportMethodWizard overflow edges, compact floating move", async () => {
   const setup = readFileSync("src/pages/SetupWizard.tsx", "utf8");
   assert.match(setup, /role="dialog"/);
   assert.match(setup, /aria-modal="true"/);
   assert.match(setup, /useModalFocus/);
-  assert.match(setup, /manualCollapsed/);
 
   const app = readFileSync("src/App.tsx", "utf8");
   assert.match(app, /inert=\{setupBlocking \|\| undefined\}/);
@@ -429,8 +428,8 @@ test("E-4: the first-run setup does not put the first focus on 「セットア�
     assert.equal(completed, 0);
     assert.equal(dismissed, 0);
 
-    // 「はじめる」で次の手順へ進み、押したボタンが消えたあとも、フォーカスは閉じるボタンではなく見出しに置く。
-    const start = [...document.querySelectorAll("button")].find((button) => button.textContent === "はじめる");
+    // 「1 の準備へ進む」で次の手順へ進み、押したボタンが消えたあとも、フォーカスは閉じるボタンではなく見出しに置く。
+    const start = [...document.querySelectorAll("button")].find((button) => button.textContent === "1 の準備へ進む");
     await act(async () => {
       start.focus();
       start.dispatchEvent(new window.Event("click", { bubbles: true }));
@@ -438,7 +437,7 @@ test("E-4: the first-run setup does not put the first focus on 「セットア�
     });
     assert.equal(start.isConnected, false, "the pressed button is gone on the next step");
     assert.equal(document.activeElement?.tagName, "H1");
-    assert.equal(document.activeElement.textContent, "BOOTH の読み込み方");
+    assert.equal(document.activeElement.textContent, "BOOTH の購入リストをどう取り込みますか？");
     Object.assign(api, original);
   } finally {
     if (root) await act(async () => root.unmount());

@@ -18,7 +18,6 @@ export const BROWSER_PANEL_COVER_SELECTORS = [
   ".nav-pin-popover",
   ".preview-overlay",
   ".setup-screen",
-  ".setup-guide",
 ] as const;
 
 export const BROWSER_PANEL_COVER_SELECTOR = BROWSER_PANEL_COVER_SELECTORS.join(",");
