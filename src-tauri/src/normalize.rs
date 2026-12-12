@@ -67,7 +67,10 @@ pub fn is_punct(ch: char) -> bool {
 }
 
 pub fn is_boundary_char(ch: char) -> bool {
-    ch.is_whitespace() || is_punct(ch) || ch.is_ascii_digit()
+    ch.is_whitespace()
+        || is_punct(ch)
+        || ch.is_ascii_digit()
+        || (!ch.is_alphabetic() && !is_cjk(ch))
 }
 
 /// Hiragana or kanji followed by katakana splits a name: まめひなたフェイス.
@@ -347,6 +350,12 @@ pub fn is_blocked_avatar_label(name: &str) -> bool {
     }
     const PHRASES: &[&str] = &[
         "modular avatar",
+        "modularavatar",
+        "順逆",
+        "順逆変換",
+        "順方向",
+        "逆方向",
+        "使用商品",
         "qvpen",
         "liltoon",
         "unitypackage",

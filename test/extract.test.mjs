@@ -90,6 +90,9 @@ test("shop subdomain item page does not take the shop header as the title", () =
     <h1 class="booth-title"><a class="head-image-anchor" href="/"><div class="shop-name"><span class="shop-name-label display_title">架空ショップ</span></div></a></h1>
     <h2 class="font-bold leading-[32px] m-0 text-[24px] break-all">架空のメニュー整理ツール</h2>
     <section class="shop__text"><h2>使い方</h2><p>インポートするだけです。</p></section>
+    <div class="js-more-items desktop:hidden">
+      <div id="more_items_phone"><a class="more-item"><h2 class="item-name">モバイルおすすめ別商品</h2></a></div>
+    </div>
     <div id="more_items"><h2 class="item-name">おすすめの別商品</h2></div>
   </body>`;
   const { document } = parseHTML(html);
@@ -97,6 +100,22 @@ test("shop subdomain item page does not take the shop header as the title", () =
   assert.equal(products.length, 1);
   assert.equal(products[0].title, "架空のメニュー整理ツール");
   assert.equal(products[0].shop, "架空ショップ");
+});
+
+test("item page skips an unmarked heading that matches the JSON-LD shop name", () => {
+  const html = `<!doctype html><head>
+    <script type="application/ld+json">
+      {"@type":"Product","name":"本来の商品名","brand":{"@type":"Brand","name":"架空ショップ名"}}
+    </script>
+  </head><body>
+    <h1>架空ショップ名</h1>
+    <h2>本来の商品名</h2>
+  </body>`;
+  const { document } = parseHTML(html);
+  const products = extractPage(document, "https://sample.booth.pm/items/9325259");
+  assert.equal(products.length, 1);
+  assert.equal(products[0].title, "本来の商品名");
+  assert.equal(products[0].shop, "架空ショップ名");
 });
 
 test("library page uses item thumbnails and ignores stray links", () => {

@@ -105,13 +105,53 @@ pub fn prefer_listing(category: Category, title: &str, description: &str) -> Opt
     if crate::compat::sticker_title(&title_l) {
         return Some(validate(category, Some("other")));
     }
-    if category == Category::World && crate::compat::gpu_particle(&text) {
-        return Some("tool_other".into());
+    if category == Category::World {
+        if world_audio_title(&title_l) {
+            return Some("audio_bgm".into());
+        }
+        if crate::compat::gpu_particle(&text) {
+            return Some("tool_other".into());
+        }
+        if world_body_title(&title_l) {
+            return Some("world".into());
+        }
+        if world_building_kit_title(&title_l) {
+            return Some("building_terrain".into());
+        }
+        if world_replacement_title(&title_l) {
+            return Some("texture_material".into());
+        }
+        if world_prop_title(&title_l) {
+            return Some("furniture_props".into());
+        }
+        if world_effect_title(&title_l) {
+            return Some("tool_other".into());
+        }
+        if crate::compat::editor_tool_title(&title_l)
+            && !title_l.contains("ギミック")
+            && !title_l.contains("gimmick")
+        {
+            return Some("tool_other".into());
+        }
     }
     if category == Category::Other
         && (crate::compat::editor_tool_title(&title_l) || crate::compat::editor_tool_lead(&body_l))
     {
         return Some("tool_editor".into());
+    }
+    if category == Category::Gimmick {
+        if (title_l.contains("ポーズ") || crate::normalize::contains_ascii_word(&title_l, "pose"))
+            && !title_l.contains("表情")
+            && !title_l.contains("face")
+        {
+            return Some("pose".into());
+        }
+        if title_l.contains("パーティクル")
+            || title_l.contains("ぱーてぃくる")
+            || title_l.contains("particle")
+        {
+            return Some("particle_effect".into());
+        }
     }
     if category == Category::Gimmick && crate::compat::avatar_gimmick_title(&title_l) {
         if title_expression(&title_l) {
@@ -122,22 +162,223 @@ pub fn prefer_listing(category: Category, title: &str, description: &str) -> Opt
     if category == Category::Gimmick && crate::compat::nameplate_accessory(&title_l, &body_l) {
         return Some("accessory".into());
     }
+    if category == Category::Texture {
+        let lead_body: String = body_l.chars().take(120).collect();
+        let eye_scope = format!("{title_l}\n{lead_body}");
+        if eye_scope.contains("アイテクスチャ")
+            || eye_scope.contains("eye texture")
+            || eye_scope.contains("eyetexture")
+            || eye_scope.contains("瞳")
+            || crate::normalize::contains_ascii_word(&title_l, "eye")
+        {
+            return Some("eye_texture".into());
+        }
+        if title_l.contains("メイク")
+            || title_l.contains("makeup")
+            || title_l.contains("ボディテクスチャ")
+            || title_l.contains("bodytexture")
+            || title_l.contains("body texture")
+            || title_l.contains("ボディブラシ")
+            || title_l.contains("bodyblush")
+            || title_l.contains("肌テクスチャ")
+            || title_l.contains("skin texture")
+            || title_l.contains("ニップル")
+            || title_l.contains("nipple")
+        {
+            return Some("makeup_skin".into());
+        }
+    }
+    if category == Category::Accessory {
+        if [
+            "耳",
+            "おみみ",
+            "おミミ",
+            "しっぽ",
+            "シッポ",
+            "尻尾",
+            "けもみみ",
+            "ケモミミ",
+        ]
+        .iter()
+        .any(|word| title_l.contains(word))
+        {
+            return Some("head_ears_tail".into());
+        }
+        if [
+            "アクセサリ",
+            "accessory",
+            "ピアス",
+            "メガネ",
+            "眼鏡",
+            "glasses",
+            "イヤリング",
+            "earring",
+            "ネックレス",
+            "チョーカー",
+            "ヘイロー",
+            "halo",
+            "ヘアピン",
+            "ヘアクリップ",
+            "指輪",
+            "ディスク",
+            "カード",
+        ]
+        .iter()
+        .any(|word| title_l.contains(word))
+            || crate::normalize::contains_ascii_word(&title_l, "ring")
+            || crate::normalize::contains_ascii_word(&title_l, "bag")
+        {
+            return Some("accessory".into());
+        }
+    }
     if category == Category::Outfit
         && !crate::compat::shoe_title(&title_l)
         && (crate::compat::clothing_title(&title_l) || crate::compat::outfit_description(&body_l))
     {
         return Some("outfit".into());
     }
-    if category == Category::World
-        && (text.contains("udon")
-            || text.contains("ギミック")
-            || text.contains("gimmick")
-            || text.contains("asmr")
-            || text.contains("ワールドギミック"))
-    {
-        return Some("world_gimmick".into());
+    if category == Category::World {
+        let clean_text = strip_negated_phrases(&text);
+        if clean_text.contains("udon")
+            || clean_text.contains("ギミック")
+            || clean_text.contains("gimmick")
+            || clean_text.contains("asmr")
+            || clean_text.contains("ワールドギミック")
+        {
+            return Some("world_gimmick".into());
+        }
     }
     None
+}
+
+fn world_audio_title(title_l: &str) -> bool {
+    title_l.contains("環境音")
+        || title_l.contains("効果音")
+        || crate::normalize::contains_ascii_word(title_l, "ambient")
+        || crate::normalize::contains_ascii_word(title_l, "bgm")
+}
+
+fn world_body_title(title_l: &str) -> bool {
+    const EXCLUDE: &[&str] = &[
+        "ギミック",
+        "gimmick",
+        "プレハブ",
+        "prefab",
+        "キット",
+        "kit",
+        "skybox",
+        "スカイボックス",
+        "シェーダー",
+        "shader",
+        "ツール",
+        "家具",
+        "小物",
+        "パーティクル",
+        "particle",
+        "エフェクト",
+        "effect",
+        "クッション",
+        "スイッチ",
+        "board",
+        "ボード",
+    ];
+    if EXCLUDE.iter().any(|word| title_l.contains(word)) {
+        return false;
+    }
+    const MARKERS: &[&str] = &[
+        "販売ワールド",
+        "ホームワールド",
+        "vrc向けワールド",
+        "vrcワールド",
+        "vrchat向けワールド",
+        "vrchatワールド",
+        "vrchat world",
+        "【3d背景】",
+    ];
+    MARKERS.iter().any(|word| title_l.contains(word))
+}
+
+fn world_prop_title(title_l: &str) -> bool {
+    if title_l.contains("ギミック") || title_l.contains("gimmick") || title_l.contains("udon") {
+        return false;
+    }
+    const PROPS: &[&str] = &[
+        "プレゼントボックス",
+        "ストリングライト",
+        "クリスマスリース",
+        "ラ・フィユ・リース",
+        "クリスマスツリー",
+        "christmas tree",
+        "クリスマスディナー",
+        "christmas dinner",
+        "キャンドル",
+        "candle",
+        "クッション",
+        "こたつ",
+        "毛布",
+        "布団",
+        "huton",
+    ];
+    PROPS.iter().any(|word| title_l.contains(word))
+}
+
+fn world_building_kit_title(title_l: &str) -> bool {
+    if title_l.contains("ギミック")
+        || title_l.contains("gimmick")
+        || title_l.contains("udon")
+        || title_l.contains("ベッド")
+        || title_l.contains("sleep")
+    {
+        return false;
+    }
+    const MARKERS: &[&str] = &[
+        "ワールドプレハブ",
+        "おうちキット",
+        "ワールドキット",
+        "ワールド作成キット",
+    ];
+    MARKERS.iter().any(|word| title_l.contains(word))
+}
+
+fn world_replacement_title(title_l: &str) -> bool {
+    if title_l.contains("ギミック") || title_l.contains("gimmick") || title_l.contains("udon") {
+        return false;
+    }
+    title_l.contains("ネオンスイッチ")
+        || title_l.contains("qvpen")
+        || title_l.contains("差し替えモデル")
+}
+
+fn world_effect_title(title_l: &str) -> bool {
+    if title_l.contains("シェーダー") || title_l.contains("shader") {
+        return false;
+    }
+    title_l.contains("パーティクル")
+        || title_l.contains("particle")
+        || title_l.contains("snow effect")
+}
+
+fn strip_negated_phrases(text: &str) -> String {
+    let mut cleaned = text.to_string();
+    for phrase in [
+        "ギミックとかは特にありません",
+        "ギミックは特にありません",
+        "ギミックはありません",
+        "ギミックは含まれていません",
+        "ギミック本体は含まれていません",
+        "ギミックは付属しません",
+        "ギミックは、自身で配置",
+        "ギミックは自身で配置",
+        "ギミックは、ご自身で配置",
+        "ギミックはご自身で配置",
+        "ギミックなし",
+        "shaderが含まれていなかった",
+        "シェーダーが含まれていなかった",
+        "シェーダーは含まれていません",
+    ] {
+        cleaned = cleaned.replace(phrase, "");
+    }
+    cleaned
 }
 
 fn title_expression(title: &str) -> bool {
@@ -156,7 +397,16 @@ fn title_expression(title: &str) -> bool {
 }
 
 fn has_hair_word(text: &str) -> bool {
-    let stripped = text.replace("髪色", "").replace("髪の色", "");
+    let stripped = text
+        .replace("髪色", "")
+        .replace("髪の色", "")
+        .replace("ヘアピン", "")
+        .replace("ヘアクリップ", "")
+        .replace("ヘアアクセ", "")
+        .replace("hairpin", "")
+        .replace("hair pin", "")
+        .replace("hairclip", "")
+        .replace("hair clip", "");
     stripped.contains("髪型")
         || stripped.contains("髪")
         || stripped.contains("ヘア")
@@ -171,10 +421,11 @@ fn has_shoe_word(text: &str) -> bool {
 /// Tag settlement keeps using `classify_text`, so these words do not change that path.
 pub fn classify_title_gap(category: Category, title: &str, description: &str) -> Option<String> {
     let title_l = crate::normalize::nfkc(title).to_lowercase();
-    let text = format!(
+    let raw_text = format!(
         "{title_l}\n{}",
         crate::normalize::nfkc(description).to_lowercase()
     );
+    let text = strip_negated_phrases(&raw_text);
     let has = |words: &[&str]| words.iter().any(|word| text.contains(word));
     let title_has = |words: &[&str]| words.iter().any(|word| title_l.contains(word));
     let title_word = |token: &str| crate::normalize::contains_ascii_word(&title_l, token);
@@ -183,6 +434,7 @@ pub fn classify_title_gap(category: Category, title: &str, description: &str) ->
             "skybox"
         } else if has(&["ベッド", "椅子", "いす", "家具", "ソファ"])
             || title_has(&["こたつ", "毛布", "布団", "huton"])
+            || world_prop_title(&title_l)
         {
             "furniture_props"
         } else if title_has(&["qvpen", "差し替えモデル", "pencil"]) {
@@ -194,7 +446,7 @@ pub fn classify_title_gap(category: Category, title: &str, description: &str) ->
             "lighting_postprocess"
         } else if has(&["シェーダー", "shader"]) {
             "world_shader"
-        } else if has(&["bgm", "効果音", "音源"]) {
+        } else if has(&["bgm", "効果音", "音源", "環境音"]) || title_word("ambient") {
             "audio_bgm"
         } else if has(&["建物", "地形", "building", "terrain"]) {
             "building_terrain"
@@ -215,7 +467,18 @@ pub fn classify_title_gap(category: Category, title: &str, description: &str) ->
         "shoes_socks"
     } else if has_hair_word(&text) {
         "hair"
-    } else if has(&["メイク", "肌テクスチャ", "skin texture"]) || title_has(&["ニップル", "nipple"])
+    } else if has(&[
+        "メイク",
+        "makeup",
+        "肌テクスチャ",
+        "skin texture",
+        "ボディテクスチャ",
+        "bodytexture",
+        "body texture",
+        "ボディブラシ",
+        "bodyblush",
+        "body blush",
+    ]) || title_has(&["ニップル", "nipple"])
     {
         "makeup_skin"
     } else if has(&["表情", "アニメーション", "animation"])
@@ -239,7 +502,7 @@ pub fn classify_title_gap(category: Category, title: &str, description: &str) ->
         || (category == Category::Other && title_has(&["もちふぃった", "mochifitter"]))
     {
         "tool_editor"
-    } else if has(&["耳", "しっぽ", "尻尾"]) {
+    } else if has(&["耳", "おみみ", "おミミ", "しっぽ", "シッポ", "尻尾"]) {
         "head_ears_tail"
     } else if has(&[
         "アクセサリ",
@@ -291,7 +554,8 @@ pub fn classify_text(category: Category, title: &str, description: &str) -> Opti
     let key = if category == Category::World {
         if has(&["skybox", "スカイボックス"]) {
             "skybox"
-        } else if has(&["ベッド", "椅子", "いす", "家具", "ソファ"]) {
+        } else if has(&["ベッド", "椅子", "いす", "家具", "ソファ", "インテリア"])
+        {
             "furniture_props"
         } else if has(&["udon", "ワールドギミック", "ギミック"]) {
             "world_gimmick"
@@ -299,7 +563,7 @@ pub fn classify_text(category: Category, title: &str, description: &str) -> Opti
             "lighting_postprocess"
         } else if has(&["シェーダー", "shader"]) {
             "world_shader"
-        } else if has(&["bgm", "効果音", "音源"]) {
+        } else if has(&["bgm", "効果音", "音源", "環境音"]) {
             "audio_bgm"
         } else if has(&["建物", "地形", "building", "terrain"]) {
             "building_terrain"
@@ -316,7 +580,17 @@ pub fn classify_text(category: Category, title: &str, description: &str) -> Opti
         "shoes_socks"
     } else if has_hair_word(&text) {
         "hair"
-    } else if has(&["メイク", "肌テクスチャ", "skin texture"]) {
+    } else if has(&[
+        "メイク",
+        "makeup",
+        "肌テクスチャ",
+        "skin texture",
+        "ボディテクスチャ",
+        "bodytexture",
+        "body texture",
+        "ボディブラシ",
+        "bodyblush",
+    ]) {
         "makeup_skin"
     } else if has(&["表情", "アニメーション", "animation"]) {
         "expression_animation"
@@ -328,7 +602,7 @@ pub fn classify_text(category: Category, title: &str, description: &str) -> Opti
         "shader"
     } else if has(&["ツール", "エディタ拡張", "editor extension"]) {
         "tool_editor"
-    } else if has(&["耳", "しっぽ", "尻尾"]) {
+    } else if has(&["耳", "おみみ", "おミミ", "しっぽ", "シッポ", "尻尾"]) {
         "head_ears_tail"
     } else if has(&["アクセサリ", "accessory", "ピアス", "メガネ"]) {
         "accessory"

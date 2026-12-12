@@ -174,11 +174,22 @@ pub(crate) fn apply_booth_settlement(
         return Ok(false);
     };
     // 201 / 215 are a coarse tool bucket. Placement and avatar-gimmick text
-    // move the row. A specific category such as outfit still ignores the title.
+    // move the row. Specific categories (209/217) yield only to unambiguous non-clothing titles.
     if crate::booth_category::is_coarse_tool(meta.id, &meta.name)
-        && let Some((category, genre)) =
-            crate::classifier::coarse_tool_override(&existing.title, &existing.description_snippet)
+        && let Some((category, genre)) = crate::classifier::coarse_tool_override(
+            &existing.title,
+            &existing.description_snippet,
+            &meta.tags,
+        )
     {
+        settlement.category = category;
+        settlement.genre = Some(genre);
+    } else if let Some((category, genre)) = crate::classifier::specific_category_override(
+        settlement.category,
+        &existing.title,
+        &existing.description_snippet,
+        &meta.tags,
+    ) {
         settlement.category = category;
         settlement.genre = Some(genre);
     }
