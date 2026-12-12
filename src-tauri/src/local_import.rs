@@ -920,6 +920,10 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
             let _ = crate::integration::record_import(&connection, "extension", report);
             if complete && report.inserted + report.updated + report.unchanged > 0 {
                 let _ = crate::integration::mark_library_complete(&connection);
+            } else if partial_library_export(&text) && report.inserted + report.updated > 0 {
+                // 拡張が途中までしか読めなかった一覧を取り込んだ。次の新着確認が
+                // ここで入った商品で止まらないよう、次はすべて取り込むように戻す。
+                let _ = crate::integration::clear_library_complete(&connection);
             }
         }
         imported
@@ -960,6 +964,14 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
 fn complete_library_export(text: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(text).is_ok_and(|value| {
         value.get("complete") == Some(&serde_json::Value::Bool(true))
+            && value.get("source").and_then(|source| source.as_str()) == Some("library")
+    })
+}
+
+/// 拡張のライブラリ巡回が途中で止まり、読めた分だけを送ってきたもの。
+fn partial_library_export(text: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(text).is_ok_and(|value| {
+        value.get("complete") != Some(&serde_json::Value::Bool(true))
             && value.get("source").and_then(|source| source.as_str()) == Some("library")
     })
 }
