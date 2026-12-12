@@ -1,10 +1,11 @@
 use crate::AppState;
 use crate::db;
 use crate::model::ImportReport;
+use http::Request;
 use std::collections::HashMap;
 use std::io::Read;
 use tauri::{AppHandle, Emitter, Manager};
-use tiny_http::{Header, Request, Response, StatusCode};
+use tiny_http::{Header, Response, StatusCode};
 
 /// Fixed loopback port. Vite uses 1420, and VRCVideoCacher uses 9696.
 pub const LOCAL_IMPORT_PORT: u16 = 17321;
@@ -66,9 +67,16 @@ fn thumb_client() -> Result<&'static reqwest::Client, String> {
 }
 
 pub fn start_receiver(app: AppHandle) -> Result<(), String> {
-    let server = tiny_http::Server::http(bind_addr()).map_err(|err| {
+    let listener = std::net::TcpListener::bind(bind_addr()).map_err(|err| {
         format!("拡張機能との接続を開始できません。アプリを再起動してください: {err}")
     })?;
+    let (request_tx, request_rx) = std::sync::mpsc::channel::<Request>();
+    std::thread::Builder::new()
+        .name("vrclibman-http".into())
+        .spawn(move || http::serve(listener, request_tx))
+        .map_err(|err| {
+            format!("拡張機能との接続を開始できません。アプリを再起動してください: {err}")
+        })?;
     let (thumb_tx, thumb_rx) = std::sync::mpsc::sync_channel::<Request>(LIBRARY_THUMB_QUEUE);
     let thumb_rx = std::sync::Arc::new(std::sync::Mutex::new(thumb_rx));
     for _ in 0..LIBRARY_THUMB_WORKERS {
@@ -98,7 +106,7 @@ pub fn start_receiver(app: AppHandle) -> Result<(), String> {
     std::thread::Builder::new()
         .name("vrclibman-import".into())
         .spawn(move || {
-            for mut request in server.incoming_requests() {
+            for mut request in request_rx {
                 if request.method().as_str().eq_ignore_ascii_case("POST")
                     && request.url().split('?').next() == Some("/library/thumb")
                 {
@@ -117,84 +125,42 @@ pub fn start_receiver(app: AppHandle) -> Result<(), String> {
                     }
                     continue;
                 }
-                // AI エージェントのダウンロードは受け取り終わるまで待つので、別のスレッドで答える。
-                // 拡張の受信を止めないため。同時に 1 件だけで、2 件目はすぐ断る。
-                if request.url().split('?').next() == Some("/mcp/download_file") {
-                    if MCP_DOWNLOADING.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                        discard_body(&mut request);
-                        let _ = request.respond(mcp_error(
-                            409,
-                            "別のファイルをダウンロードしています。終わってからもう一度お試しください",
-                        ));
-                        continue;
-                    }
-                    let app = app.clone();
-                    let spawned = std::thread::Builder::new()
-                        .name("vrclibman-agent-download".into())
-                        .spawn(move || {
-                            let response = respond(&app, &mut request);
-                            let _ = request.respond(response);
-                            MCP_DOWNLOADING.store(false, std::sync::atomic::Ordering::SeqCst);
-                        });
-                    if spawned.is_err() {
-                        MCP_DOWNLOADING.store(false, std::sync::atomic::Ordering::SeqCst);
-                    }
+                // 待ち時間の長い操作（AI エージェントのダウンロード・Unity へのインポート、Unity の
+                // エディタ拡張の問い合わせ）は、別のスレッドで答える。拡張の受信を止めないため。
+                // それぞれ同時に 1 件だけで、2 件目はすぐ断る。「処理中」の枠は、ヘッダーだけで
+                // 認証を通った要求にだけ取らせる（認証前の要求で正しい相手を 409 にさせないため）。
+                let path = request.url().split('?').next().unwrap_or("").to_string();
+                // 受信口が本物かの確かめ（コードを使わない）。「処理中」の枠も締め出しも使わない。
+                if let Some(surface) = hello_surface(&path) {
+                    serve_hello(&app, request, surface);
                     continue;
                 }
-                // AI エージェントの Unity へのインポートは zip の取り出しと Unity の応答を待つので、
-                // 別のスレッドで答える。同時に 1 件だけで、2 件目はすぐ断る。
-                if request.url().split('?').next() == Some("/mcp/import_to_unity") {
-                    if MCP_IMPORTING.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                        discard_body(&mut request);
-                        let _ = request.respond(mcp_error(
-                            409,
-                            "別のパッケージを Unity に渡しています。終わってからもう一度お試しください",
-                        ));
-                        continue;
-                    }
-                    let app = app.clone();
-                    let spawned = std::thread::Builder::new()
-                        .name("vrclibman-agent-import".into())
-                        .spawn(move || {
-                            let response = respond(&app, &mut request);
+                if let Some(slot) = busy_slot(&path) {
+                    let authorized = match authorize_agent(&app, &request, &path) {
+                        Ok(authorized) => authorized,
+                        Err(response) => {
+                            discard_body(&mut request);
                             let _ = request.respond(response);
-                            MCP_IMPORTING.store(false, std::sync::atomic::Ordering::SeqCst);
-                        });
-                    if spawned.is_err() {
-                        MCP_IMPORTING.store(false, std::sync::atomic::Ordering::SeqCst);
-                    }
-                    continue;
-                }
-                // Unity のエディタ拡張は、プロジェクトを調べる・パッケージを取り出すあいだ待つので、
-                // 別のスレッドで答える。同時に 1 件だけで、2 件目はすぐ断る。
-                if request.url().starts_with("/unity/") {
-                    // サムネイルはほかの問い合わせ（打つたびの検索）を待たせないよう、別の枠で 1 件ずつ答える。
-                    let busy = if matches!(
-                        request.url().split('?').next(),
-                        Some("/unity/thumb" | "/unity/project-thumb")
-                    ) {
-                        &UNITY_THUMB_BUSY
-                    } else {
-                        &UNITY_BUSY
+                            continue;
+                        }
                     };
-                    if busy.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    if slot.flag.swap(true, std::sync::atomic::Ordering::SeqCst) {
                         discard_body(&mut request);
-                        let _ = request.respond(mcp_error(
-                            409,
-                            "VRCLibMan が前の操作を続けています。終わってからもう一度お試しください",
-                        ));
+                        let _ = request.respond(mcp_error(409, slot.message));
                         continue;
                     }
                     let app = app.clone();
-                    let spawned = std::thread::Builder::new()
-                        .name("vrclibman-unity".into())
-                        .spawn(move || {
-                            let response = respond(&app, &mut request);
-                            let _ = request.respond(response);
-                            busy.store(false, std::sync::atomic::Ordering::SeqCst);
-                        });
+                    let flag = slot.flag;
+                    let spawned =
+                        std::thread::Builder::new()
+                            .name(slot.thread.into())
+                            .spawn(move || {
+                                let response = serve_agent(&app, &mut request, authorized);
+                                let _ = request.respond(response);
+                                flag.store(false, std::sync::atomic::Ordering::SeqCst);
+                            });
                     if spawned.is_err() {
-                        busy.store(false, std::sync::atomic::Ordering::SeqCst);
+                        flag.store(false, std::sync::atomic::Ordering::SeqCst);
                     }
                     continue;
                 }
@@ -213,21 +179,24 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
     let path = request.url().to_string();
     let origin = header(request, "Origin").map(str::to_string);
     let authorization = header(request, "Authorization").map(str::to_string);
-    let content_length =
-        header(request, "Content-Length").and_then(|value| value.parse::<usize>().ok());
+    let content_length = declared_length(request);
     let view = RequestView {
         method: &method,
         path: &path,
         origin: origin.as_deref(),
         authorization: authorization.as_deref(),
     };
-    // AI エージェント連携（`VRCLibMan --mcp`）。拡張とは別の認証で、Origin の無い要求だけを受ける。
-    if path.split('?').next().unwrap_or("").starts_with("/mcp/") {
-        return respond_mcp(&view, request, content_length, app);
-    }
-    // Unity のエディタ拡張（docs/unity-projects.md の段階 4）。MCP と同じく、Origin の無い要求だけを受ける。
-    if path.split('?').next().unwrap_or("").starts_with("/unity/") {
-        return respond_unity(&view, request, content_length, app);
+    // AI エージェント連携（`VRCLibMan --mcp`）と Unity のエディタ拡張（docs/unity-projects.md の段階 4）。
+    // 拡張とは別の認証で、Origin の無い要求だけを受ける。
+    let bare_path = path.split('?').next().unwrap_or("");
+    if bare_path.starts_with("/mcp/") || bare_path.starts_with("/unity/") {
+        return match authorize_agent(app, request, bare_path) {
+            Ok(authorized) => serve_agent(app, request, authorized),
+            Err(response) => {
+                discard_body(request);
+                response
+            }
+        };
     }
     if !view.origin.is_some_and(is_extension_origin) {
         discard_body(request);
@@ -242,13 +211,14 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
         return response_for(origin.as_deref(), Gate::Preflight, None);
     }
     let state = app.state::<AppState>();
-    let (expected, pinned) = match state.db.lock() {
+    let (expected, pinned, key) = match state.db.lock() {
         Ok(connection) => match (
             db::extension_token(&connection),
             db::extension_origin(&connection),
+            db::extension_key(&connection),
         ) {
-            (Ok(token), Ok(pinned)) => (token, pinned),
-            (Err(err), _) | (_, Err(err)) => {
+            (Ok(token), Ok(pinned), Ok(key)) => (token, pinned, key),
+            (Err(err), _, _) | (_, Err(err), _) | (_, _, Err(err)) => {
                 discard_body(request);
                 return response_for(
                     origin.as_deref(),
@@ -272,15 +242,21 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
     };
     let origin_key = origin.clone().unwrap_or_default();
     let now = now_ms();
+    // ペアリングコードは 40 ビットしかないので、Origin ごとの締め出しに加えて、Origin を替えながらの
+    // 総当たりにも全体の失敗回数で上限をかける。締め出し中はコードを確かめない（当たり外れを漏らさない）。
+    // 128 ビットの接続鍵は締め出し中も確かめる（`classify`）。
     let locked = state
         .import_guard
         .lock()
-        .map(|mut guard| guard.is_locked(&origin_key, now))
+        .map(|mut guard| {
+            guard.is_locked(&origin_key, now) || guard.extension_failures_exhausted(now)
+        })
         .unwrap_or(false);
     let gate = classify(
         view,
         Access {
             token: &expected,
+            key: key.as_deref(),
             pinned: pinned.as_deref(),
             locked,
         },
@@ -289,6 +265,7 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
         && let Ok(mut guard) = state.import_guard.lock()
     {
         guard.record_failure(&origin_key, now);
+        guard.record_extension_failure(now);
     }
     if matches!(
         gate,
@@ -301,6 +278,7 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
             | Gate::RouteWrite
             | Gate::Purchases(_)
             | Gate::Library(_)
+            | Gate::Pair
     ) {
         if let Ok(mut guard) = state.import_guard.lock() {
             guard.record_success(&origin_key);
@@ -316,6 +294,31 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
         {
             let _ = db::set_extension_origin(&connection, &origin_key);
         }
+    }
+    if matches!(gate, Gate::Pair) {
+        discard_body(request);
+        // 拡張はこの鍵を Bearer にして、以後ペアリングコードを送らない。鍵は記録にも画面にも出さない。
+        let key = state
+            .db
+            .lock()
+            .map_err(|_| "データベースをロックできません".to_string())
+            .and_then(|connection| db::extension_key_or_create(&connection));
+        return match key {
+            Ok(key) => cors_json(
+                origin.as_deref(),
+                200,
+                serde_json::json!({ "key": key }).to_string(),
+            ),
+            Err(err) => response_for(
+                origin.as_deref(),
+                Gate::Reject {
+                    status: 500,
+                    message: "",
+                    message_owned: Some(err),
+                },
+                None,
+            ),
+        };
     }
     if matches!(gate, Gate::Health) {
         discard_body(request);
@@ -844,10 +847,10 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
                 cors_json(
                     origin.as_deref(),
                     200,
+                    // 拡張への応答には手元のパスを含めない（拡張はこの応答の中身を使わない）。
                     serde_json::json!({
                         "ok": true,
                         "boothId": plan.booth_id,
-                        "path": placed.display().to_string(),
                     })
                     .to_string(),
                 )
@@ -874,15 +877,24 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
                 );
             }
         };
+        let complete = request.url().split('?').next() != Some("/import-download")
+            && complete_library_export(&text);
         let imported = if request.url().split('?').next() == Some("/import-download") {
             db::extension_import_product(&mut connection, &text)
         } else {
             // 拡張がライブラリ・ギフト・無料ダウンロードを最後まで読めたときだけ、
             // 内蔵ブラウザの全取得と同じくファイル一覧の比較に使う。
-            db::import_export_json_with_mode(&mut connection, &text, complete_library_export(&text))
+            db::import_export_json_with_mode(&mut connection, &text, complete)
         };
         if let Ok(ref report) = imported {
             let _ = crate::integration::record_import(&connection, "extension", report);
+            if complete && report.inserted + report.updated + report.unchanged > 0 {
+                let _ = crate::integration::mark_library_complete(&connection);
+            } else if partial_library_export(&text) && report.inserted + report.updated > 0 {
+                // 拡張が途中までしか読めなかった一覧を取り込んだ。次の新着確認が
+                // ここで入った商品で止まらないよう、次はすべて取り込むように戻す。
+                let _ = crate::integration::clear_library_complete(&connection);
+            }
         }
         imported
     };
@@ -922,6 +934,14 @@ fn respond(app: &AppHandle, request: &mut Request) -> Response<std::io::Cursor<V
 fn complete_library_export(text: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(text).is_ok_and(|value| {
         value.get("complete") == Some(&serde_json::Value::Bool(true))
+            && value.get("source").and_then(|source| source.as_str()) == Some("library")
+    })
+}
+
+/// 拡張のライブラリ巡回が途中で止まり、読めた分だけを送ってきたもの。
+fn partial_library_export(text: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(text).is_ok_and(|value| {
+        value.get("complete") != Some(&serde_json::Value::Bool(true))
             && value.get("source").and_then(|source| source.as_str()) == Some("library")
     })
 }
@@ -983,53 +1003,443 @@ static UNITY_THUMB_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::Atom
 /// 鍵 `unity` で `ImportGuard` を共用する。
 const UNITY_GUARD_KEY: &str = "unity";
 
-fn respond_unity(
-    view: &RequestView<'_>,
+/// 「処理中」の枠を使う経路。枠は認証を通ってから取る。
+struct BusySlot {
+    flag: &'static std::sync::atomic::AtomicBool,
+    thread: &'static str,
+    message: &'static str,
+}
+
+fn busy_slot(path: &str) -> Option<BusySlot> {
+    match path {
+        "/mcp/download_file" => Some(BusySlot {
+            flag: &MCP_DOWNLOADING,
+            thread: "vrclibman-agent-download",
+            message: "別のファイルをダウンロードしています。終わってからもう一度お試しください",
+        }),
+        "/mcp/import_to_unity" => Some(BusySlot {
+            flag: &MCP_IMPORTING,
+            thread: "vrclibman-agent-import",
+            message: "別のパッケージを Unity に渡しています。終わってからもう一度お試しください",
+        }),
+        // サムネイルはほかの問い合わせ（打つたびの検索）を待たせないよう、別の枠で 1 件ずつ答える。
+        "/unity/thumb" | "/unity/project-thumb" => Some(BusySlot {
+            flag: &UNITY_THUMB_BUSY,
+            thread: "vrclibman-unity",
+            message: "VRCLibMan が前の操作を続けています。終わってからもう一度お試しください",
+        }),
+        path if path.starts_with("/unity/") => Some(BusySlot {
+            flag: &UNITY_BUSY,
+            thread: "vrclibman-unity",
+            message: "VRCLibMan が前の操作を続けています。終わってからもう一度お試しください",
+        }),
+        _ => None,
+    }
+}
+
+/// 認証を通った AI エージェント・Unity の要求。
+#[derive(Clone, Copy)]
+enum AgentRoute {
+    Mcp(crate::mcp_api::Route),
+    Unity(crate::unity_bridge::Route),
+}
+
+/// `/mcp/` と `/unity/` の入口の検査。ヘッダーだけで決め、本文は読まない。
+fn authorize_agent(
+    app: &AppHandle,
+    request: &Request,
+    path: &str,
+) -> Result<AgentRoute, Response<std::io::Cursor<Vec<u8>>>> {
+    let state = app.state::<AppState>();
+    let unity = path.starts_with("/unity/");
+    let (enabled, expected) =
+        agent_access(app, unity).ok_or_else(|| mcp_error(500, "データベースをロックできません"))?;
+    let method = request.method().as_str();
+    let url = request.url();
+    let origin = header(request, "Origin");
+    let authorization = header(request, "Authorization");
+    let now = now_ms();
+    // 締め出し中かどうかは渡さずに検査し、結果を `agent_lockout` で締め出しと突き合わせる。
+    if unity {
+        let checked = crate::unity_bridge::gate(
+            method,
+            url,
+            origin,
+            authorization,
+            enabled,
+            &expected,
+            false,
+        );
+        agent_lockout(&state.import_guard, UNITY_GUARD_KEY, now, checked)
+            .map(AgentRoute::Unity)
+            .map_err(|(status, message)| mcp_error(status, message))
+    } else {
+        let checked = crate::mcp_api::gate(
+            method,
+            url,
+            origin,
+            authorization,
+            enabled,
+            &expected,
+            false,
+        );
+        agent_lockout(&state.import_guard, MCP_GUARD_KEY, now, checked)
+            .map(AgentRoute::Mcp)
+            .map_err(|(status, message)| mcp_error(status, message))
+    }
+}
+
+/// `/mcp/` か `/unity/` の設定（オンか）と保存したコード。データベースをロックできなければ `None`。
+fn agent_access(app: &AppHandle, unity: bool) -> Option<(bool, String)> {
+    let state = app.state::<AppState>();
+    let connection = state.db.lock().ok()?;
+    Some(if unity {
+        (
+            crate::unity_bridge::enabled(&connection).unwrap_or(false),
+            crate::unity_bridge::stored_token(&connection),
+        )
+    } else {
+        (
+            crate::mcp_api::enabled(&connection).unwrap_or(false),
+            db::setting(&connection, "mcp_token")
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+        )
+    })
+}
+
+// ---- 受信口が本物であることの証明（`/mcp/hello`・`/unity/hello`・`/extension/hello`、`mcp_api::server_proof`） ----
+//
+// `--mcp` と Unity のエディタ拡張は、コードを送る前にここで nonce を送り、証明が合うときだけコードを送る。
+// ブラウザ拡張は、`POST /pair` で受け取った 128 ビットの接続鍵を送る前に同じことをする。40 ビットの
+// ペアリングコードそのものには証明を作らない（HMAC を見せると手元で総当たりできるため）。
+// コード・鍵は受け取らず返さない。Origin・POST・設定の条件は各面の `gate` と同じ。締め出しには数えず、
+// 締め出しを解きもしない。本文は小さく、読むのは別のスレッドなので、受け口のスレッドを待たせない。
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HelloSurface {
+    Mcp,
+    Unity,
+    Extension,
+}
+
+fn hello_surface(path: &str) -> Option<HelloSurface> {
+    match path {
+        "/mcp/hello" => Some(HelloSurface::Mcp),
+        "/unity/hello" => Some(HelloSurface::Unity),
+        "/extension/hello" => Some(HelloSurface::Extension),
+        _ => None,
+    }
+}
+
+/// 拡張の `/extension/hello` の証明のラベル。`/mcp/hello`・`/unity/hello` とは別にする。
+pub(crate) const EXTENSION_PROOF_LABEL: &[u8] = b"vrclibman-extension-server-proof-v1";
+
+/// hello に答えるのに使う設定。`key` は証明の鍵（AI エージェント・Unity はそれぞれのコード、拡張は接続鍵）。
+struct HelloAccess {
+    enabled: bool,
+    /// 拡張の固定した Origin（拡張の面だけ）。
+    pinned: Option<String>,
+    key: String,
+}
+
+/// 拡張の hello の Origin・POST の検査。ほかの拡張向けの受け口（`classify`）と同じ Origin の決まりで断る。
+fn extension_hello_gate(
+    method: &str,
+    origin: Option<&str>,
+    pinned: Option<&str>,
+) -> Result<(), (u16, &'static str)> {
+    let Some(origin) = origin.filter(|origin| is_extension_origin(origin)) else {
+        return Err((403, "VRCLibMan の拡張機能から接続してください"));
+    };
+    if pinned.is_some_and(|pinned| pinned != origin) && !is_official_origin(origin) {
+        return Err((
+            403,
+            "別の拡張機能と接続済みです。アプリの設定でペアリングコードを作り直して接続してください",
+        ));
+    }
+    if !method.eq_ignore_ascii_case("POST") {
+        return Err((405, "この操作には対応していません"));
+    }
+    Ok(())
+}
+
+/// hello の本文の上限。`{"nonce":"<16 進数 64 文字>"}` に余裕を足した大きさ。
+const HELLO_BODY: usize = 256;
+/// 面ごとに 1 秒あたり受ける hello の数。本物の相手は数秒に 1 回ほどしか送らない。
+const HELLO_PER_SECOND: u32 = 20;
+
+#[derive(Debug, Default, Clone, Copy)]
+struct HelloWindow {
+    started_ms: u64,
+    count: u32,
+}
+
+impl HelloWindow {
+    fn allow(&mut self, now_ms: u64) -> bool {
+        if now_ms.saturating_sub(self.started_ms) >= 1000 {
+            *self = HelloWindow {
+                started_ms: now_ms,
+                count: 0,
+            };
+        }
+        if self.count >= HELLO_PER_SECOND {
+            return false;
+        }
+        self.count += 1;
+        true
+    }
+}
+
+/// hello を受ける面の数。
+const HELLO_SURFACES: usize = 3;
+
+/// 面ごとの hello の数（`[Mcp, Unity, Extension]`）。
+static HELLO_WINDOWS: std::sync::Mutex<[HelloWindow; HELLO_SURFACES]> = std::sync::Mutex::new(
+    [HelloWindow {
+        started_ms: 0,
+        count: 0,
+    }; HELLO_SURFACES],
+);
+
+fn hello_allowed(
+    windows: &std::sync::Mutex<[HelloWindow; HELLO_SURFACES]>,
+    surface: HelloSurface,
+    now_ms: u64,
+) -> bool {
+    let index = match surface {
+        HelloSurface::Mcp => 0,
+        HelloSurface::Unity => 1,
+        HelloSurface::Extension => 2,
+    };
+    windows
+        .lock()
+        .map(|mut windows| windows[index].allow(now_ms))
+        .unwrap_or(false)
+}
+
+/// ヘッダーだけで決める hello の検査。本文は読まない。
+fn hello_gate(
+    surface: HelloSurface,
+    method: &str,
+    origin: Option<&str>,
+    enabled: bool,
+    pinned: Option<&str>,
+    content_length: Option<usize>,
+) -> Result<(), (u16, &'static str)> {
+    match surface {
+        HelloSurface::Mcp => crate::mcp_api::hello_gate(method, origin, enabled)?,
+        HelloSurface::Unity => crate::unity_bridge::hello_gate(method, origin, enabled)?,
+        HelloSurface::Extension => extension_hello_gate(method, origin, pinned)?,
+    }
+    if content_length.is_some_and(|length| length > HELLO_BODY) {
+        return Err((413, "指定が大きすぎます"));
+    }
+    Ok(())
+}
+
+/// 本文の nonce に対する証明を返す。コードが保存されていない（作り直し中など）ときも、このプロセスだけの
+/// 乱数の鍵で同じ形の答えを返し、コードの有無を漏らさない（相手の確かめは失敗する）。
+fn hello_reply(
+    surface: HelloSurface,
+    body: &mut dyn Read,
+    token: &str,
+) -> Response<std::io::Cursor<Vec<u8>>> {
+    use crate::mcp_api;
+    static UNSET_KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let text = match read_limited(body, HELLO_BODY).map(String::from_utf8) {
+        Ok(Ok(text)) => text,
+        Ok(Err(_)) => return mcp_error(400, "指定を読めません"),
+        Err(()) => return mcp_error(413, "指定が大きすぎます"),
+    };
+    let Some(nonce) = serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|value| value.get("nonce")?.as_str().and_then(mcp_api::decode_hex32))
+    else {
+        return mcp_error(400, "指定を読めません");
+    };
+    let key = if mcp_api::token_ok(token) {
+        token
+    } else {
+        UNSET_KEY.get_or_init(mcp_api::generate_token).as_str()
+    };
+    let label = match surface {
+        HelloSurface::Mcp => mcp_api::PROOF_LABEL,
+        HelloSurface::Unity => crate::unity_bridge::PROOF_LABEL,
+        HelloSurface::Extension => EXTENSION_PROOF_LABEL,
+    };
+    let proof = mcp_api::server_proof(label, key, &nonce);
+    plain_json(
+        200,
+        serde_json::json!({ "proof": mcp_api::hex(&proof) }).to_string(),
+    )
+}
+
+fn serve_hello(app: &AppHandle, mut request: Request, surface: HelloSurface) {
+    let access = match surface {
+        HelloSurface::Extension => {
+            let state = app.state::<AppState>();
+            let connection = state.db.lock().ok();
+            connection.and_then(|connection| {
+                Some(HelloAccess {
+                    enabled: true,
+                    pinned: db::extension_origin(&connection).ok()?,
+                    key: db::extension_key(&connection).ok()?.unwrap_or_default(),
+                })
+            })
+        }
+        surface => {
+            agent_access(app, surface == HelloSurface::Unity).map(|(enabled, token)| HelloAccess {
+                enabled,
+                pinned: None,
+                key: token,
+            })
+        }
+    };
+    let Some(access) = access else {
+        let origin = header(&request, "Origin").map(str::to_string);
+        discard_body(&mut request);
+        let _ = request.respond(hello_cors(
+            surface,
+            origin.as_deref(),
+            mcp_error(500, "データベースをロックできません"),
+        ));
+        return;
+    };
+    answer_hello(request, surface, access, &HELLO_WINDOWS);
+}
+
+/// 拡張の hello の応答には、ほかの拡張向けの受け口と同じ CORS のヘッダーを付ける。
+fn hello_cors(
+    surface: HelloSurface,
+    origin: Option<&str>,
+    response: Response<std::io::Cursor<Vec<u8>>>,
+) -> Response<std::io::Cursor<Vec<u8>>> {
+    match origin.filter(|origin| surface == HelloSurface::Extension && is_extension_origin(origin))
+    {
+        Some(origin) => add_cors(response, origin),
+        None => response,
+    }
+}
+
+/// hello に答える。締め出し（`ImportGuard`）も「処理中」の枠も受け取らない。
+fn answer_hello(
+    mut request: Request,
+    surface: HelloSurface,
+    access: HelloAccess,
+    windows: &std::sync::Mutex<[HelloWindow; HELLO_SURFACES]>,
+) {
+    let origin = header(&request, "Origin").map(str::to_string);
+    if surface == HelloSurface::Extension
+        && request.method().as_str().eq_ignore_ascii_case("OPTIONS")
+        && origin.as_deref().is_some_and(is_extension_origin)
+    {
+        discard_body(&mut request);
+        let _ = request.respond(response_for(origin.as_deref(), Gate::Preflight, None));
+        return;
+    }
+    let checked = hello_gate(
+        surface,
+        request.method().as_str(),
+        origin.as_deref(),
+        access.enabled,
+        access.pinned.as_deref(),
+        declared_length(&request),
+    );
+    if let Err((status, message)) = checked {
+        discard_body(&mut request);
+        let _ = request.respond(hello_cors(
+            surface,
+            origin.as_deref(),
+            mcp_error(status, message),
+        ));
+        return;
+    }
+    if !hello_allowed(windows, surface, now_ms()) {
+        discard_body(&mut request);
+        let _ = request.respond(hello_cors(
+            surface,
+            origin.as_deref(),
+            mcp_error(
+                503,
+                "VRCLibMan が混み合っています。少し待ってからもう一度お試しください",
+            ),
+        ));
+        return;
+    }
+    // 本文は上限と期限つきで読むが、届くのを受け口のスレッドで待たない。
+    let _ = std::thread::Builder::new()
+        .name("vrclibman-hello".into())
+        .spawn(move || {
+            let response = hello_reply(surface, request.as_reader(), &access.key);
+            let _ = request.respond(hello_cors(surface, origin.as_deref(), response));
+        });
+}
+
+/// AI エージェントと Unity の認証コード（128 ビット）の失敗による締め出し。
+///
+/// 締め出しの鍵は相手ごとに分けられない（どちらも Origin の無いローカルの要求）ので、正しいコードは
+/// 締め出し中でも通す。間違ったコードだけが締め出しの対象になり、別のプロセスが間違ったコードを
+/// 送り続けても、本物の AI エージェントや Unity の窓は 429 にならない。コードは定数時間で比べている
+/// （`gate`）ので、先に確かめても総当たりの手がかりにはならない。
+fn agent_lockout<R>(
+    guard: &std::sync::Mutex<ImportGuard>,
+    key: &str,
+    now: u64,
+    checked: Result<R, (u16, &'static str)>,
+) -> Result<R, (u16, &'static str)> {
+    match checked {
+        Ok(route) => {
+            if let Ok(mut guard) = guard.lock() {
+                guard.record_success(key);
+            }
+            Ok(route)
+        }
+        Err((401, message)) => {
+            let locked = guard
+                .lock()
+                .map(|mut guard| {
+                    let locked = guard.is_locked(key, now);
+                    if !locked {
+                        guard.record_failure(key, now);
+                    }
+                    locked
+                })
+                .unwrap_or(false);
+            if locked {
+                Err((
+                    429,
+                    "接続の試行が多すぎます。30 秒待ってからもう一度お試しください",
+                ))
+            } else {
+                Err((401, message))
+            }
+        }
+        Err(rejected) => Err(rejected),
+    }
+}
+
+fn serve_agent(
+    app: &AppHandle,
+    request: &mut Request,
+    route: AgentRoute,
+) -> Response<std::io::Cursor<Vec<u8>>> {
+    let content_length = declared_length(request);
+    match route {
+        AgentRoute::Mcp(route) => serve_mcp(route, request, content_length, app),
+        AgentRoute::Unity(route) => serve_unity(route, request, content_length, app),
+    }
+}
+
+fn serve_unity(
+    route: crate::unity_bridge::Route,
     request: &mut Request,
     content_length: Option<usize>,
     app: &AppHandle,
 ) -> Response<std::io::Cursor<Vec<u8>>> {
     use crate::unity_bridge;
     let state = app.state::<AppState>();
-    let (enabled, expected) = match state.db.lock() {
-        Ok(connection) => (
-            unity_bridge::enabled(&connection).unwrap_or(false),
-            unity_bridge::stored_token(&connection),
-        ),
-        Err(_) => {
-            discard_body(request);
-            return mcp_error(500, "データベースをロックできません");
-        }
-    };
-    let now = now_ms();
-    let locked = state
-        .import_guard
-        .lock()
-        .map(|mut guard| guard.is_locked(UNITY_GUARD_KEY, now))
-        .unwrap_or(false);
-    let route = match unity_bridge::gate(
-        view.method,
-        view.path,
-        view.origin,
-        view.authorization,
-        enabled,
-        &expected,
-        locked,
-    ) {
-        Ok(route) => route,
-        Err((status, message)) => {
-            discard_body(request);
-            if status == 401
-                && let Ok(mut guard) = state.import_guard.lock()
-            {
-                guard.record_failure(UNITY_GUARD_KEY, now);
-            }
-            return mcp_error(status, message);
-        }
-    };
-    if let Ok(mut guard) = state.import_guard.lock() {
-        guard.record_success(UNITY_GUARD_KEY);
-    }
     let limit = route.body_limit();
     if content_length.is_some_and(|length| length > limit) {
         discard_body(request);
@@ -1088,56 +1498,14 @@ fn mcp_error(status: u16, message: &str) -> Response<std::io::Cursor<Vec<u8>>> {
     plain_json(status, serde_json::json!({ "error": message }).to_string())
 }
 
-fn respond_mcp(
-    view: &RequestView<'_>,
+fn serve_mcp(
+    route: crate::mcp_api::Route,
     request: &mut Request,
     content_length: Option<usize>,
     app: &AppHandle,
 ) -> Response<std::io::Cursor<Vec<u8>>> {
     use crate::mcp_api;
     let state = app.state::<AppState>();
-    let (enabled, expected) = match state.db.lock() {
-        Ok(connection) => (
-            mcp_api::enabled(&connection).unwrap_or(false),
-            db::setting(&connection, "mcp_token")
-                .ok()
-                .flatten()
-                .unwrap_or_default(),
-        ),
-        Err(_) => {
-            discard_body(request);
-            return mcp_error(500, "データベースをロックできません");
-        }
-    };
-    let now = now_ms();
-    let locked = state
-        .import_guard
-        .lock()
-        .map(|mut guard| guard.is_locked(MCP_GUARD_KEY, now))
-        .unwrap_or(false);
-    let route = match mcp_api::gate(
-        view.method,
-        view.path,
-        view.origin,
-        view.authorization,
-        enabled,
-        &expected,
-        locked,
-    ) {
-        Ok(route) => route,
-        Err((status, message)) => {
-            discard_body(request);
-            if status == 401
-                && let Ok(mut guard) = state.import_guard.lock()
-            {
-                guard.record_failure(MCP_GUARD_KEY, now);
-            }
-            return mcp_error(status, message);
-        }
-    };
-    if let Ok(mut guard) = state.import_guard.lock() {
-        guard.record_success(MCP_GUARD_KEY);
-    }
     if content_length.is_some_and(|length| length > mcp_api::BODY_LIMIT) {
         discard_body(request);
         return mcp_error(413, "指定が大きすぎます");
@@ -1209,6 +1577,8 @@ enum Gate {
     RouteWrite,
     Purchases(crate::extension_purchases::Route),
     Library(crate::extension_library::Route),
+    /// `POST /pair`: 拡張に接続鍵を渡す。
+    Pair,
     Reject {
         status: u16,
         message: &'static str,
@@ -1227,9 +1597,21 @@ impl Gate {
 }
 
 struct Access<'a> {
+    /// ペアリングコード（40 ビット）。古い拡張は今もこれを Bearer にして送る。
     token: &'a str,
+    /// `POST /pair` で渡した接続鍵（128 ビット）。まだ渡していなければ `None`。
+    key: Option<&'a str>,
     pinned: Option<&'a str>,
     locked: bool,
+}
+
+/// Bearer が接続鍵と一致するか。鍵は 16 進数の小文字のまま、定数時間で比べる。
+fn key_ok(authorization: Option<&str>, key: Option<&str>) -> bool {
+    let (Some(provided), Some(key)) = (bearer_token(authorization), key) else {
+        return false;
+    };
+    crate::mcp_api::token_ok(key)
+        && crate::mcp_api::constant_eq(provided.as_bytes(), key.as_bytes())
 }
 
 fn classify(request: RequestView<'_>, access: Access<'_>) -> Gate {
@@ -1245,19 +1627,25 @@ fn classify(request: RequestView<'_>, access: Access<'_>) -> Gate {
     if request.method.eq_ignore_ascii_case("OPTIONS") {
         return Gate::Preflight;
     }
-    if access.locked {
+    // 接続鍵は 128 ビットなので、締め出し中も確かめる（別の拡張が間違ったコードを送り続けても、
+    // 鍵を持つ拡張は止まらない）。締め出し中はコードを確かめない（当たり外れを漏らさない）。
+    let by_key = key_ok(request.authorization, access.key);
+    if access.locked && !by_key {
         return Gate::reject(
             429,
             "接続の試行が多すぎます。30 秒待ってからもう一度お試しください",
         );
     }
-    if !token_ok(request.authorization, access.token) {
+    if !by_key && !token_ok(request.authorization, access.token) {
         return Gate::reject(
             401,
             "ペアリングコードを確認し、拡張機能に入力し直してください",
         );
     }
     let path = request.path.split('?').next().unwrap_or("");
+    if request.method.eq_ignore_ascii_case("POST") && path == "/pair" {
+        return Gate::Pair;
+    }
     if let Some(route) = crate::extension_purchases::route(request.method, path) {
         return Gate::Purchases(route);
     }
@@ -1325,7 +1713,8 @@ fn response_for(
         | Gate::RouteWrite
         | Gate::ProductStatus
         | Gate::Purchases(_)
-        | Gate::Library(_) => (200, "{}".to_string()),
+        | Gate::Library(_)
+        | Gate::Pair => (200, "{}".to_string()),
         Gate::Import => (
             200,
             serde_json::to_string(&report.expect("import report")).unwrap_or_else(|_| "{}".into()),
@@ -1377,8 +1766,14 @@ fn add_cors(
     response
 }
 
-fn discard_body(request: &mut Request) {
-    let _ = read_limited(request.as_reader(), MAX_BODY);
+/// 読まない本文を捨てる。1 バイトも読まない（認証前の相手に本文を待たされないため）。
+/// 応答を送ったあと接続は閉じるので、読み残しが次の要求として読まれることもない（`http`）。
+fn discard_body(_request: &mut Request) {}
+
+/// 宣言された本文の長さ。`usize` に収まらない値は上限を超えたものとして扱う
+/// （数字だけかどうかは `http` がヘッダーを読むときに確かめている）。
+fn declared_length(request: &Request) -> Option<usize> {
+    header(request, "Content-Length").map(|value| value.parse::<usize>().unwrap_or(usize::MAX))
 }
 
 fn header<'a>(request: &'a Request, name: &'static str) -> Option<&'a str> {
@@ -1433,20 +1828,54 @@ fn normalize_token(value: &str) -> String {
         .collect()
 }
 
+/// 締め出しの記録を持つ相手の数の上限。Origin を替えながら送られても記録が増え続けないようにする。
+const GUARD_ENTRIES: usize = 256;
+/// 拡張のペアリングコードの失敗を、Origin を問わず数える上限（`AUTH_LOCK_SECS` ごと）。
+/// 40 ビットのコードに対し、1 日あたり約 5 万 7 千回までしか試せない。
+pub const EXTENSION_FAIL_BUDGET: u32 = 20;
+
 #[derive(Debug, Default)]
 pub struct ImportGuard {
     failures: HashMap<String, OriginFailures>,
+    /// 拡張のコードの失敗の、Origin を問わない合計（`AUTH_LOCK_SECS` の区切りごと）。
+    extension_window: FailureWindow,
 }
 
 #[derive(Debug, Default)]
 struct OriginFailures {
     count: u32,
     locked_until_ms: Option<u64>,
+    last_failure_ms: u64,
+}
+
+#[derive(Debug, Default)]
+struct FailureWindow {
+    started_ms: u64,
+    count: u32,
 }
 
 impl ImportGuard {
     pub fn clear(&mut self) {
         self.failures.clear();
+        self.extension_window = FailureWindow::default();
+    }
+
+    /// 拡張のコードの失敗が、いまの区切りで上限に達したか。
+    pub fn extension_failures_exhausted(&mut self, now_ms: u64) -> bool {
+        let window = &mut self.extension_window;
+        if now_ms.saturating_sub(window.started_ms) >= AUTH_LOCK_SECS * 1000 {
+            *window = FailureWindow {
+                started_ms: now_ms,
+                count: 0,
+            };
+        }
+        window.count >= EXTENSION_FAIL_BUDGET
+    }
+
+    pub fn record_extension_failure(&mut self, now_ms: u64) {
+        if !self.extension_failures_exhausted(now_ms) {
+            self.extension_window.count += 1;
+        }
     }
 
     pub fn is_locked(&mut self, origin: &str, now_ms: u64) -> bool {
@@ -1468,7 +1897,25 @@ impl ImportGuard {
         if self.is_locked(origin, now_ms) {
             return;
         }
+        if !self.failures.contains_key(origin) && self.failures.len() >= GUARD_ENTRIES {
+            // 最後の失敗がいちばん古い相手から忘れる。締め出し中の相手は残す。
+            let oldest = self
+                .failures
+                .iter()
+                .filter(|(_, entry)| entry.locked_until_ms.is_none_or(|until| now_ms >= until))
+                .min_by_key(|(_, entry)| entry.last_failure_ms)
+                .or_else(|| {
+                    self.failures
+                        .iter()
+                        .min_by_key(|(_, entry)| entry.last_failure_ms)
+                })
+                .map(|(key, _)| key.clone());
+            if let Some(oldest) = oldest {
+                self.failures.remove(&oldest);
+            }
+        }
         let entry = self.failures.entry(origin.to_string()).or_default();
+        entry.last_failure_ms = now_ms;
         entry.count += 1;
         if entry.count >= AUTH_FAIL_LIMIT {
             entry.locked_until_ms = Some(now_ms.saturating_add(AUTH_LOCK_SECS * 1000));
@@ -1517,6 +1964,499 @@ fn save_route_downloads(connection: &rusqlite::Connection, enabled: bool) -> Res
     Ok(())
 }
 
+/// 受信口の HTTP の読み書き。
+///
+/// tiny_http 0.12 の `Request` は、1024 バイトを超える Content-Length の本文を読み残したまま捨てると、
+/// 残りの長さ（相手が決めた値）の領域を一度に確保しようとする（`EqualReader` の `Drop`）。値が大きいと
+/// panic か確保の失敗になり、`panic = "abort"` のリリース版では認証前の 1 件の要求でアプリごと落ちた。
+/// 読み残しを安全に手放す方法が tiny_http の公開 API に無いので、要求の読み取りはここで行う。
+/// 応答の組み立てには引き続き tiny_http の `Response` と `Header` を使う。
+///
+/// - 1 接続 1 要求。応答には `Connection: close` を付けて閉じる（読み残しを次の要求として読まない）。
+/// - ヘッダーは 1 行の長さ・総量・個数と、届くまでの時間に上限がある。
+/// - 本文は受け口が読むと決めた分だけ読む。宣言された長さに比例して確保せず、読み取り全体に期限がある。
+/// - 応答の書き込みと、読み残しがあるときの短い受け流し（相手が応答を読む前に接続がリセットされない
+///   ように）は接続ごとのスレッドで行い、受け口のスレッドを待たせない。
+mod http {
+    use std::io::{self, BufRead, BufReader, Cursor, Read, Write};
+    use std::net::{Shutdown, TcpListener, TcpStream};
+    use std::str::FromStr;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+    use tiny_http::{Header, Method, Response, StatusCode};
+
+    /// 接続してからヘッダーを送り終えるまでの期限。
+    const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
+    /// 本文を読み始めてから読み終えるまでの期限（16 MiB の取り込みもループバックでは一瞬で届く）。
+    #[cfg(not(test))]
+    const BODY_TIMEOUT: Duration = Duration::from_secs(30);
+    #[cfg(test)]
+    const BODY_TIMEOUT: Duration = Duration::from_secs(2);
+    const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+    /// 読み残しを受け流す時間と量。相手が応答を受け取って接続を閉じるまでの猶予。
+    const LINGER_TIMEOUT: Duration = Duration::from_secs(2);
+    const LINGER_BYTES: u64 = 64 * 1024 * 1024;
+    const MAX_LINE: usize = 8 * 1024;
+    const MAX_HEAD: usize = 32 * 1024;
+    const MAX_HEADERS: usize = 64;
+    /// 同時に開いておく接続の上限。超えた接続はすぐ閉じる（1 接続 1 スレッドのため）。
+    const MAX_CONNECTIONS: usize = 128;
+
+    type Reply = Response<Cursor<Vec<u8>>>;
+
+    enum Body {
+        Empty,
+        Length(u64),
+        Chunked(Chunk),
+    }
+
+    #[derive(Clone, Copy)]
+    enum Chunk {
+        Size,
+        Data(u64),
+        DataEnd,
+        Done,
+    }
+
+    impl Body {
+        fn finished(&self) -> bool {
+            matches!(
+                self,
+                Body::Empty | Body::Length(0) | Body::Chunked(Chunk::Done)
+            )
+        }
+    }
+
+    struct Finished {
+        response: Reply,
+        head: bool,
+        reader: BufReader<TcpStream>,
+        unread: bool,
+    }
+
+    /// 受け取った 1 件の要求。`respond` で答える（答えずに捨てると 500 を返す）。
+    pub struct Request {
+        method: Method,
+        url: String,
+        headers: Vec<Header>,
+        body: Body,
+        expect_continue: bool,
+        deadline: Option<Instant>,
+        reader: Option<BufReader<TcpStream>>,
+        done: Option<mpsc::Sender<Finished>>,
+    }
+
+    impl Request {
+        pub fn method(&self) -> &Method {
+            &self.method
+        }
+
+        pub fn url(&self) -> &str {
+            &self.url
+        }
+
+        pub fn headers(&self) -> &[Header] {
+            &self.headers
+        }
+
+        /// 本文。宣言された長さ（または chunked の終わり）で EOF になる。途中で切れたときと
+        /// 期限を過ぎたときはエラーになる。
+        pub fn as_reader(&mut self) -> &mut dyn Read {
+            self
+        }
+
+        pub fn respond(mut self, response: Reply) -> io::Result<()> {
+            self.finish(response)
+        }
+
+        fn finish(&mut self, response: Reply) -> io::Result<()> {
+            let (Some(done), Some(reader)) = (self.done.take(), self.reader.take()) else {
+                return Ok(());
+            };
+            done.send(Finished {
+                response,
+                head: self.method == Method::Head,
+                reader,
+                unread: !self.body.finished(),
+            })
+            .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))
+        }
+    }
+
+    impl Drop for Request {
+        fn drop(&mut self) {
+            if self.done.is_some() {
+                let _ = self.finish(Response::from_string(String::new()).with_status_code(500));
+            }
+        }
+    }
+
+    impl Read for Request {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if buf.is_empty() || self.body.finished() {
+                return Ok(0);
+            }
+            let deadline = *self
+                .deadline
+                .get_or_insert_with(|| Instant::now() + BODY_TIMEOUT);
+            let Some(reader) = self.reader.as_mut() else {
+                return Ok(0);
+            };
+            if self.expect_continue {
+                self.expect_continue = false;
+                reader
+                    .get_mut()
+                    .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
+            }
+            loop {
+                match self.body {
+                    Body::Empty | Body::Length(0) | Body::Chunked(Chunk::Done) => return Ok(0),
+                    Body::Length(left) => {
+                        let read = read_some(reader, buf, left, deadline)?;
+                        self.body = Body::Length(left - read as u64);
+                        return Ok(read);
+                    }
+                    Body::Chunked(Chunk::Data(left)) => {
+                        let read = read_some(reader, buf, left, deadline)?;
+                        let left = left - read as u64;
+                        self.body = Body::Chunked(if left == 0 {
+                            Chunk::DataEnd
+                        } else {
+                            Chunk::Data(left)
+                        });
+                        return Ok(read);
+                    }
+                    Body::Chunked(Chunk::DataEnd) => {
+                        if !read_line(reader, deadline, &mut MAX_LINE.clone())?.is_empty() {
+                            return Err(invalid());
+                        }
+                        self.body = Body::Chunked(Chunk::Size);
+                    }
+                    Body::Chunked(Chunk::Size) => {
+                        let line = read_line(reader, deadline, &mut MAX_LINE.clone())?;
+                        let size = line.split(';').next().unwrap_or("").trim();
+                        if size.is_empty() || !size.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                            return Err(invalid());
+                        }
+                        let size = u64::from_str_radix(size, 16).map_err(|_| invalid())?;
+                        if size == 0 {
+                            // 末尾のヘッダー（trailer）を読み飛ばす。
+                            let mut budget = MAX_HEAD;
+                            while !read_line(reader, deadline, &mut budget)?.is_empty() {}
+                            self.body = Body::Chunked(Chunk::Done);
+                            return Ok(0);
+                        }
+                        self.body = Body::Chunked(Chunk::Data(size));
+                    }
+                }
+            }
+        }
+    }
+
+    fn invalid() -> io::Error {
+        io::Error::new(io::ErrorKind::InvalidData, "本文を読めません")
+    }
+
+    fn set_deadline(stream: &TcpStream, deadline: Instant) -> io::Result<()> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        stream.set_read_timeout(Some(left))
+    }
+
+    fn read_some(
+        reader: &mut BufReader<TcpStream>,
+        buf: &mut [u8],
+        left: u64,
+        deadline: Instant,
+    ) -> io::Result<usize> {
+        let want = buf.len().min(usize::try_from(left).unwrap_or(usize::MAX));
+        set_deadline(reader.get_ref(), deadline)?;
+        let read = reader.read(&mut buf[..want])?;
+        if read == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        Ok(read)
+    }
+
+    /// CRLF（または LF）までの 1 行。行の長さと、`budget`（ヘッダー全体の残り）を超えたらエラー。
+    fn read_line(
+        reader: &mut BufReader<TcpStream>,
+        deadline: Instant,
+        budget: &mut usize,
+    ) -> io::Result<String> {
+        let mut line = Vec::new();
+        loop {
+            set_deadline(reader.get_ref(), deadline)?;
+            let available = reader.fill_buf()?;
+            if available.is_empty() {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            let (take, done) = match available.iter().position(|byte| *byte == b'\n') {
+                Some(index) => (index + 1, true),
+                None => (available.len(), false),
+            };
+            if take > *budget || line.len() + take > MAX_LINE {
+                return Err(io::Error::new(io::ErrorKind::OutOfMemory, "行が長すぎます"));
+            }
+            line.extend_from_slice(&available[..take]);
+            *budget -= take;
+            reader.consume(take);
+            if done {
+                break;
+            }
+        }
+        line.pop();
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+        String::from_utf8(line).map_err(|_| invalid())
+    }
+
+    struct Head {
+        method: Method,
+        url: String,
+        headers: Vec<Header>,
+        body: Body,
+        expect_continue: bool,
+    }
+
+    /// ヘッダーを読めなかったときの応答。`None` は何も返さずに閉じる。
+    type HeadError = Option<(u16, &'static str)>;
+
+    const BAD_REQUEST: (u16, &str) = (400, "要求を読めません");
+
+    fn head_error(error: io::Error) -> HeadError {
+        match error.kind() {
+            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => {
+                Some((408, "要求が時間内に届きませんでした"))
+            }
+            io::ErrorKind::OutOfMemory => Some((431, "要求のヘッダーが大きすぎます")),
+            io::ErrorKind::InvalidData => Some(BAD_REQUEST),
+            _ => None,
+        }
+    }
+
+    fn read_head(reader: &mut BufReader<TcpStream>) -> Result<Head, HeadError> {
+        let deadline = Instant::now() + HEADER_TIMEOUT;
+        let mut budget = MAX_HEAD;
+        let line = read_line(reader, deadline, &mut budget).map_err(head_error)?;
+        let mut parts = line.split(' ');
+        let (Some(method), Some(url), Some(version), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return Err(Some(BAD_REQUEST));
+        };
+        if method.is_empty() || url.is_empty() || !matches!(version, "HTTP/1.1" | "HTTP/1.0") {
+            return Err(Some(BAD_REQUEST));
+        }
+        let method = Method::from_str(method).map_err(|_| Some(BAD_REQUEST))?;
+        let url = url.to_string();
+        let mut headers = Vec::new();
+        loop {
+            let line = read_line(reader, deadline, &mut budget).map_err(head_error)?;
+            if line.is_empty() {
+                break;
+            }
+            if headers.len() >= MAX_HEADERS {
+                return Err(Some((431, "要求のヘッダーが大きすぎます")));
+            }
+            headers.push(Header::from_str(&line).map_err(|_| Some(BAD_REQUEST))?);
+        }
+        let values = |name: &'static str| {
+            headers
+                .iter()
+                .filter(move |header| header.field.equiv(name))
+                .map(|header| header.value.as_str())
+        };
+        // 長さは数字だけ。食い違う複数の長さ、長さと chunked の併用、chunked 以外の転送符号化は断る。
+        let mut lengths = values("Content-Length");
+        let length = match lengths.next() {
+            None => None,
+            Some(first) => {
+                if first.is_empty() || !first.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return Err(Some(BAD_REQUEST));
+                }
+                if lengths.any(|other| other != first) {
+                    return Err(Some(BAD_REQUEST));
+                }
+                Some(first.parse::<u64>().unwrap_or(u64::MAX))
+            }
+        };
+        let mut encodings = values("Transfer-Encoding");
+        let chunked = match encodings.next() {
+            None => false,
+            Some(value) if value.trim().eq_ignore_ascii_case("chunked") => {
+                if encodings.next().is_some() {
+                    return Err(Some(BAD_REQUEST));
+                }
+                true
+            }
+            Some(_) => return Err(Some((501, "この転送の形式には対応していません"))),
+        };
+        if chunked && length.is_some() {
+            return Err(Some(BAD_REQUEST));
+        }
+        let body = if chunked {
+            Body::Chunked(Chunk::Size)
+        } else {
+            match length {
+                None | Some(0) => Body::Empty,
+                Some(length) => Body::Length(length),
+            }
+        };
+        let expect_continue = !body.finished()
+            && values("Expect").any(|value| value.trim().eq_ignore_ascii_case("100-continue"));
+        Ok(Head {
+            method,
+            url,
+            headers,
+            body,
+            expect_continue,
+        })
+    }
+
+    fn write_response(writer: &mut TcpStream, response: Reply, head: bool) -> io::Result<()> {
+        let status = response.status_code();
+        let mut out = format!(
+            "HTTP/1.1 {} {}\r\n",
+            status.0,
+            status.default_reason_phrase()
+        )
+        .into_bytes();
+        for header in response.headers() {
+            if ["Content-Length", "Connection", "Transfer-Encoding"]
+                .iter()
+                .any(|name| header.field.equiv(name))
+            {
+                continue;
+            }
+            out.extend_from_slice(format!("{header}\r\n").as_bytes());
+        }
+        let body = response.into_reader().into_inner();
+        let bodiless = matches!(status.0, 100..=199 | 204 | 304);
+        if !bodiless {
+            out.extend_from_slice(format!("Content-Length: {}\r\n", body.len()).as_bytes());
+        }
+        out.extend_from_slice(b"Connection: close\r\n\r\n");
+        writer.write_all(&out)?;
+        if !bodiless && !head {
+            writer.write_all(&body)?;
+        }
+        writer.flush()
+    }
+
+    fn error_reply(status: u16, message: &str) -> Reply {
+        let mut response =
+            Response::from_string(serde_json::json!({ "error": message }).to_string())
+                .with_status_code(StatusCode(status));
+        if let Ok(header) = Header::from_bytes(
+            &b"Content-Type"[..],
+            &b"application/json; charset=utf-8"[..],
+        ) {
+            response = response.with_header(header);
+        }
+        response
+    }
+
+    /// 読み残しを、期限と量の上限までだけ読み捨ててから閉じる。
+    fn linger(mut reader: BufReader<TcpStream>) {
+        let deadline = Instant::now() + LINGER_TIMEOUT;
+        let mut left = LINGER_BYTES;
+        let mut buf = [0u8; 8192];
+        while left > 0 {
+            if set_deadline(reader.get_ref(), deadline).is_err() {
+                break;
+            }
+            match reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(read) => left = left.saturating_sub(read as u64),
+            }
+        }
+    }
+
+    fn connection(stream: TcpStream, requests: &mpsc::Sender<Request>) {
+        let _ = stream.set_nodelay(true);
+        let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
+        let Ok(mut writer) = stream.try_clone() else {
+            return;
+        };
+        let mut reader = BufReader::with_capacity(8 * 1024, stream);
+        let head = match read_head(&mut reader) {
+            Ok(head) => head,
+            Err(rejected) => {
+                if let Some((status, message)) = rejected {
+                    let _ = write_response(&mut writer, error_reply(status, message), false);
+                    let _ = writer.shutdown(Shutdown::Write);
+                    if status != 408 {
+                        linger(reader);
+                    }
+                }
+                return;
+            }
+        };
+        let (done, finished) = mpsc::channel();
+        let request = Request {
+            method: head.method,
+            url: head.url,
+            headers: head.headers,
+            body: head.body,
+            expect_continue: head.expect_continue,
+            deadline: None,
+            reader: Some(reader),
+            done: Some(done),
+        };
+        // 受け口が止まっていて渡せなかったときも、捨てた要求が 500 を返してくる。
+        let _ = requests.send(request);
+        let Ok(finished) = finished.recv() else {
+            return;
+        };
+        let _ = write_response(&mut writer, finished.response, finished.head);
+        let _ = writer.shutdown(Shutdown::Write);
+        if finished.unread {
+            linger(finished.reader);
+        }
+    }
+
+    struct Slot(Arc<AtomicUsize>);
+
+    impl Drop for Slot {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    /// 接続を受け、ヘッダーを読み終えた要求を `requests` へ渡す。戻らない。
+    pub fn serve(listener: TcpListener, requests: mpsc::Sender<Request>) {
+        let active = Arc::new(AtomicUsize::new(0));
+        for stream in listener.incoming() {
+            let stream = match stream {
+                Ok(stream) => stream,
+                Err(_) => {
+                    // 開けるファイルの上限などで受けられないときに、空回りしない。
+                    std::thread::sleep(Duration::from_millis(50));
+                    continue;
+                }
+            };
+            if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+                active.fetch_sub(1, Ordering::SeqCst);
+                continue;
+            }
+            let slot = Slot(active.clone());
+            let requests = requests.clone();
+            let _ = std::thread::Builder::new()
+                .name("vrclibman-http-conn".into())
+                .spawn(move || {
+                    let _slot = slot;
+                    connection(stream, &requests);
+                });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1558,6 +2498,7 @@ mod tests {
                 view("GET", "/health", Some(&official), Some("Bearer ABCD2345")),
                 Access {
                     token: "ABCD2345",
+                    key: None,
                     pinned,
                     locked: false
                 }
@@ -1569,6 +2510,7 @@ mod tests {
                 view("GET", "/health", Some(&official), Some("Bearer WRONG234")),
                 Access {
                     token: "ABCD2345",
+                    key: None,
                     pinned,
                     locked: false
                 }
@@ -1585,6 +2527,7 @@ mod tests {
                 ),
                 Access {
                     token: "ABCD2345",
+                    key: None,
                     pinned,
                     locked: false
                 }
@@ -1597,6 +2540,7 @@ mod tests {
     fn purchase_routes_share_the_origin_and_token_boundary() {
         let access = || Access {
             token: "ABCD2345",
+            key: None,
             pinned: None,
             locked: false,
         };
@@ -1647,6 +2591,7 @@ mod tests {
     fn side_panel_library_routes_share_the_origin_and_token_boundary() {
         let access = || Access {
             token: "ABCD2345",
+            key: None,
             pinned: None,
             locked: false,
         };
@@ -1719,7 +2664,7 @@ mod tests {
         ] {
             assert!(
                 matches!(classify(view("POST", "/import-download", origin, auth), Access {
-                token: "ABCD2345", pinned: None, locked: false,
+                token: "ABCD2345", key: None, pinned: None, locked: false,
             }), Gate::Reject { status: actual, .. } if actual == status)
             );
         }
@@ -1733,6 +2678,7 @@ mod tests {
                 ),
                 Access {
                     token: "ABCD2345",
+                    key: None,
                     pinned: Some(EXTENSION),
                     locked: false,
                 }
@@ -1749,6 +2695,7 @@ mod tests {
                 view(method, path, origin, authorization),
                 Access {
                     token: expected,
+                    key: None,
                     pinned: None,
                     locked: false,
                 },
@@ -1909,6 +2856,7 @@ mod tests {
                 view("GET", "/health", Some(origin), Some("Bearer ABCD-2345")),
                 Access {
                     token: "ABCD2345",
+                    key: None,
                     pinned,
                     locked,
                 },
@@ -1991,18 +2939,10 @@ mod tests {
         drop(connection);
         let imported = Arc::new(Mutex::new(Vec::<String>::new()));
         let imported_thread = imported.clone();
-        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        // Windows builds of tiny_http only have ListenAddr::IP, so the binding is irrefutable there.
-        #[cfg(not(unix))]
-        let tiny_http::ListenAddr::IP(addr) = server.server_addr();
-        #[cfg(unix)]
-        let addr = match server.server_addr() {
-            tiny_http::ListenAddr::IP(addr) => addr,
-            tiny_http::ListenAddr::Unix(_) => panic!("expected an ip listener"),
-        };
+        let (addr, requests) = live_server();
         let expected = token.clone();
         std::thread::spawn(move || {
-            for mut request in server.incoming_requests() {
+            for mut request in requests {
                 let method = request.method().as_str().to_string();
                 let path = request.url().to_string();
                 let origin = header(&request, "Origin").map(str::to_string);
@@ -2016,6 +2956,7 @@ mod tests {
                     },
                     Access {
                         token: &expected,
+                        key: None,
                         pinned: None,
                         locked: false,
                     },
@@ -2101,6 +3042,1063 @@ mod tests {
         assert_eq!(status, 200, "{body}");
         assert!(body.contains("\"inserted\":1"), "{body}");
         assert_eq!(imported.lock().unwrap().len(), 1);
+    }
+
+    /// 本物の受信口（`http::serve`）を空いているポートで動かす。
+    fn live_server() -> (SocketAddr, std::sync::mpsc::Receiver<Request>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || http::serve(listener, sender));
+        (addr, receiver)
+    }
+
+    /// `respond` と同じ順で答える受け口（1 本のスレッド）。認証前は本文を読まず、
+    /// 通ったら宣言された長さを確かめてから上限つきで読む。
+    fn spawn_dispatcher(requests: std::sync::mpsc::Receiver<Request>, token: &str) {
+        let token = token.to_string();
+        std::thread::spawn(move || {
+            for mut request in requests {
+                let method = request.method().as_str().to_string();
+                let path = request.url().to_string();
+                let origin = header(&request, "Origin").map(str::to_string);
+                let authorization = header(&request, "Authorization").map(str::to_string);
+                let gate = classify(
+                    RequestView {
+                        method: &method,
+                        path: &path,
+                        origin: origin.as_deref(),
+                        authorization: authorization.as_deref(),
+                    },
+                    Access {
+                        token: &token,
+                        key: None,
+                        pinned: None,
+                        locked: false,
+                    },
+                );
+                let response = if matches!(gate, Gate::Import) {
+                    if declared_length(&request).is_some_and(|length| length > MAX_BODY) {
+                        response_for(
+                            origin.as_deref(),
+                            Gate::reject(413, "JSONが大きすぎます"),
+                            None,
+                        )
+                    } else {
+                        match read_limited(request.as_reader(), MAX_BODY) {
+                            Ok(body) => cors_json(
+                                origin.as_deref(),
+                                200,
+                                serde_json::json!({ "bytes": body.len() }).to_string(),
+                            ),
+                            Err(()) => response_for(
+                                origin.as_deref(),
+                                Gate::reject(413, "JSONが大きすぎます"),
+                                None,
+                            ),
+                        }
+                    }
+                } else {
+                    discard_body(&mut request);
+                    response_for(origin.as_deref(), gate, None)
+                };
+                let _ = request.respond(response);
+            }
+        });
+    }
+
+    /// 生のバイト列を送って応答を読む。本文は別のスレッドで送る（受け口が読まなくても詰まらない）。
+    fn raw_exchange(
+        addr: SocketAddr,
+        head: String,
+        body: Vec<u8>,
+        close_write: bool,
+    ) -> (u16, String) {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut writer = stream.try_clone().unwrap();
+        let sender = std::thread::spawn(move || {
+            let _ = writer.write_all(head.as_bytes());
+            let _ = writer.write_all(&body);
+            if close_write {
+                let _ = writer.shutdown(std::net::Shutdown::Write);
+            }
+        });
+        let mut bytes = Vec::new();
+        let _ = stream.read_to_end(&mut bytes);
+        let _ = sender.join();
+        parse_reply(&bytes)
+    }
+
+    fn parse_reply(bytes: &[u8]) -> (u16, String) {
+        let text = String::from_utf8_lossy(bytes).to_string();
+        let status = text
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or("0")
+            .parse()
+            .unwrap_or(0);
+        let body = text.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+        (status, body)
+    }
+
+    #[test]
+    fn hostile_lengths_on_every_route_neither_crash_nor_allocate() {
+        let token = "ABCD2345";
+        let (addr, requests) = live_server();
+        spawn_dispatcher(requests, token);
+        let auth = format!("Authorization: Bearer {token}\r\n");
+        let ext = format!("Origin: {EXTENSION}\r\n");
+        let healthy = || {
+            let (status, body) = exchange(
+                addr,
+                "POST",
+                "/health",
+                Some(EXTENSION),
+                Some(&format!("Bearer {token}")),
+                "",
+            );
+            assert_eq!(status, 200, "{body}");
+        };
+        // 認証前に断る経路（Origin なし・別の Origin・コードなし）、プリフライト、認証を通った取り込み、
+        // サムネイル、AI エージェント・Unity の経路。tiny_http なら、どれも宣言された長さの確保で落ちた。
+        let routes: [(&str, &str, String); 8] = [
+            ("POST", "/", String::new()),
+            ("POST", "/import", "Origin: https://booth.pm\r\n".into()),
+            ("POST", "/import", ext.clone()),
+            ("OPTIONS", "/import", ext.clone()),
+            ("POST", "/import", format!("{ext}{auth}")),
+            ("POST", "/library/thumb", format!("{ext}{auth}")),
+            ("POST", "/mcp/search", auth.clone()),
+            ("POST", "/unity/project", auth.clone()),
+        ];
+        for (method, path, extra) in &routes {
+            for length in [
+                "18446744073709551615",
+                "340282366920938463463374607431768211456",
+                "16777217",
+                "2000",
+            ] {
+                let head = format!(
+                    "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{extra}Content-Length: {length}\r\n\r\n"
+                );
+                let (status, body) = raw_exchange(addr, head, b"{}".to_vec(), true);
+                assert!(
+                    matches!(status, 200 | 204 | 401 | 403 | 404 | 413),
+                    "{method} {path} {length}: {status} {body}"
+                );
+            }
+        }
+        // 長さと本文が食い違う・形式の違うヘッダーは、受け口に渡す前に断る。
+        for (head, expected) in [
+            (
+                "POST /import HTTP/1.1\r\nContent-Length: 12abc\r\n\r\n".to_string(),
+                400,
+            ),
+            (
+                "POST /import HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\n".into(),
+                400,
+            ),
+            (
+                "POST /import HTTP/1.1\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n"
+                    .into(),
+                400,
+            ),
+            (
+                "POST /import HTTP/1.1\r\nTransfer-Encoding: gzip\r\n\r\n".into(),
+                501,
+            ),
+            (
+                format!("GET /{} HTTP/1.1\r\n\r\n", "a".repeat(20 * 1024)),
+                431,
+            ),
+            (
+                format!("GET / HTTP/1.1\r\n{}\r\n", "X-A: b\r\n".repeat(100)),
+                431,
+            ),
+        ] {
+            let (status, body) = raw_exchange(addr, head, Vec::new(), true);
+            assert_eq!(status, expected, "{body}");
+        }
+        // chunked: 大きさのあふれ、宣言より短い本文、上限を超える本文は 413。
+        let chunked =
+            format!("POST /import HTTP/1.1\r\n{ext}{auth}Transfer-Encoding: chunked\r\n\r\n");
+        for body in [
+            b"ffffffffffffffffffffffff\r\nab".to_vec(),
+            b"fffffffffffffff\r\nab".to_vec(),
+            b"zz\r\n".to_vec(),
+        ] {
+            let (status, reply) = raw_exchange(addr, chunked.clone(), body, true);
+            assert_eq!(status, 413, "{reply}");
+        }
+        let mut too_large = Vec::new();
+        for _ in 0..17 {
+            too_large.extend_from_slice(b"100000\r\n");
+            too_large.extend(std::iter::repeat_n(b'a', 0x10_0000));
+            too_large.extend_from_slice(b"\r\n");
+        }
+        too_large.extend_from_slice(b"0\r\n\r\n");
+        let (status, reply) = raw_exchange(addr, chunked.clone(), too_large, false);
+        assert_eq!(status, 413, "{reply}");
+        let (status, reply) = raw_exchange(
+            addr,
+            chunked,
+            b"3\r\n{\"a\r\n4\r\n\":1}\r\n0\r\nX-Trailer: 1\r\n\r\n".to_vec(),
+            false,
+        );
+        assert_eq!(status, 200, "{reply}");
+        assert!(reply.contains("\"bytes\":7"), "{reply}");
+        // 正しい 16 MiB の取り込みは通る。1 バイト超えると、送り切る前でも 413 が相手に届く。
+        let exact =
+            format!("POST /import HTTP/1.1\r\n{ext}{auth}Content-Length: {MAX_BODY}\r\n\r\n");
+        let (status, reply) = raw_exchange(addr, exact, vec![b'a'; MAX_BODY], false);
+        assert_eq!(status, 200, "{reply}");
+        assert!(reply.contains(&format!("\"bytes\":{MAX_BODY}")), "{reply}");
+        let over = format!(
+            "POST /import HTTP/1.1\r\n{ext}{auth}Content-Length: {}\r\n\r\n",
+            MAX_BODY + 1
+        );
+        let (status, reply) = raw_exchange(addr, over, vec![b'a'; MAX_BODY + 1], false);
+        assert_eq!(status, 413, "{reply}");
+        healthy();
+    }
+
+    #[test]
+    fn stalled_peers_do_not_hold_up_other_requests() {
+        let token = "ABCD2345";
+        let (addr, requests) = live_server();
+        spawn_dispatcher(requests, token);
+        let healthy = || {
+            let started = std::time::Instant::now();
+            let (status, body) = exchange(
+                addr,
+                "POST",
+                "/health",
+                Some(EXTENSION),
+                Some(&format!("Bearer {token}")),
+                "",
+            );
+            assert_eq!(status, 200, "{body}");
+            started.elapsed()
+        };
+        // ヘッダーの途中で止まる接続と、認証前に本文の途中で止まる接続を開いたままにする。
+        let mut half_head = TcpStream::connect(addr).unwrap();
+        half_head
+            .write_all(b"POST /import HTTP/1.1\r\nContent-Length: 2000\r\n")
+            .unwrap();
+        let mut unauthenticated = TcpStream::connect(addr).unwrap();
+        unauthenticated
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let started = std::time::Instant::now();
+        unauthenticated
+            .write_all(
+                format!(
+                    "POST /unity/project HTTP/1.1\r\nOrigin: {EXTENSION}\r\nAuthorization: Bearer NOPE9999\r\nContent-Length: 2000\r\n\r\n{{"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        // 本文を待たずに、ヘッダーだけで断る。
+        let mut reply = Vec::new();
+        let _ = unauthenticated.read_to_end(&mut reply);
+        assert_eq!(parse_reply(&reply).0, 401);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(healthy() < Duration::from_secs(1));
+        // 認証を通った相手が本文の途中で止まっても、期限で打ち切る。
+        let mut authenticated = TcpStream::connect(addr).unwrap();
+        authenticated
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        authenticated
+            .write_all(
+                format!(
+                    "POST /import HTTP/1.1\r\nOrigin: {EXTENSION}\r\nAuthorization: Bearer {token}\r\nContent-Length: 2000\r\n\r\n{{"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let mut reply = Vec::new();
+        let _ = authenticated.read_to_end(&mut reply);
+        assert_eq!(parse_reply(&reply).0, 413);
+        assert!(healthy() < Duration::from_secs(1));
+        // `Expect: 100-continue` の相手には、本文を読む前に 100 を送る。
+        let mut expecting = TcpStream::connect(addr).unwrap();
+        expecting
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        expecting
+            .write_all(
+                format!(
+                    "POST /import HTTP/1.1\r\nOrigin: {EXTENSION}\r\nAuthorization: Bearer {token}\r\nContent-Length: 2\r\nExpect: 100-continue\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let mut interim = [0u8; 25];
+        expecting.read_exact(&mut interim).unwrap();
+        assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
+        expecting.write_all(b"{}").unwrap();
+        let mut reply = Vec::new();
+        let _ = expecting.read_to_end(&mut reply);
+        let (status, body) = parse_reply(&reply);
+        assert_eq!(status, 200, "{body}");
+        assert!(body.contains("\"bytes\":2"), "{body}");
+        drop(half_head);
+    }
+
+    #[test]
+    fn correct_agent_codes_pass_while_wrong_ones_are_locked_out() {
+        let guard = Mutex::new(ImportGuard::default());
+        let now = 5_000_000_u64;
+        let wrong = || Err::<(), _>((401, "認証コードが違います"));
+        for _ in 0..AUTH_FAIL_LIMIT {
+            assert_eq!(
+                agent_lockout(&guard, MCP_GUARD_KEY, now, wrong())
+                    .unwrap_err()
+                    .0,
+                401
+            );
+        }
+        assert_eq!(
+            agent_lockout(&guard, MCP_GUARD_KEY, now, wrong())
+                .unwrap_err()
+                .0,
+            429
+        );
+        // 正しいコードは締め出し中でも通り、ほかの断り（403 など）はそのまま返す。
+        assert_eq!(agent_lockout(&guard, MCP_GUARD_KEY, now, Ok(())), Ok(()));
+        assert_eq!(
+            agent_lockout(&guard, MCP_GUARD_KEY, now, Err::<(), _>((403, "オフ"))).unwrap_err(),
+            (403, "オフ")
+        );
+        // Unity の鍵は別に数える。
+        assert_eq!(
+            agent_lockout(&guard, UNITY_GUARD_KEY, now, wrong())
+                .unwrap_err()
+                .0,
+            401
+        );
+    }
+
+    fn reply_parts(response: Response<std::io::Cursor<Vec<u8>>>) -> (u16, String) {
+        let status = response.status_code().0;
+        let body = String::from_utf8(response.into_reader().into_inner()).unwrap();
+        (status, body)
+    }
+
+    fn hello_json(nonce: &[u8; 32]) -> String {
+        serde_json::json!({ "nonce": crate::mcp_api::hex(nonce) }).to_string()
+    }
+
+    fn proof_of(body: &str) -> [u8; 32] {
+        let value: serde_json::Value = serde_json::from_str(body).unwrap();
+        crate::mcp_api::decode_hex32(value["proof"].as_str().unwrap()).unwrap()
+    }
+
+    const AGENT_TOKEN: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn hello_proves_the_code_for_each_nonce_and_never_returns_it() {
+        use crate::mcp_api::{PROOF_LABEL, server_proof};
+        let first = [1u8; 32];
+        let second = [2u8; 32];
+        let (status, body) = reply_parts(hello_reply(
+            HelloSurface::Mcp,
+            &mut hello_json(&first).as_bytes(),
+            AGENT_TOKEN,
+        ));
+        assert_eq!(status, 200, "{body}");
+        assert!(!body.contains(AGENT_TOKEN));
+        assert_eq!(
+            proof_of(&body),
+            server_proof(PROOF_LABEL, AGENT_TOKEN, &first)
+        );
+        let (_, again) = reply_parts(hello_reply(
+            HelloSurface::Mcp,
+            &mut hello_json(&second).as_bytes(),
+            AGENT_TOKEN,
+        ));
+        assert_ne!(proof_of(&again), proof_of(&body), "nonce ごとに違う");
+        // Unity は別のラベル。
+        let (_, unity) = reply_parts(hello_reply(
+            HelloSurface::Unity,
+            &mut hello_json(&first).as_bytes(),
+            AGENT_TOKEN,
+        ));
+        assert_eq!(
+            proof_of(&unity),
+            server_proof(crate::unity_bridge::PROOF_LABEL, AGENT_TOKEN, &first)
+        );
+        assert_ne!(proof_of(&unity), proof_of(&body));
+        // コードが保存されていなくても同じ形で答え、有無を漏らさない（どのコードの証明とも合わない）。
+        let (status, unset) = reply_parts(hello_reply(
+            HelloSurface::Mcp,
+            &mut hello_json(&first).as_bytes(),
+            "",
+        ));
+        assert_eq!(status, 200);
+        assert_ne!(proof_of(&unset), server_proof(PROOF_LABEL, "", &first));
+        // 壊れた・短い・長い nonce と、上限を超える本文。
+        for bad in [
+            "{}".to_string(),
+            "not json".into(),
+            r#"{"nonce":12}"#.into(),
+            format!(r#"{{"nonce":"{}"}}"#, "ab".repeat(31)),
+            format!(r#"{{"nonce":"{}"}}"#, "ab".repeat(33)),
+            format!(r#"{{"nonce":"{}"}}"#, "zz".repeat(32)),
+        ] {
+            let (status, body) = reply_parts(hello_reply(
+                HelloSurface::Mcp,
+                &mut bad.as_bytes(),
+                AGENT_TOKEN,
+            ));
+            assert_eq!(status, 400, "{bad}: {body}");
+        }
+        let huge = format!(r#"{{"nonce":"{}"}}"#, "a".repeat(HELLO_BODY));
+        assert_eq!(
+            reply_parts(hello_reply(
+                HelloSurface::Mcp,
+                &mut huge.as_bytes(),
+                AGENT_TOKEN
+            ))
+            .0,
+            413
+        );
+    }
+
+    #[test]
+    fn hello_keeps_the_origin_method_switch_and_size_gates() {
+        for surface in [HelloSurface::Mcp, HelloSurface::Unity] {
+            assert_eq!(
+                hello_gate(surface, "POST", None, true, None, Some(80)),
+                Ok(())
+            );
+            assert_eq!(
+                hello_gate(surface, "POST", Some(EXTENSION), true, None, Some(80))
+                    .unwrap_err()
+                    .0,
+                403
+            );
+            assert_eq!(
+                hello_gate(
+                    surface,
+                    "POST",
+                    Some("https://example.com"),
+                    true,
+                    None,
+                    None
+                )
+                .unwrap_err()
+                .0,
+                403
+            );
+            assert_eq!(
+                hello_gate(surface, "GET", None, true, None, None)
+                    .unwrap_err()
+                    .0,
+                405
+            );
+            assert_eq!(
+                hello_gate(surface, "POST", None, false, None, Some(80))
+                    .unwrap_err()
+                    .0,
+                403
+            );
+            assert_eq!(
+                hello_gate(surface, "POST", None, true, None, Some(HELLO_BODY + 1))
+                    .unwrap_err()
+                    .0,
+                413
+            );
+        }
+        assert_eq!(hello_surface("/mcp/hello"), Some(HelloSurface::Mcp));
+        assert_eq!(hello_surface("/unity/hello"), Some(HelloSurface::Unity));
+        assert_eq!(hello_surface("/hello"), None);
+        // 拡張の hello は接続鍵の証明。ペアリングコードには作らない（`extension_hello_*` のテスト）。
+        assert_eq!(
+            hello_surface("/extension/hello"),
+            Some(HelloSurface::Extension)
+        );
+        assert!(crate::mcp_api::route("/mcp/hello").is_none());
+        assert!(crate::unity_bridge::route("/unity/hello").is_none());
+    }
+
+    #[test]
+    fn hello_is_rate_limited_per_surface() {
+        let windows = Mutex::new([HelloWindow::default(); HELLO_SURFACES]);
+        let now = 1_000_000_u64;
+        for _ in 0..HELLO_PER_SECOND {
+            assert!(hello_allowed(&windows, HelloSurface::Mcp, now));
+        }
+        assert!(!hello_allowed(&windows, HelloSurface::Mcp, now + 999));
+        assert!(hello_allowed(&windows, HelloSurface::Unity, now + 999));
+        assert!(hello_allowed(&windows, HelloSurface::Extension, now + 999));
+        assert!(hello_allowed(&windows, HelloSurface::Mcp, now + 1000));
+    }
+
+    /// `start_receiver` と同じ順の受け口: hello は認証の前に `answer_hello` へ回し、
+    /// `/mcp/*` は `mcp_api::gate` と `agent_lockout` で確かめる。
+    fn spawn_agent_dispatcher(
+        requests: std::sync::mpsc::Receiver<Request>,
+        enabled: bool,
+        guard: Arc<Mutex<ImportGuard>>,
+    ) {
+        static WINDOWS: Mutex<[HelloWindow; HELLO_SURFACES]> = Mutex::new(
+            [HelloWindow {
+                started_ms: 0,
+                count: 0,
+            }; HELLO_SURFACES],
+        );
+        std::thread::spawn(move || {
+            for mut request in requests {
+                let path = request.url().split('?').next().unwrap_or("").to_string();
+                if let Some(surface) = hello_surface(&path) {
+                    let access = HelloAccess {
+                        enabled,
+                        pinned: None,
+                        key: AGENT_TOKEN.into(),
+                    };
+                    answer_hello(request, surface, access, &WINDOWS);
+                    continue;
+                }
+                let checked = crate::mcp_api::gate(
+                    request.method().as_str(),
+                    request.url(),
+                    header(&request, "Origin"),
+                    header(&request, "Authorization"),
+                    enabled,
+                    AGENT_TOKEN,
+                    false,
+                );
+                let response = match agent_lockout(&guard, MCP_GUARD_KEY, now_ms(), checked) {
+                    Ok(_) => plain_json(200, r#"{"ok":true}"#.into()),
+                    Err((status, message)) => mcp_error(status, message),
+                };
+                discard_body(&mut request);
+                let _ = request.respond(response);
+            }
+        });
+    }
+
+    #[test]
+    fn live_hello_answers_without_the_code_and_leaves_the_lockout_alone() {
+        let guard = Arc::new(Mutex::new(ImportGuard::default()));
+        let (addr, requests) = live_server();
+        spawn_agent_dispatcher(requests, true, guard.clone());
+        let nonce = [9u8; 32];
+        let hello = |origin: Option<&str>| {
+            exchange(
+                addr,
+                "POST",
+                "/mcp/hello",
+                origin,
+                None,
+                &hello_json(&nonce),
+            )
+        };
+        // コードの無い hello は何度送っても締め出しに数えない。
+        for _ in 0..AUTH_FAIL_LIMIT * 2 {
+            let (status, body) = hello(None);
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(
+                proof_of(&body),
+                crate::mcp_api::server_proof(crate::mcp_api::PROOF_LABEL, AGENT_TOKEN, &nonce)
+            );
+        }
+        assert!(guard.lock().unwrap().failures.is_empty());
+        assert_eq!(hello(Some(EXTENSION)).0, 403);
+        // 間違ったコードで締め出しても、hello は答え続け、締め出しを解かない。
+        for _ in 0..AUTH_FAIL_LIMIT {
+            let (status, _) = exchange(
+                addr,
+                "POST",
+                "/mcp/search_library",
+                None,
+                Some("Bearer nope"),
+                "{}",
+            );
+            assert_eq!(status, 401);
+        }
+        assert_eq!(
+            exchange(
+                addr,
+                "POST",
+                "/mcp/search_library",
+                None,
+                Some("Bearer nope"),
+                "{}"
+            )
+            .0,
+            429
+        );
+        assert_eq!(hello(None).0, 200);
+        assert!(guard.lock().unwrap().is_locked(MCP_GUARD_KEY, now_ms()));
+        // 本文の途中で止まる hello も、受け口を待たせない。
+        let mut stalled = TcpStream::connect(addr).unwrap();
+        stalled
+            .write_all(b"POST /mcp/hello HTTP/1.1\r\nContent-Length: 80\r\n\r\n{")
+            .unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(hello(None).0, 200);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        drop(stalled);
+    }
+
+    #[test]
+    fn live_hello_is_refused_while_the_surface_is_off() {
+        let (addr, requests) = live_server();
+        spawn_agent_dispatcher(
+            requests,
+            false,
+            Arc::new(Mutex::new(ImportGuard::default())),
+        );
+        let (status, body) = exchange(
+            addr,
+            "POST",
+            "/unity/hello",
+            None,
+            None,
+            &hello_json(&[3u8; 32]),
+        );
+        assert_eq!(status, 403, "{body}");
+        assert!(!body.contains("proof"));
+    }
+
+    const EXTENSION_KEY: &str = "fedcba9876543210fedcba9876543210";
+
+    #[test]
+    fn pair_hands_out_the_key_only_for_the_code_from_an_extension_origin() {
+        let classify_pair = |origin: Option<&str>, auth: Option<&str>, pinned: Option<&str>| {
+            classify(
+                view("POST", "/pair", origin, auth),
+                Access {
+                    token: "ABCD2345",
+                    key: Some(EXTENSION_KEY),
+                    pinned,
+                    locked: false,
+                },
+            )
+        };
+        assert!(matches!(
+            classify_pair(Some(EXTENSION), Some("Bearer ABCD-2345"), None),
+            Gate::Pair
+        ));
+        for (origin, auth, pinned, status) in [
+            (Some(EXTENSION), Some("Bearer WXYZ-6789"), None, 401),
+            (Some(EXTENSION), None, None, 401),
+            (None, Some("Bearer ABCD-2345"), None, 403),
+            (
+                Some("https://booth.pm"),
+                Some("Bearer ABCD-2345"),
+                None,
+                403,
+            ),
+            (
+                Some("chrome-extension://pppppppppppppppppppppppppppppppp"),
+                Some("Bearer ABCD-2345"),
+                Some(EXTENSION),
+                403,
+            ),
+        ] {
+            assert!(
+                matches!(classify_pair(origin, auth, pinned), Gate::Reject { status: actual, .. } if actual == status),
+                "{origin:?} {auth:?} {status}"
+            );
+        }
+        // GET の /pair は無い（Origin を付けない GET では受けない）。
+        assert!(matches!(
+            classify(
+                view("GET", "/pair", Some(EXTENSION), Some("Bearer ABCD-2345")),
+                Access {
+                    token: "ABCD2345",
+                    key: None,
+                    pinned: None,
+                    locked: false,
+                },
+            ),
+            Gate::Reject { status: 404, .. }
+        ));
+    }
+
+    #[test]
+    fn the_key_and_the_old_code_both_open_extension_routes_and_only_the_key_passes_a_lockout() {
+        let health = |auth: &str, locked: bool| {
+            classify(
+                view("POST", "/health", Some(EXTENSION), Some(auth)),
+                Access {
+                    token: "ABCD2345",
+                    key: Some(EXTENSION_KEY),
+                    pinned: Some(EXTENSION),
+                    locked,
+                },
+            )
+        };
+        let key = format!("Bearer {EXTENSION_KEY}");
+        assert!(matches!(health(&key, false), Gate::Health));
+        // 古い拡張（ストアの版はアプリより遅れることがある）は、今までどおりコードを送る。
+        assert!(matches!(health("Bearer ABCD-2345", false), Gate::Health));
+        assert!(matches!(
+            health("Bearer fedcba9876543210fedcba9876543211", false),
+            Gate::Reject { status: 401, .. }
+        ));
+        // 鍵は大文字にしたり区切ったりしたものを受けない（コードのような正規化をしない）。
+        assert!(matches!(
+            health("Bearer FEDCBA9876543210FEDCBA9876543210", false),
+            Gate::Reject { status: 401, .. }
+        ));
+        // 締め出し中は、コードは確かめずに断り、128 ビットの鍵だけを通す。
+        assert!(matches!(health(&key, true), Gate::Health));
+        assert!(matches!(
+            health("Bearer ABCD-2345", true),
+            Gate::Reject { status: 429, .. }
+        ));
+        // 鍵がまだ無いときは、鍵らしい値でも通さない。
+        assert!(matches!(
+            classify(
+                view("POST", "/health", Some(EXTENSION), Some(&key)),
+                Access {
+                    token: "ABCD2345",
+                    key: None,
+                    pinned: None,
+                    locked: false,
+                },
+            ),
+            Gate::Reject { status: 401, .. }
+        ));
+        // 鍵があっても、固定した Origin 以外からは通さない。
+        assert!(matches!(
+            classify(
+                view(
+                    "POST",
+                    "/health",
+                    Some("chrome-extension://pppppppppppppppppppppppppppppppp"),
+                    Some(&key)
+                ),
+                Access {
+                    token: "ABCD2345",
+                    key: Some(EXTENSION_KEY),
+                    pinned: Some(EXTENSION),
+                    locked: false,
+                },
+            ),
+            Gate::Reject { status: 403, .. }
+        ));
+    }
+
+    #[test]
+    fn regenerating_the_code_invalidates_the_key() {
+        let connection = temp_db();
+        assert!(db::extension_key(&connection).unwrap().is_none());
+        let key = db::extension_key_or_create(&connection).unwrap();
+        assert!(crate::mcp_api::token_ok(&key));
+        // 同じコードで何度ペアリングしても同じ鍵（未送信の通知を鍵ごとに保留にしないため）。
+        assert_eq!(db::extension_key_or_create(&connection).unwrap(), key);
+        assert_eq!(
+            db::extension_key(&connection).unwrap().as_deref(),
+            Some(key.as_str())
+        );
+        db::set_extension_origin(&connection, EXTENSION).unwrap();
+        db::regenerate_extension_token(&connection).unwrap();
+        assert!(db::extension_key(&connection).unwrap().is_none());
+        assert!(db::extension_origin(&connection).unwrap().is_none());
+        let next = db::extension_key_or_create(&connection).unwrap();
+        assert_ne!(next, key);
+        // 保存したコードが壊れていて作り直したときも、前の鍵は使えなくなる。
+        db::set_setting(&connection, "extension_token", "broken").unwrap();
+        let _ = db::extension_token(&connection).unwrap();
+        assert!(db::extension_key(&connection).unwrap().is_none());
+        // 形の違う値は鍵として使わない。
+        db::set_setting(&connection, "extension_key", "ABCD2345").unwrap();
+        assert!(db::extension_key(&connection).unwrap().is_none());
+    }
+
+    #[test]
+    fn extension_hello_proves_the_key_for_each_nonce_and_never_returns_it() {
+        let first = [1u8; 32];
+        let second = [2u8; 32];
+        let (status, body) = reply_parts(hello_reply(
+            HelloSurface::Extension,
+            &mut hello_json(&first).as_bytes(),
+            EXTENSION_KEY,
+        ));
+        assert_eq!(status, 200, "{body}");
+        assert!(!body.contains(EXTENSION_KEY));
+        let proof = proof_of(&body);
+        assert_eq!(
+            proof,
+            crate::mcp_api::hmac_sha256(
+                EXTENSION_KEY.as_bytes(),
+                &[b"vrclibman-extension-server-proof-v1", &first]
+            )
+        );
+        let (_, again) = reply_parts(hello_reply(
+            HelloSurface::Extension,
+            &mut hello_json(&second).as_bytes(),
+            EXTENSION_KEY,
+        ));
+        assert_ne!(proof_of(&again), proof);
+        // ラベルが違うので、AI エージェント・Unity の証明とは一致しない。
+        for label in [
+            crate::mcp_api::PROOF_LABEL,
+            crate::unity_bridge::PROOF_LABEL,
+        ] {
+            assert_ne!(
+                proof,
+                crate::mcp_api::server_proof(label, EXTENSION_KEY, &first)
+            );
+        }
+        // 鍵が無い（まだペアリングしていない・コードを作り直した）ときも同じ形で答え、有無を漏らさない。
+        for missing in ["", "ABCD2345"] {
+            let (status, unset) = reply_parts(hello_reply(
+                HelloSurface::Extension,
+                &mut hello_json(&first).as_bytes(),
+                missing,
+            ));
+            assert_eq!(status, 200);
+            let unset = proof_of(&unset);
+            assert_ne!(unset, proof);
+            assert_ne!(
+                unset,
+                crate::mcp_api::server_proof(EXTENSION_PROOF_LABEL, missing, &first)
+            );
+        }
+    }
+
+    #[test]
+    fn extension_hello_keeps_the_extension_origin_rules() {
+        const OTHER: &str = "chrome-extension://pppppppppppppppppppppppppppppppp";
+        let official = format!("chrome-extension://{OFFICIAL_EXTENSION_ID}");
+        let gate = |method: &str, origin: Option<&str>, pinned: Option<&str>, length| {
+            hello_gate(
+                HelloSurface::Extension,
+                method,
+                origin,
+                true,
+                pinned,
+                length,
+            )
+        };
+        assert_eq!(gate("POST", Some(EXTENSION), None, Some(80)), Ok(()));
+        assert_eq!(
+            gate("POST", Some(EXTENSION), Some(EXTENSION), Some(80)),
+            Ok(())
+        );
+        assert_eq!(
+            gate("POST", Some(&official), Some(EXTENSION), Some(80)),
+            Ok(())
+        );
+        for (method, origin, pinned, length, status) in [
+            ("POST", None, None, Some(80), 403),
+            ("POST", Some("https://booth.pm"), None, Some(80), 403),
+            ("POST", Some("null"), None, Some(80), 403),
+            ("POST", Some(OTHER), Some(EXTENSION), Some(80), 403),
+            ("GET", Some(EXTENSION), None, None, 405),
+            ("POST", Some(EXTENSION), None, Some(HELLO_BODY + 1), 413),
+        ] {
+            assert_eq!(
+                gate(method, origin, pinned, length).unwrap_err().0,
+                status,
+                "{method} {origin:?} {pinned:?}"
+            );
+        }
+    }
+
+    /// 拡張向けの受け口と同じ順: hello は認証の前に `answer_hello` へ回し、ほかは `classify` と締め出し。
+    fn spawn_extension_dispatcher(
+        requests: std::sync::mpsc::Receiver<Request>,
+        guard: Arc<Mutex<ImportGuard>>,
+    ) {
+        static WINDOWS: Mutex<[HelloWindow; HELLO_SURFACES]> = Mutex::new(
+            [HelloWindow {
+                started_ms: 0,
+                count: 0,
+            }; HELLO_SURFACES],
+        );
+        std::thread::spawn(move || {
+            for mut request in requests {
+                let path = request.url().split('?').next().unwrap_or("").to_string();
+                if let Some(surface) = hello_surface(&path) {
+                    let access = HelloAccess {
+                        enabled: true,
+                        pinned: Some(EXTENSION.into()),
+                        key: EXTENSION_KEY.into(),
+                    };
+                    answer_hello(request, surface, access, &WINDOWS);
+                    continue;
+                }
+                let method = request.method().as_str().to_string();
+                let url = request.url().to_string();
+                let origin = header(&request, "Origin").map(str::to_string);
+                let authorization = header(&request, "Authorization").map(str::to_string);
+                let origin_key = origin.clone().unwrap_or_default();
+                let now = now_ms();
+                let locked = {
+                    let mut guard = guard.lock().unwrap();
+                    guard.is_locked(&origin_key, now) || guard.extension_failures_exhausted(now)
+                };
+                let gate = classify(
+                    RequestView {
+                        method: &method,
+                        path: &url,
+                        origin: origin.as_deref(),
+                        authorization: authorization.as_deref(),
+                    },
+                    Access {
+                        token: "ABCD2345",
+                        key: Some(EXTENSION_KEY),
+                        pinned: Some(EXTENSION),
+                        locked,
+                    },
+                );
+                if matches!(gate, Gate::Reject { status: 401, .. }) {
+                    let mut guard = guard.lock().unwrap();
+                    guard.record_failure(&origin_key, now);
+                    guard.record_extension_failure(now);
+                }
+                discard_body(&mut request);
+                let _ = request.respond(response_for(origin.as_deref(), gate, None));
+            }
+        });
+    }
+
+    fn exchange_head(addr: SocketAddr, request: &str) -> String {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut bytes = Vec::new();
+        let _ = stream.read_to_end(&mut bytes);
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    #[test]
+    fn live_extension_hello_needs_an_extension_origin_and_leaves_the_lockout_alone() {
+        let guard = Arc::new(Mutex::new(ImportGuard::default()));
+        let (addr, requests) = live_server();
+        spawn_extension_dispatcher(requests, guard.clone());
+        let nonce = [7u8; 32];
+        let hello = |origin: Option<&str>| {
+            exchange(
+                addr,
+                "POST",
+                "/extension/hello",
+                origin,
+                None,
+                &hello_json(&nonce),
+            )
+        };
+        let expected = crate::mcp_api::server_proof(EXTENSION_PROOF_LABEL, EXTENSION_KEY, &nonce);
+        for _ in 0..AUTH_FAIL_LIMIT * 2 {
+            let (status, body) = hello(Some(EXTENSION));
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(proof_of(&body), expected);
+        }
+        assert!(guard.lock().unwrap().failures.is_empty());
+        // Web ページ（Origin が拡張でない）・Origin の無いプロセス・固定した Origin 以外は断る。
+        for origin in [
+            None,
+            Some("https://evil.example"),
+            Some("chrome-extension://pppppppppppppppppppppppppppppppp"),
+        ] {
+            let (status, body) = hello(origin);
+            assert_eq!(status, 403, "{origin:?}");
+            assert!(!body.contains("proof"));
+        }
+        assert!(guard.lock().unwrap().failures.is_empty());
+        // 間違ったコードで締め出しても、hello は答え続け、締め出しを解かない。鍵は締め出し中も通る。
+        for _ in 0..AUTH_FAIL_LIMIT {
+            let (status, _) = exchange(
+                addr,
+                "POST",
+                "/health",
+                Some(EXTENSION),
+                Some("Bearer WXYZ-6789"),
+                "",
+            );
+            assert_eq!(status, 401);
+        }
+        assert_eq!(
+            exchange(
+                addr,
+                "POST",
+                "/health",
+                Some(EXTENSION),
+                Some("Bearer ABCD-2345"),
+                ""
+            )
+            .0,
+            429
+        );
+        assert_eq!(hello(Some(EXTENSION)).0, 200);
+        assert!(guard.lock().unwrap().is_locked(EXTENSION, now_ms()));
+        assert_eq!(
+            exchange(
+                addr,
+                "POST",
+                "/health",
+                Some(EXTENSION),
+                Some(&format!("Bearer {EXTENSION_KEY}")),
+                ""
+            )
+            .0,
+            200
+        );
+        // 拡張の preflight と応答には、ほかの拡張向けの受け口と同じ CORS のヘッダーが付く。
+        let preflight = exchange_head(
+            addr,
+            &format!(
+                "OPTIONS /extension/hello HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {EXTENSION}\r\nAccess-Control-Request-Method: POST\r\nContent-Length: 0\r\n\r\n"
+            ),
+        );
+        assert!(preflight.starts_with("HTTP/1.1 204"), "{preflight}");
+        assert!(preflight.contains(&format!("Access-Control-Allow-Origin: {EXTENSION}")));
+        let body = hello_json(&nonce);
+        let answered = exchange_head(
+            addr,
+            &format!(
+                "POST /extension/hello HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {EXTENSION}\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            ),
+        );
+        assert!(answered.contains(&format!("Access-Control-Allow-Origin: {EXTENSION}")));
+    }
+
+    #[test]
+    fn rotating_extension_origins_hit_the_global_budget_and_stay_bounded() {
+        let mut guard = ImportGuard::default();
+        let now = 9_000_000_u64;
+        let origin = |index: usize| {
+            let id: String = format!("{index:032x}")
+                .bytes()
+                .map(|byte| match byte {
+                    b'0'..=b'9' => (b'a' + (byte - b'0')) as char,
+                    other => (b'k' + (other - b'a')) as char,
+                })
+                .collect();
+            format!("chrome-extension://{id}")
+        };
+        for index in 0..EXTENSION_FAIL_BUDGET as usize {
+            assert!(!guard.extension_failures_exhausted(now));
+            guard.record_failure(&origin(index), now);
+            guard.record_extension_failure(now);
+        }
+        // 1 回ずつ別の Origin でも、全体の上限で締め出す。区切りが変われば戻る。
+        assert!(guard.extension_failures_exhausted(now + 1));
+        assert!(!guard.extension_failures_exhausted(now + AUTH_LOCK_SECS * 1000));
+        // 記録する相手の数には上限がある。締め出し中の相手は追い出さない。
+        let locked = origin(100_000);
+        for _ in 0..AUTH_FAIL_LIMIT {
+            guard.record_failure(&locked, now);
+        }
+        for index in 0..GUARD_ENTRIES * 4 {
+            guard.record_failure(&origin(index), now + 1 + index as u64);
+        }
+        assert!(guard.failures.len() <= GUARD_ENTRIES);
+        assert!(guard.is_locked(&locked, now + 10));
     }
 
     fn exchange(
@@ -2196,6 +4194,7 @@ mod companion_tests {
         let extension = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         let access = || Access {
             token: "ABCD2345",
+            key: None,
             pinned: Some(extension),
             locked: false,
         };

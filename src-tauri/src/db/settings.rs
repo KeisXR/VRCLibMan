@@ -148,6 +148,7 @@ pub(super) fn save_settings_values(
     if input.remote_auto_sync {
         crate::remote_sync::validate_root(input.remote_library_folder.trim())?;
     }
+    crate::remote_sync::validate_remote_folder(input.remote_library_folder.trim(), library)?;
     if input.route_downloads && library.is_empty() {
         return Err("自動整理をオンにする前に、ライブラリのフォルダを選んでください".into());
     }
@@ -178,7 +179,11 @@ pub(super) fn save_settings_values(
         {
             return Err("ライブラリのフォルダが見つかりません".into());
         }
+        // A link such as `~/lib -> /System` is judged by where it leads as well as by its name.
         crate::scan::scan_block_reason(folder)?;
+        let resolved = crate::library_files::canonical_or_nearest(folder)
+            .ok_or_else(|| "ライブラリのフォルダを確認できません".to_string())?;
+        crate::scan::scan_block_reason(&resolved)?;
     }
     let tx = connection.unchecked_transaction().sql()?;
     let connection = &tx;
@@ -387,7 +392,35 @@ pub(crate) fn extension_token(connection: &Connection) -> Result<String, String>
     }
     let token = crate::local_import::generate_token();
     set_setting(connection, "extension_token", &token)?;
+    // 鍵はコードから受け取るもの。コードが替われば、前のコードで受け取った鍵も使えなくする。
+    clear_extension_key(connection)?;
     Ok(token)
+}
+
+/// 拡張の接続鍵（128 ビット、16 進数 32 文字）を保存する設定の行。画面・記録・診断には出さない。
+const EXTENSION_KEY: &str = "extension_key";
+
+/// 保存した拡張の接続鍵。無い・形が違うときは `None`。
+pub(crate) fn extension_key(connection: &Connection) -> Result<Option<String>, String> {
+    Ok(setting(connection, EXTENSION_KEY)?.filter(|value| crate::mcp_api::token_ok(value)))
+}
+
+/// 保存した拡張の接続鍵。無ければ作る。`POST /pair` だけが使う。
+/// 同じコードで何度ペアリングしても同じ鍵を返す（鍵ごとに記録した未送信の通知を保留にしないため）。
+pub(crate) fn extension_key_or_create(connection: &Connection) -> Result<String, String> {
+    if let Some(existing) = extension_key(connection)? {
+        return Ok(existing);
+    }
+    let key = crate::mcp_api::generate_token();
+    set_setting(connection, EXTENSION_KEY, &key)?;
+    Ok(key)
+}
+
+pub(crate) fn clear_extension_key(connection: &Connection) -> Result<(), String> {
+    connection
+        .execute("DELETE FROM settings WHERE key = ?1", [EXTENSION_KEY])
+        .sql()?;
+    Ok(())
 }
 
 pub(crate) fn extension_origin(connection: &Connection) -> Result<Option<String>, String> {
@@ -411,6 +444,8 @@ pub(crate) fn regenerate_extension_token(connection: &Connection) -> Result<Stri
     connection
         .execute("DELETE FROM settings WHERE key = 'extension_origin'", [])
         .sql()?;
+    // 固定した Origin と一緒に、前のコードで渡した接続鍵も消す。
+    clear_extension_key(connection)?;
     Ok(token)
 }
 
@@ -465,4 +500,94 @@ pub(crate) fn set_setting(connection: &Connection, key: &str, value: &str) -> Re
         )
         .sql()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::db::{open_memory, update_settings};
+    use crate::model::SettingsPatch;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_library_folder_that_links_into_a_system_folder_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("lib");
+        std::os::unix::fs::symlink("/System/Library", &link).unwrap();
+        let connection = open_memory().unwrap();
+        let err = update_settings(
+            &connection,
+            &SettingsPatch {
+                library_folder: Some(link.display().to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("システムフォルダ"), "{err}");
+        // A real folder in the same place is still accepted.
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        update_settings(
+            &connection,
+            &SettingsPatch {
+                library_folder: Some(real.display().to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn the_remote_folder_is_checked_even_with_automatic_sync_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().join("library");
+        std::fs::create_dir_all(library.join("sub")).unwrap();
+        let connection = open_memory().unwrap();
+        update_settings(
+            &connection,
+            &SettingsPatch {
+                library_folder: Some(library.display().to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for remote in [
+            "relative/remote".to_string(),
+            library.join("../escape").display().to_string(),
+            library.display().to_string(),
+            library.join("sub").display().to_string(),
+            library.join("not-yet").display().to_string(),
+            dir.path().display().to_string(),
+        ] {
+            assert!(
+                update_settings(
+                    &connection,
+                    &SettingsPatch {
+                        remote_library_folder: Some(remote.clone()),
+                        ..Default::default()
+                    },
+                )
+                .is_err(),
+                "{remote}"
+            );
+        }
+        let saved = update_settings(
+            &connection,
+            &SettingsPatch {
+                remote_library_folder: Some(dir.path().join("remote").display().to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(saved.remote_library_folder.ends_with("remote"));
+        // Empty turns the feature off and is always allowed.
+        let saved = update_settings(
+            &connection,
+            &SettingsPatch {
+                remote_library_folder: Some(String::new()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(saved.remote_library_folder.is_empty());
+    }
 }

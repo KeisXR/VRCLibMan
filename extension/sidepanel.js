@@ -72,7 +72,7 @@ function send(message) {
 }
 
 function link() {
-  return shared.connectionState(state.connection === undefined ? undefined : state.connection?.status ?? null, Boolean(state.stored.pairingToken));
+  return shared.connectionState(state.connection === undefined ? undefined : state.connection?.status ?? null, shared.isPaired(state.stored));
 }
 
 function running() {
@@ -120,9 +120,22 @@ function openItem(url, event) {
   else chrome.tabs.create({ url, active: !aside });
 }
 
+// サムネイルはこの画面から受信口へ直接読む。接続鍵を送る前に、サービスワーカーと同じく
+// `/extension/hello` で受信口を確かめる。確かめられなければ何も送らない。
+const thumbVerifier = shared.createVerifier({ fetch: (...args) => fetch(...args), crypto: globalThis.crypto });
+async function thumbToken() {
+  const stored = state.stored;
+  if (stored.extensionKey) {
+    return (await thumbVerifier.verify(stored.extensionKey)) === "ok" ? stored.extensionKey : "";
+  }
+  // 鍵をまだ一度も受け取っていない間（`/pair` の無い古いアプリ）だけ、今までどおりコードを使う。
+  return stored.pairingToken && !stored.extensionKeyObtained ? stored.pairingToken : "";
+}
+
 const library = globalThis.VrcLibManLibrary.create({
   send,
-  getToken: () => state.stored.pairingToken,
+  getToken: thumbToken,
+  onThumbFailed: () => thumbVerifier.forget(),
   openItem,
   onScope: (scope) => chrome.storage.local.set({ panelScope: scope }),
   getSavedScope: () => state.stored.panelScope,
@@ -353,7 +366,7 @@ async function deliveryAction(type, id) {
 }
 
 function pendingRows() {
-  const token = shared.normalizeToken(state.stored.pairingToken);
+  const token = shared.connectionIdentity(state.stored);
   return (state.stored.pendingDeliveries || []).map((entry) => {
     const name = entry.kind === "checkout"
       ? `購入完了ページ（商品 ${entry.checkout?.products?.length || 0} 件）`
@@ -455,8 +468,10 @@ function render() {
       onSave: async (raw) => {
         const value = shared.displayToken(raw);
         state.pairingDraft = null;
-        await chrome.storage.local.set({ pairingToken: value });
-        state.stored.pairingToken = value;
+        // 入力し直したコードで接続し直す。前の接続鍵は捨て、サービスワーカーが新しいコードを鍵に替える。
+        const pairing = { pairingToken: value, extensionKey: "", connectionId: "" };
+        await chrome.storage.local.set(pairing);
+        Object.assign(state.stored, pairing);
         state.connection = undefined;
         say("");
         await refreshConnection();
@@ -562,7 +577,10 @@ chrome.storage.onChanged.addListener((changes, area) => {
     for (const [key, change] of Object.entries(changes)) state.stored[key] = change.newValue;
     if (changes.downloadIntents) cards.forgetEndedDownloads(state.startedDownloads, changes.downloadIntents.newValue);
     if (changes.followPageAvatar) library.setFollow(changes.followPageAvatar.newValue !== false);
-    if (changes.pairingToken) refreshConnection();
+    if (changes.pairingToken || changes.extensionKey) {
+      thumbVerifier.forget();
+      refreshConnection();
+    }
     if (changes.importHistory || changes.downloadLog) libraryChanged();
   }
   render();
@@ -594,5 +612,5 @@ async function init() {
   pollDownloads();
 }
 
-globalThis.sidePanelUnderTest = { state, render, library, syncPage, refreshConnection };
+globalThis.sidePanelUnderTest = { state, render, library, syncPage, refreshConnection, thumbToken };
 init();

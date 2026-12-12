@@ -124,7 +124,7 @@ const PREVIEW_GENRE: Record<string, string> = {
 
 /** Rust の `commands::PURCHASED_FILES_NOT_FOUND` と同じ文言。 */
 const PURCHASED_FILES_NOT_FOUND =
-  "BOOTH のライブラリの新しい購入（3 ページ目まで）の中に、この商品は見つかりませんでした。支払いが済んでいない注文か、ギフトとして贈った注文かもしれません。前に買った商品は、インポートの「ライブラリ全取得」で読み込めます";
+  "BOOTH のライブラリの新しい購入（3 ページ目まで）の中に、この商品は見つかりませんでした。支払いが済んでいない注文か、ギフトとして贈った注文かもしれません。前に買った商品は、インポート画面の「すべて再取得」で読み込めます";
 
 function product(partial: Partial<Product> & Pick<Product, "boothId" | "title" | "category">): Product {
   return {
@@ -160,7 +160,7 @@ const extensionLink: ExtensionLink = {
 
 const extensionPackage: ExtensionPackage = {
   path: "C:\\Users\\example\\AppData\\Local\\app.vrclibman.desktop\\browser-extension",
-  bundledVersion: "0.9.0",
+  bundledVersion: extensionManifest.version,
   installedVersion: null,
   upToDate: false,
 };
@@ -615,10 +615,19 @@ store.avatars.push(
   },
 );
 
-if (typeof location !== "undefined" && new URLSearchParams(location.search).get("browser") === "1") {
-  store.settings.builtinBrowser = true;
-  store.settings.routeDownloads = true;
-  store.setupComplete = true;
+if (typeof location !== "undefined") {
+  const params = new URLSearchParams(location.search);
+  if (params.get("browser") === "1") {
+    store.settings.builtinBrowser = true;
+    store.settings.routeDownloads = true;
+    store.setupComplete = true;
+  }
+  if (params.get("empty") === "1") {
+    store.products = [];
+    store.downloads = [];
+    store.files = [];
+    store.links = [];
+  }
 }
 
 const assetUpdatesCount = typeof location !== "undefined"
@@ -1768,7 +1777,7 @@ function importExport(json: string): ImportReport {
   }
   if (inserted + updated + unchanged > 0 && variations === 0 && downloads === 0) {
     warnings.push(
-      "バリエーションもダウンロードも 0 件です。ファイルの有無は分かりません。拡張の「解析結果をコピー」で構造を確認するか、ライブラリを再インポートするか、フォルダを調べてください",
+      "バリエーションもダウンロードも 0 件です。ファイルの有無は分かりません。拡張の「診断情報をコピー」で構造を確認するか、ライブラリを再インポートするか、フォルダを調べてください",
     );
   }
   return {
@@ -1923,16 +1932,18 @@ function previewWalkMessage(
   return `${label} ${page}/${last} ページ（商品 ${products}、ファイル ${files}、名前あり ${named}、名前なし ${unnamed}）`;
 }
 
-async function previewLibraryWalk(): Promise<LibraryWalkReport> {
+async function previewLibraryWalk(incremental = false): Promise<LibraryWalkReport> {
   if (!store.settings.builtinBrowser) {
     throw new Error("内蔵ブラウザは設定で有効にしてから使います");
   }
   previewLibraryCancel = false;
-  const steps = [
-    { label: "ライブラリ", page: 1, last: 2, products: 1, files: 2, named: 1, unnamed: 1 },
-    { label: "ライブラリ", page: 2, last: 2, products: 2, files: 3, named: 2, unnamed: 1 },
-    { label: "ギフト", page: 1, last: 1, products: 3, files: 4, named: 2, unnamed: 2 },
-  ];
+  const steps = incremental
+    ? [{ label: "ライブラリ", page: 1, last: 2, products: 1, files: 2, named: 1, unnamed: 1 }]
+    : [
+        { label: "ライブラリ", page: 1, last: 2, products: 1, files: 2, named: 1, unnamed: 1 },
+        { label: "ライブラリ", page: 2, last: 2, products: 2, files: 3, named: 2, unnamed: 1 },
+        { label: "ギフト", page: 1, last: 1, products: 3, files: 4, named: 2, unnamed: 2 },
+      ];
   let seen = steps[0];
   for (let index = 0; index < steps.length; index += 1) {
     if (previewLibraryCancel) break;
@@ -1944,25 +1955,26 @@ async function previewLibraryWalk(): Promise<LibraryWalkReport> {
       state: "running",
       message: previewWalkMessage(seen.label, seen.page, seen.last, seen.products, seen.files, seen.named, seen.unnamed),
     });
-    await new Promise((resolve) => setTimeout(resolve, 800));
+    await new Promise((resolve) => setTimeout(resolve, incremental ? 400 : 800));
     if (previewLibraryCancel) break;
   }
   if (!previewLibraryCancel) {
     emitPreviewProgress({
       job: "browser-library",
       current: 1,
-      total: 2,
+      total: incremental ? 1 : 2,
       state: "running",
-      message: "商品情報を確認中 1/2（残り1分未満）",
+      message: incremental ? "商品情報を確認中 1/1（残り1分未満）" : "商品情報を確認中 1/2（残り1分未満）",
     });
   }
   const cancelled = previewLibraryCancel;
+  if (!incremental && !cancelled) previewLibraryComplete = true;
   const report: LibraryWalkReport = {
     products: seen.products,
     files: seen.files,
     namedFiles: seen.named,
     unnamedFiles: seen.unnamed,
-    pages: cancelled ? 1 : 3,
+    pages: cancelled ? 1 : steps.length,
     cancelled,
     notice: "",
     inserted: seen.products,
@@ -1970,6 +1982,10 @@ async function previewLibraryWalk(): Promise<LibraryWalkReport> {
     unchanged: 0,
     // 見本では分類を動かさない（extract_products はデスクトップアプリだけ）。
     classifying: false,
+    incremental,
+    stoppedEarly: incremental && !cancelled,
+    scannedFiles: incremental && !cancelled ? 12 : 0,
+    linkedFiles: incremental && !cancelled ? 1 : 0,
   };
   emitPreviewProgress({
     job: "browser-library",
@@ -1981,6 +1997,7 @@ async function previewLibraryWalk(): Promise<LibraryWalkReport> {
   return report;
 }
 
+let previewLibraryComplete = !(typeof location !== "undefined" && new URLSearchParams(location.search).get("empty") === "1");
 let boothPageIntervalMs = 1000;
 let importMode: BoothImportMode | null = null;
 const previewIntegration = {
@@ -2021,9 +2038,9 @@ const previewMcp = {
     allowUnityImport: false,
     includeAdult: false,
   },
-  command: "C:\Program Files\VRCLibMan\VRCLibMan.exe",
+  command: "C:\\Program Files\\VRCLibMan\\VRCLibMan.exe",
 };
-const previewUnityBridge = { enabled: false, autoThumb: false, folder: "", version: "0.9.3" };
+const previewUnityBridge = { enabled: false, autoThumb: false, folder: "", version: extensionManifest.version };
 
 /** AI エージェントの見本。実際のファイルには書かない。 */
 const previewAgents: AgentClient[] = [
@@ -2292,7 +2309,11 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
         baseBodies: store.baseBodies.map((body) => ({ ...body })),
       } satisfies Knowledge as T;
     case "integration_status":
-      return { ...previewIntegration, mode: !store.settings.builtinBrowser ? "extension" : importMode === "browser" ? "browser" : "both" } satisfies IntegrationStatus as T;
+      return {
+        ...previewIntegration,
+        libraryComplete: previewLibraryComplete,
+        mode: !store.settings.builtinBrowser ? "extension" : importMode === "browser" ? "browser" : "both",
+      } satisfies IntegrationStatus as T;
     case "set_booth_import_mode": {
       const mode = args.mode as BoothImportMode;
       if (!["extension", "browser", "both"].includes(mode)) throw new Error("BOOTH の読み込み方が不正です");
@@ -2331,9 +2352,8 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
       return undefined as T;
     case "search_product_ids":
       return previewSearchProductIds(String(args.query ?? "")) as T;
-    case "update_settings":
-    case "save_settings": {
-      const settings = command === "update_settings" ? { ...store.settings, ...(args.patch as Partial<Settings>) } : { ...(args.settings as Settings) };
+    case "update_settings": {
+      const settings = { ...store.settings, ...(args.patch as Partial<Settings>) };
       if (settings.remoteAutoSync && !settings.remoteLibraryFolder.trim()) throw new Error("自動同期をオンにする前に、リモートライブラリのフォルダを選んでください");
       if (settings.routeDownloads && !settings.libraryFolder.trim()) throw new Error("自動整理をオンにする前に、ライブラリのフォルダを選んでください");
       const backgroundSupported = store.settings.backgroundSupported;
@@ -2341,7 +2361,7 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
       const boothLinkTarget = settings.boothLinkTarget === "builtin" ? "builtin" : "external";
       const browserForceDark = settings.browserForceDark === true;
       store.settings = { ...settings, backgroundSupported, backgroundMode, launchAtLogin: backgroundMode && Boolean(settings.launchAtLogin), confidenceThreshold: Math.min(1, Math.max(0, settings.confidenceThreshold)), boothLinkTarget, browserForceDark, avatarHero: (settings.avatarHero === "large" || settings.avatarHero === "off" || settings.avatarHero === "small") ? settings.avatarHero : "small" };
-      return (command === "update_settings" ? { ...store.settings } : undefined) as T;
+      return { ...store.settings } as T;
     }
     case "import_export":
       return importExport(String(args.json ?? "")) as T;
@@ -2457,6 +2477,11 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
     case "register_existing_import":
       return { registered: (args.selections as unknown[]).length, errors: [] } as T;
     case "scan_library":
+      return {
+        indexed: store.files.length,
+        linked: store.downloads.filter((row) => Boolean(row.localPath)).length,
+        truncated: false,
+      } as T;
     case "classification_status": {
       const classifierVersion = 6;
       const staleCount = store.products.filter(
@@ -2756,6 +2781,7 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
       return avatarId as T;
     }
     case "refresh_avatar_catalog":
+      return { added: 0, total: 932 } as T;
     case "booth_browser_log":
       return { path: "", text: "見本では記録はありません" } as T;
     case "browser_state": return previewBrowserState() as T;
@@ -2766,7 +2792,7 @@ export async function dispatch<T>(command: string, args: Record<string, unknown>
     case "open_booth_browser": previewOpenBrowser(); return undefined as T;
     case "show_booth_library": previewBrowserAction({ kind: "navigate", url: "https://accounts.booth.pm/library" }); return undefined as T;
     case "browse_booth_history": previewBrowserAction({ kind: args.forward ? "forward" : "back" }); return undefined as T;
-    case "import_booth_library": return (await previewLibraryWalk()) as T;
+    case "import_booth_library": return (await previewLibraryWalk(Boolean(args.incremental))) as T;
     case "close_booth_browser": previewCloseBrowser(); return undefined as T;
     case "cancel_booth_library":
       previewLibraryCancel = true;

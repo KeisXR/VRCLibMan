@@ -392,9 +392,6 @@ export const api = {
   extensionPackage: () => call<ExtensionPackage>("extension_package_status"),
   installExtensionPackage: () => call<ExtensionPackage>("install_extension_package"),
   regenerateExtensionToken: () => call<ExtensionLink>("regenerate_extension_token"),
-  saveSettings: async (settings: Settings) => {
-    await inSettingsOrder(() => call<void>("save_settings", { settings }));
-  },
   updateSettings: (patch: Partial<Settings>) => inSettingsOrder(() => call<Settings>("update_settings", { patch })),
   boothPageInterval: () => call<number>("get_booth_page_interval"),
   setBoothPageInterval: (intervalMs: number) => call<void>("set_booth_page_interval", { intervalMs }),
@@ -408,7 +405,7 @@ export const api = {
   showBoothLibrary: () => call<void>("show_booth_library"),
   browseBoothHistory: (forward: boolean) => call<void>("browse_booth_history", { forward }),
   importBoothPage: () => call<ImportReport>("import_booth_page"),
-  importBoothLibrary: () => call<LibraryWalkReport>("import_booth_library"),
+  importBoothLibrary: (incremental = false) => call<LibraryWalkReport>("import_booth_library", { incremental }),
   cancelBoothLibrary: () => call<void>("cancel_booth_library"),
   importBoothPurchases: (options?: { forceFull?: boolean }) =>
     call<PurchaseWalkReport>("import_booth_purchases", { forceFull: options?.forceFull ?? false }),

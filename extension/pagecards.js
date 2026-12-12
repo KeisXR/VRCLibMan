@@ -84,7 +84,7 @@
     const initial = view.pairingDraft != null
       ? view.pairingDraft
       : (view.stored.pairingToken ? shared.displayToken(view.stored.pairingToken) : "");
-    const hasToken = Boolean(view.stored.pairingToken);
+    const hasToken = shared.isPaired(view.stored);
     const input = h("input", {
       class: "field num",
       type: "text",

@@ -3,6 +3,7 @@
  * 1.5 stroke, round caps, `currentColor`. The collapsed genre column shows only these, so every
  * genre has its own shape. Icons are decorative; the genre name stays in the link.
  */
+import { ownValue } from "../lookup";
 import type { ReactNode } from "react";
 
 const PATHS: Record<string, ReactNode> = {
@@ -161,7 +162,7 @@ export const GENRE_ICON_NAMES: readonly string[] = Object.keys(PATHS);
 export function GenreIcon({ name }: { name: string }) {
   return (
     <svg className="nav-icon genre-icon" width="18" height="18" viewBox="0 0 18 18" aria-hidden="true" focusable="false">
-      {PATHS[name] ?? PATHS.other}
+      {ownValue(PATHS, name) ?? PATHS.other}
     </svg>
   );
 }

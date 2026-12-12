@@ -55,9 +55,8 @@ pub fn library_page_for_import(href: &str) -> Result<(), String> {
     if url.scheme() != "https" {
         return Err("https の BOOTH ライブラリだけインポートします".into());
     }
-    let host = url.host_str().unwrap_or("");
-    let booth = host == "booth.pm" || host.ends_with(".booth.pm");
-    if !booth {
+    // ライブラリは accounts.booth.pm だけにある。出品者のサブドメイン（`*.booth.pm`）は受け付けない。
+    if !library_walk::is_library_host(&url) {
         return Err("BOOTH のライブラリを開いてからインポートしてください".into());
     }
     let path = url.path().to_ascii_lowercase();
@@ -68,10 +67,16 @@ pub fn library_page_for_import(href: &str) -> Result<(), String> {
                 .into(),
         );
     }
-    if !path.contains("/library") {
+    if !is_library_path(&path) {
         return Err("今開いているライブラリのページだけインポートします".into());
     }
     Ok(())
+}
+
+/// パスの最初の区切りが `library` のときだけ（`/library`、`/library/gifts` など）。
+/// `/items/library` や `/libraryx` のように途中や前方一致の文字列だけで受け付けない。
+fn is_library_path(path: &str) -> bool {
+    path == "/library" || path.starts_with("/library/")
 }
 
 /// 年齢確認のページか。`r18` / `r-18` は区切り文字に挟まれたときだけ見る（`hair18` などは対象外）。
@@ -143,6 +148,10 @@ pub fn page_script() -> String {
     script
 }
 
+/// ページの抽出が失敗を返したときの文言。ページが返した `error` は、ページ側が自由に決められる
+/// 文字列なので、記録（`インポート失敗 …`）にも画面にも渡さない。
+const PAGE_UNREADABLE: &str = "このページを読めませんでした";
+
 pub fn parse_page_read(raw: &str) -> Result<(String, serde_json::Value), String> {
     let mut value: serde_json::Value =
         serde_json::from_str(raw).map_err(|_| "ページの結果を読めません".to_string())?;
@@ -154,11 +163,8 @@ pub fn parse_page_read(raw: &str) -> Result<(String, serde_json::Value), String>
         .and_then(|item| item.as_bool())
         .unwrap_or(false);
     if !ok {
-        let message = value
-            .get("error")
-            .and_then(|item| item.as_str())
-            .unwrap_or("このページを読めませんでした");
-        return Err(message.to_string());
+        // ページが返した `error` の文字列は使わない。記録と画面には決まった文言だけを出す。
+        return Err(PAGE_UNREADABLE.into());
     }
     let href = value
         .get("href")
@@ -491,23 +497,6 @@ fn page_product_ids(products: &serde_json::Value) -> HashSet<String> {
 static PAGE_DETAIL_QUEUE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static PAGE_DETAIL_RUNNING: AtomicBool = AtomicBool::new(false);
 static PAGE_DETAIL_CLASSIFY: AtomicBool = AtomicBool::new(false);
-/// 公開 JSON を最後に頼んだ時刻。全取得の確認と「このページをインポート」の確認で共有し、
-/// どちらからでも `library_walk::detail_pause`（3 秒以上）をあけ、並べて送らない。
-static PUBLIC_TURN: tokio::sync::Mutex<Option<std::time::Instant>> =
-    tokio::sync::Mutex::const_new(None);
-
-/// 前の公開 JSON の要求から `pause` 以上あくまで待つ。待つ間は DB のロックを持たない。
-async fn public_turn(pause: Duration) {
-    let mut last = PUBLIC_TURN.lock().await;
-    if let Some(at) = *last {
-        let elapsed = at.elapsed();
-        if elapsed < pause {
-            tokio::time::sleep(pause - elapsed).await;
-        }
-    }
-    *last = Some(std::time::Instant::now());
-}
-
 /// 「このページをインポート」で取り込んだ商品の公開情報（カテゴリとタグ）を、裏で 1 件ずつ確かめる。
 /// クッキーは送らず、年齢制限の商品は本文を残さない（`booth_detail`）。429 / 503 と通信の失敗では止め、
 /// 読み残しは次の全取得で埋まる。全取得が始まったら、確認は全取得の側に任せる。
@@ -592,7 +581,8 @@ async fn drain_page_details(app: &AppHandle) {
         if !needed {
             continue;
         }
-        public_turn(pause).await;
+        // 公開 JSON の間隔は `booth_detail::fetch_item_document` の共通の順番（PUBLIC_GATE）が守る。
+        // 全取得の確認とも同じ順番を使うので、並べて送らない。
         if library_walk_running() {
             clear_page_detail_queue();
             return;
@@ -1576,7 +1566,7 @@ pub async fn download_one_file(
     }
 }
 
-const WALK_CANCELLED: &str = "ライブラリ全取得を中止しました";
+const WALK_CANCELLED: &str = "ライブラリの取り込みを中止しました";
 pub const WALK_LOGIN_NOTICE: &str = "ログインの期限が切れているか、ライブラリのページではありません。内蔵ブラウザでログインしてから、もう一度実行してください";
 
 static WALK_CANCEL: AtomicBool = AtomicBool::new(false);
@@ -1669,6 +1659,14 @@ pub struct LibraryWalkReport {
     pub unchanged: u32,
     /// 最後まで読めたので、続けて未分類の分類を始めた（`auto_classify`）。
     pub classifying: bool,
+    /// 既知商品までで打ち切る新着確認モードで実行したか。
+    pub incremental: bool,
+    /// 既知かつファイル一覧が変わっていない商品に当たって途中で停止したか。
+    pub stopped_early: bool,
+    /// 新着確認のあとに続けてスキャンした手元ファイル件数。
+    pub scanned_files: u32,
+    /// 上のスキャンで新しく商品と結び付けた件数。
+    pub linked_files: u32,
 }
 
 fn walk_page_script() -> String {
@@ -1701,11 +1699,8 @@ fn parse_walk_snapshot(raw: &str) -> Result<PageSnapshot, String> {
         .and_then(|item| item.as_bool())
         .unwrap_or(false);
     if !ok {
-        let message = value
-            .get("error")
-            .and_then(|item| item.as_str())
-            .unwrap_or("このページを読めませんでした");
-        return Err(message.to_string());
+        // ページが返した `error` の文字列は使わない。記録と画面には決まった文言だけを出す。
+        return Err(PAGE_UNREADABLE.into());
     }
     let href = value
         .get("href")
@@ -1806,11 +1801,27 @@ async fn pause_for(total: Duration) {
 }
 
 /// The page's own script reported `href`. A page on another site could report anything, so the
-/// tab's real address is compared before the page is read. When the address cannot be read the
-/// walk goes on as before; it stops only when the tab is known to be somewhere else.
-async fn confirm_walk_page(app: &AppHandle, href: &str) -> Result<(), String> {
+/// tab's real address is compared with the page that was asked for before the page is read.
+/// When the address cannot be read (the native read has a short timeout) it is tried once more;
+/// if it still cannot be read the page is not read: an unconfirmed page is never trusted.
+async fn confirm_walk_page(
+    app: &AppHandle,
+    href: &str,
+    target: &Url,
+    same: fn(&str, &Url) -> bool,
+) -> Result<(), String> {
     let label = pinned_walk_tab(app)?;
-    let native = dispatch_ui(app.clone(), move |handle| {
+    confirm_native_page(app, label, href, target, same).await
+}
+
+const NATIVE_URL_UNREAD: &str =
+    "BOOTH のページのアドレスを確認できませんでした。もう一度お試しください";
+const NATIVE_URL_MISMATCH: &str = "BOOTH のページを確認できませんでした。もう一度お試しください";
+
+/// The tab's (or the hidden reader's) real address, read on the UI thread. `None` when it could not
+/// be read in time.
+async fn native_url_of(app: &AppHandle, label: String) -> Result<Option<Url>, String> {
+    dispatch_ui(app.clone(), move |handle| {
         let view = if label == WINDOW_LABEL {
             crate::browser_surface::active_view(handle)?
         } else {
@@ -1820,26 +1831,58 @@ async fn confirm_walk_page(app: &AppHandle, href: &str) -> Result<(), String> {
         };
         Ok(crate::browser_url::current_url(&view).ok())
     })
-    .await?;
-    if native_page_matches(native.as_ref(), href) {
+    .await
+}
+
+async fn confirm_native_page(
+    app: &AppHandle,
+    label: String,
+    href: &str,
+    target: &Url,
+    same: fn(&str, &Url) -> bool,
+) -> Result<(), String> {
+    let mut native = native_url_of(app, label.clone()).await?;
+    if native.is_none() {
+        let _ =
+            tauri::async_runtime::spawn_blocking(|| std::thread::sleep(Duration::from_millis(300)))
+                .await;
+        native = native_url_of(app, label).await?;
+    }
+    native_page_check(native.as_ref(), href, target, same)
+}
+
+/// The real address and the address the page reported must both be the page that was asked for
+/// (same scheme, the exact host, path and page). A missing real address fails closed.
+fn native_page_check(
+    native: Option<&Url>,
+    href: &str,
+    target: &Url,
+    same: fn(&str, &Url) -> bool,
+) -> Result<(), String> {
+    let Some(native) = native else {
+        return Err(NATIVE_URL_UNREAD.into());
+    };
+    if native_page_matches(native, href, target, same) {
         Ok(())
     } else {
-        Err("BOOTH のページを確認できませんでした。もう一度お試しください".into())
+        Err(NATIVE_URL_MISMATCH.into())
     }
 }
 
-fn native_page_matches(native: Option<&Url>, href: &str) -> bool {
-    let Some(native) = native else {
-        return true;
-    };
+fn native_page_matches(
+    native: &Url,
+    href: &str,
+    target: &Url,
+    same: fn(&str, &Url) -> bool,
+) -> bool {
     let Ok(reported) = Url::parse(href) else {
         return false;
     };
     native.scheme() == "https"
+        && native.host_str() == target.host_str()
         && native.host_str() == reported.host_str()
-        && native
-            .host_str()
-            .is_some_and(|host| host == "booth.pm" || host.ends_with(".booth.pm"))
+        && same(native.as_str(), target)
+        && same(href, target)
 }
 
 async fn eval_booth(app: &AppHandle, script: String) -> Result<String, String> {
@@ -2209,7 +2252,7 @@ async fn read_library_page(
             truncated: false,
         });
     }
-    confirm_walk_page(app, &href).await?;
+    confirm_walk_page(app, &href, &planned.url, same_library_page).await?;
     let raw = eval_booth(app, walk_page_script()).await?;
     let mut snapshot = parse_walk_snapshot(&raw)?;
     if snapshot.href.is_empty() {
@@ -2223,6 +2266,14 @@ async fn read_library_page(
 
 /// ライブラリ、ギフト、無料ダウンロードを 1 ページずつ読む。移動と eval は IPC の外で行う。ファイルは受け取らない。
 pub async fn import_library(app: AppHandle) -> Result<LibraryWalkReport, String> {
+    import_library_with_mode(app, false).await
+}
+
+/// `incremental` が true のとき、登録済み商品かつファイル一覧に増分がない商品に当たった時点で各一覧を打ち切る。
+pub async fn import_library_with_mode(
+    app: AppHandle,
+    incremental: bool,
+) -> Result<LibraryWalkReport, String> {
     browser_enabled(&app)?;
     if download_job_armed() {
         return Err(db::BROWSER_BUSY_MESSAGE.into());
@@ -2240,9 +2291,24 @@ pub async fn import_library(app: AppHandle) -> Result<LibraryWalkReport, String>
             .map_err(|_| "データベースをロックできません".to_string())?;
         Duration::from_millis(db::booth_page_interval_ms(&connection)?)
     };
+    let known = if incremental {
+        with_db(&app, |connection| db::known_library_files(connection)).await?
+    } else {
+        std::collections::HashMap::new()
+    };
+    let effective_incremental = incremental && !known.is_empty();
+    let mode_label = if effective_incremental {
+        "ライブラリの新着確認"
+    } else {
+        "ライブラリ全取得"
+    };
     WALK_CANCEL.store(false, Ordering::SeqCst);
-    browser_log(&app, "ライブラリ全取得を開始");
-    let mut machine = WalkMachine::new();
+    browser_log(&app, &format!("{mode_label}を開始"));
+    let mut machine = if effective_incremental {
+        WalkMachine::new_incremental(known)
+    } else {
+        WalkMachine::new()
+    };
     loop {
         if walk_cancel_requested() {
             machine.cancel();
@@ -2302,10 +2368,15 @@ pub async fn import_library(app: AppHandle) -> Result<LibraryWalkReport, String>
         updated: 0,
         unchanged: 0,
         classifying: false,
+        incremental: effective_incremental,
+        stopped_early: collected.stopped_early,
+        scanned_files: 0,
+        linked_files: 0,
     };
+    let authoritative =
+        !effective_incremental && collected.stop == WalkStop::Finished && !collected.truncated;
+    let finished_walk_stop = collected.stop.clone();
     if !collected.products.is_empty() {
-        // 200 ページの上限で読み残したときは、ライブラリに無くなった商品の判定に使わない。
-        let authoritative = collected.stop == WalkStop::Finished && !collected.truncated;
         let json = export_json(serde_json::Value::Array(collected.products));
         let app_for_db = app.clone();
         let imported = tauri::async_runtime::spawn_blocking(move || {
@@ -2316,6 +2387,11 @@ pub async fn import_library(app: AppHandle) -> Result<LibraryWalkReport, String>
                 .map_err(|_| "データベースをロックできません".to_string())?;
             let report = db::import_export_json_with_mode(&mut connection, &json, authoritative)?;
             let _ = crate::integration::record_import(&connection, "browser", &report);
+            if authoritative {
+                let _ = crate::integration::mark_library_complete(&connection);
+            } else if finished_walk_stop != WalkStop::Finished {
+                let _ = crate::integration::clear_library_complete(&connection);
+            }
             Ok::<_, String>(report)
         })
         .await
@@ -2323,6 +2399,21 @@ pub async fn import_library(app: AppHandle) -> Result<LibraryWalkReport, String>
         report.inserted = imported.inserted;
         report.updated = imported.updated;
         report.unchanged = imported.unchanged;
+    } else if effective_incremental && collected.stop == WalkStop::Finished {
+        let _ = with_db(&app, |connection| {
+            let empty = crate::model::ImportReport {
+                inserted: 0,
+                updated: 0,
+                unchanged: 0,
+                skipped: 0,
+                variations: 0,
+                downloads: 0,
+                unnamed_downloads: 0,
+                warnings: Vec::new(),
+            };
+            crate::integration::record_import(connection, "browser", &empty)
+        })
+        .await;
     }
     let summary = final_counts_line(
         report.products,
@@ -2330,25 +2421,28 @@ pub async fn import_library(app: AppHandle) -> Result<LibraryWalkReport, String>
         report.named_files,
         report.unnamed_files,
     );
-    browser_log(&app, &format!("ライブラリ全取得 {summary}"));
+    browser_log(&app, &format!("{mode_label} {summary}"));
     if report.cancelled {
-        browser_log(&app, "ライブラリ全取得を中止しました");
+        browser_log(&app, &format!("{mode_label}を中止しました"));
     } else if report.notice == WALK_LOGIN_NOTICE {
-        browser_log(&app, "ログインが必要なので、ライブラリ全取得を止めました");
+        browser_log(
+            &app,
+            &format!("ログインが必要なので、{mode_label}を止めました"),
+        );
     } else if report.notice == db::BROWSER_AGE_MESSAGE {
         browser_log(
             &app,
-            "年齢確認は自動では通過しないので、ライブラリ全取得を止めました",
+            &format!("年齢確認は自動では通過しないので、{mode_label}を止めました"),
         );
     } else if !report.notice.is_empty() {
-        browser_log(&app, "ライブラリ全取得を止めました");
+        browser_log(&app, &format!("{mode_label}を止めました"));
     }
     let skip_detail = report.cancelled || report.notice == db::BROWSER_AGE_MESSAGE;
     if !skip_detail {
         match fill_public_details(&app, &progress).await? {
             DetailFill::Done => {}
             DetailFill::Cancelled => {
-                browser_log(&app, "ライブラリ全取得を中止しました");
+                browser_log(&app, &format!("{mode_label}を中止しました"));
                 report.cancelled = true;
             }
             DetailFill::Stopped => {
@@ -2429,11 +2523,7 @@ fn purchase_eval(raw: &str) -> Result<serde_json::Value, String> {
         .and_then(|item| item.as_bool())
         .unwrap_or(false)
     {
-        return Err(value
-            .get("error")
-            .and_then(|item| item.as_str())
-            .unwrap_or("このページを読めませんでした")
-            .to_string());
+        return Err(PAGE_UNREADABLE.into());
     }
     Ok(value)
 }
@@ -2520,7 +2610,7 @@ async fn read_purchase_page(
     if purchase_block_reason(&href).is_some() {
         return Ok((href, None));
     }
-    confirm_walk_page(app, &href).await?;
+    confirm_walk_page(app, &href, url, same_orders_page).await?;
     let raw = eval_booth(app, script).await?;
     Ok((href, Some(raw)))
 }
@@ -2721,6 +2811,9 @@ pub(crate) fn read_order_later(
         if products.is_empty() {
             return;
         }
+        // 注文の詳細を読んだ直後にライブラリを開かない。ページの間と同じ設定の間隔をあける。
+        let pause = order_then_library_pause(&app).await;
+        let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(pause)).await;
         let read = match read_purchased_files(&app, &source, &products, PURCHASED_FILE_PAGES).await
         {
             Ok(found) => store_purchased_files(&app, found).await,
@@ -2743,12 +2836,21 @@ pub(crate) fn read_order_later(
     });
 }
 
+/// 注文の詳細とライブラリの 1 ページ目の間にあける時間。設定のページ間隔（読めなければ既定）。
+/// DB のロックは読む間だけで、待ちの間は持たない。
+async fn order_then_library_pause(app: &AppHandle) -> Duration {
+    with_db(app, |connection| db::booth_page_interval_ms(connection))
+        .await
+        .map(Duration::from_millis)
+        .unwrap_or(library_walk::PAGE_DELAY)
+}
+
 /// 購入したファイルを探すライブラリのページ数。ライブラリは購入の新しい順なので、
 /// 買ったばかりの商品は 1 ページ目にある。見つからなければ「ライブラリ全取得」で読む。
 pub(crate) const PURCHASED_FILE_PAGES: u32 = 3;
 
 pub(crate) const PURCHASED_FILES_UNSUPPORTED: &str =
-    "この OS では、インポートの「ライブラリ全取得」で購入したファイルを読み込んでください";
+    "この OS では、インポート画面から BOOTH のライブラリを取り込んでください";
 
 /// 購入した商品のファイル一覧を、隠した子 WebView で BOOTH のライブラリから読む。表示中のタブは動かさない。
 /// ライブラリを 1 ページ目から順に、探す商品がそろうか `max_pages` まで読み、並列にしない。
@@ -2837,6 +2939,18 @@ fn purchased_products_on_page(
     result
 }
 
+/// 隠した読み取り用 WebView の本当のアドレスを、頼んだページ（`target`）と照らす。
+/// 読み取り用の `on_navigation` は BOOTH / pixiv のログインへの転送のために https を通すので、
+/// 読む内容を信じる前にここで確かめる。読めなければ一度だけ読み直し、それでも読めなければ止める。
+async fn confirm_reader_page(
+    app: &AppHandle,
+    href: &str,
+    target: &Url,
+    same: fn(&str, &Url) -> bool,
+) -> Result<(), String> {
+    confirm_native_page(app, ORDER_READER_LABEL.to_string(), href, target, same).await
+}
+
 async fn read_library_reader_page(
     app: &AppHandle,
     url: &Url,
@@ -2850,7 +2964,7 @@ async fn read_library_reader_page(
         return Err("ページの読み込みがタイムアウトしました".into());
     }
     let started = std::time::Instant::now();
-    loop {
+    let href = loop {
         if started.elapsed() > Duration::from_secs(20) {
             return Err("ページの読み込みがタイムアウトしました".into());
         }
@@ -2869,13 +2983,16 @@ async fn read_library_reader_page(
                 None => {}
             }
             if library_walk::same_library_page(&href, url) {
-                break;
+                break href;
             }
         }
         let _ =
             tauri::async_runtime::spawn_blocking(|| std::thread::sleep(Duration::from_millis(200)))
                 .await;
-    }
+    };
+    // 隠した読み取り用の移動先はページが決められる。ページの申告（`PROBE_JS`）だけで信じず、
+    // ネイティブの本当のアドレスが頼んだライブラリのページであることを、読む前と読んだあとに確かめる。
+    confirm_reader_page(app, &href, url, library_walk::same_library_page).await?;
     let raw = eval_label_within(
         app,
         ORDER_READER_LABEL,
@@ -2887,6 +3004,7 @@ async fn read_library_reader_page(
     if !library_walk::same_library_page(&snapshot.href, url) {
         return Err(WALK_LOGIN_NOTICE.into());
     }
+    confirm_reader_page(app, &snapshot.href, url, library_walk::same_library_page).await?;
     Ok(snapshot)
 }
 
@@ -3032,7 +3150,7 @@ async fn read_order_reader(
         return Err("ページの読み込みがタイムアウトしました".into());
     }
     let started = std::time::Instant::now();
-    loop {
+    let href = loop {
         if started.elapsed() > Duration::from_secs(20) {
             return Err("ページの読み込みがタイムアウトしました".into());
         }
@@ -3049,13 +3167,14 @@ async fn read_order_reader(
                 return Err(purchase_walk::LOGIN_NOTICE.into());
             }
             if same_orders_page(&href, url) {
-                break;
+                break href;
             }
         }
         let _ =
             tauri::async_runtime::spawn_blocking(|| std::thread::sleep(Duration::from_millis(200)))
                 .await;
-    }
+    };
+    confirm_reader_page(app, &href, url, same_orders_page).await?;
     let raw = eval_label_within(
         app,
         ORDER_READER_LABEL,
@@ -3064,6 +3183,7 @@ async fn read_order_reader(
     )
     .await?;
     let snapshot = parse_purchase_detail(&raw)?;
+    confirm_reader_page(app, &href, url, same_orders_page).await?;
     let detail = snapshot
         .detail
         .filter(|detail| detail.order_id == order_id)
@@ -3085,7 +3205,7 @@ enum DetailFill {
     Stopped,
 }
 
-pub const DETAIL_STOPPED_NOTICE: &str = "BOOTH の公開情報の確認を途中で止めました。次の「ライブラリ全取得」で続きから確認します。今すぐ分類するときは「2. 分類」の「未分類を分類」を押してください";
+pub const DETAIL_STOPPED_NOTICE: &str = "BOOTH の公開情報の確認を途中で止めました。次回の取り込みで続きから確認します。今すぐ分類するときはインポート画面の「まとめて分類」を押してください";
 
 async fn fill_public_details(
     app: &AppHandle,
@@ -3124,7 +3244,6 @@ async fn fill_public_details(
         if walk_cancel_requested() {
             return Ok(DetailFill::Cancelled);
         }
-        public_turn(pause).await;
         let current = (index as u32) + 1;
         emit_walk_progress(
             progress,
@@ -3289,6 +3408,14 @@ mod tests {
         assert!(library_page_for_import("https://www.pixiv.net/age_verification.php").is_err());
         assert!(library_page_for_import("https://accounts.booth.pm/library?r18=1").is_err());
         assert_eq!(LIBRARY_URL, "https://accounts.booth.pm/library");
+        // 出品者のサブドメインと、パスの途中に library を含むだけのページは受け付けない。
+        assert!(library_page_for_import("https://seller.booth.pm/library").is_err());
+        assert!(library_page_for_import("https://seller.booth.pm/items/1/library").is_err());
+        assert!(library_page_for_import("https://booth.pm/library").is_err());
+        assert!(library_page_for_import("https://accounts.booth.pm/items/library").is_err());
+        assert!(library_page_for_import("https://accounts.booth.pm/libraryx").is_err());
+        assert!(library_page_for_import("https://accounts.booth.pm:8443/library").is_err());
+        assert!(library_page_for_import("https://user@accounts.booth.pm/library").is_err());
     }
 
     #[test]
@@ -3387,12 +3514,9 @@ mod tests {
         assert!(inner.contains("products_needing_booth_detail"));
         assert!(!inner.contains("fetch_public_item"));
         let drain = function_body(production, "async fn drain_page_details");
-        assert!(drain.contains("public_turn(pause).await"));
         assert!(drain.contains("fetch_public_item"));
         assert!(drain.contains("with_db("));
         assert!(!drain.contains("state.db"));
-        let fill = function_body(production, "async fn fill_public_details");
-        assert!(fill.contains("public_turn(pause).await"));
         let ids = page_product_ids(&serde_json::json!([
             {"boothId": "4876459"}, {"boothId": 1234}, {"boothId": "../1"}, {"title": "x"}
         ]));
@@ -3528,6 +3652,27 @@ mod tests {
         let quoted = serde_json::to_string(&serde_json::json!(raw)).unwrap();
         let (href, _) = parse_page_read(&quoted).unwrap();
         assert_eq!(href, "https://accounts.booth.pm/library");
+    }
+
+    /// ページが返す `error` はページ側が決める文字列なので、記録にも画面にも出さない。
+    #[test]
+    fn page_reported_errors_become_fixed_wording() {
+        let secret = "token=abc /Users/someone/secret R18本文";
+        let failed = serde_json::json!({ "ok": false, "error": secret }).to_string();
+        assert_eq!(parse_page_read(&failed).unwrap_err(), PAGE_UNREADABLE);
+        assert_eq!(parse_walk_snapshot(&failed).unwrap_err(), PAGE_UNREADABLE);
+        assert_eq!(parse_purchase_list(&failed).unwrap_err(), PAGE_UNREADABLE);
+        assert_eq!(parse_purchase_detail(&failed).unwrap_err(), PAGE_UNREADABLE);
+        let source = include_str!("browser.rs");
+        let production = &source[..source.find("#[cfg(test)]").unwrap()];
+        for name in [
+            "pub fn parse_page_read",
+            "fn parse_walk_snapshot",
+            "fn purchase_eval",
+        ] {
+            let body = bounded_function(production, name);
+            assert!(!body.contains("get(\"error\")"), "{name}");
+        }
     }
 
     #[test]
@@ -3696,26 +3841,94 @@ mod tests {
     #[test]
     fn a_walk_reads_a_page_only_when_the_tab_is_really_on_booth() {
         let library = "https://accounts.booth.pm/library?page=2";
+        let target = library_walk::library_walk_url(WalkSection::Library, 2).unwrap();
+        let same = same_library_page as fn(&str, &Url) -> bool;
         let on_booth = Url::parse("https://accounts.booth.pm/library?page=2").unwrap();
-        assert!(native_page_matches(Some(&on_booth), library));
+        assert!(native_page_check(Some(&on_booth), library, &target, same).is_ok());
         // The page says BOOTH, the tab is somewhere else.
         let elsewhere = Url::parse("https://example.test/library?page=2").unwrap();
-        assert!(!native_page_matches(Some(&elsewhere), library));
+        assert!(native_page_check(Some(&elsewhere), library, &target, same).is_err());
         let lookalike = Url::parse("https://accounts.booth.pm.example.test/library").unwrap();
-        assert!(!native_page_matches(
-            Some(&lookalike),
-            "https://accounts.booth.pm.example.test/library"
-        ));
+        assert!(
+            native_page_check(
+                Some(&lookalike),
+                "https://accounts.booth.pm.example.test/library",
+                &target,
+                same
+            )
+            .is_err()
+        );
         let other_booth = Url::parse("https://booth.pm/ja").unwrap();
-        assert!(!native_page_matches(Some(&other_booth), library));
+        assert!(native_page_check(Some(&other_booth), library, &target, same).is_err());
+        // A seller subdomain with the same path and a page that claims to be the library.
+        let seller = Url::parse("https://seller.booth.pm/library?page=2").unwrap();
+        assert!(native_page_check(Some(&seller), library, &target, same).is_err());
+        assert!(
+            native_page_check(
+                Some(&seller),
+                "https://seller.booth.pm/library?page=2",
+                &target,
+                same
+            )
+            .is_err()
+        );
+        // The right host on another page (or another page number) is not the page asked for.
+        let other_page = Url::parse("https://accounts.booth.pm/library?page=3").unwrap();
+        assert!(native_page_check(Some(&other_page), library, &target, same).is_err());
+        let settings = Url::parse("https://accounts.booth.pm/settings").unwrap();
+        assert!(native_page_check(Some(&settings), library, &target, same).is_err());
         let plain = Url::parse("http://accounts.booth.pm/library").unwrap();
-        assert!(!native_page_matches(
-            Some(&plain),
-            "http://accounts.booth.pm/library"
-        ));
-        assert!(!native_page_matches(Some(&on_booth), "not a url"));
-        // An address that cannot be read does not stop the walk.
-        assert!(native_page_matches(None, library));
+        assert!(
+            native_page_check(
+                Some(&plain),
+                "http://accounts.booth.pm/library",
+                &target,
+                same
+            )
+            .is_err()
+        );
+        assert!(native_page_check(Some(&on_booth), "not a url", &target, same).is_err());
+        // An address that cannot be read is not confirmed (fail closed), with its own message.
+        assert_eq!(
+            native_page_check(None, library, &target, same).unwrap_err(),
+            NATIVE_URL_UNREAD
+        );
+        // Order details: the exact order asked for, on accounts.booth.pm.
+        let order = purchase_walk::order_detail_url("90221765").unwrap();
+        let orders = same_orders_page as fn(&str, &Url) -> bool;
+        let detail = "https://accounts.booth.pm/orders/90221765";
+        let on_order = Url::parse(detail).unwrap();
+        assert!(native_page_check(Some(&on_order), detail, &order, orders).is_ok());
+        let other_order = Url::parse("https://accounts.booth.pm/orders/11111111").unwrap();
+        assert!(native_page_check(Some(&other_order), detail, &order, orders).is_err());
+        let seller_order = Url::parse("https://seller.booth.pm/orders/90221765").unwrap();
+        assert!(native_page_check(Some(&seller_order), detail, &order, orders).is_err());
+    }
+
+    /// The hidden reader is judged by its real address, not only by what its page script reports.
+    #[test]
+    fn the_order_reader_confirms_the_native_address_before_trusting_the_page() {
+        let source = include_str!("browser.rs");
+        let production = &source[..source.find("#[cfg(test)]").unwrap()];
+        for (name, script) in [
+            ("async fn read_library_reader_page", "walk_page_script()"),
+            ("async fn read_order_reader", "purchase_detail_script()"),
+        ] {
+            let body = bounded_function(production, name);
+            let confirm = body
+                .find("confirm_reader_page(")
+                .unwrap_or_else(|| panic!("{name} confirms the native address"));
+            assert!(confirm < body.find(script).unwrap(), "{name}");
+            // Confirmed again after the read, before anything is stored or returned.
+            assert!(body.rfind("confirm_reader_page(").unwrap() > body.find(script).unwrap());
+        }
+        let order = bounded_function(production, "async fn read_order_reader");
+        assert!(order.rfind("confirm_reader_page(").unwrap() < order.find("apply_detail").unwrap());
+        let confirm = bounded_function(production, "async fn confirm_native_page");
+        assert!(confirm.contains("native_page_check"));
+        let check = bounded_function(production, "fn native_page_check");
+        assert!(check.contains("NATIVE_URL_UNREAD"));
+        assert!(!check.contains("return Ok(())"));
     }
 
     #[test]
@@ -4258,7 +4471,7 @@ mod tests {
         assert_eq!(parsed.total_yen, Some(350));
         assert_eq!(parsed.items[0].booth_id, "9081346");
         let failed = serde_json::json!({ "ok": false, "error": "読めません" }).to_string();
-        assert_eq!(parse_purchase_detail(&failed).unwrap_err(), "読めません");
+        assert_eq!(parse_purchase_detail(&failed).unwrap_err(), PAGE_UNREADABLE);
         let missing = serde_json::json!({ "ok": true, "href": "https://accounts.booth.pm/orders/1", "detail": null, "hasContainer": false }).to_string();
         let missing_snapshot = parse_purchase_detail(&missing).unwrap();
         assert!(missing_snapshot.detail.is_none());
@@ -4309,6 +4522,22 @@ mod tests {
             register < read_later,
             "ファイル一覧は商品を登録してから読む"
         );
+    }
+
+    /// 注文の詳細を読んだあと、間隔をあけずにライブラリを開かない。
+    #[test]
+    fn the_library_is_read_an_interval_after_the_order_detail() {
+        let source = include_str!("browser.rs");
+        let production = &source[..source.find("#[cfg(test)]").unwrap()];
+        let later = function_body(production, "pub(crate) fn read_order_later");
+        let detail = later.find("read_order_in_background(").unwrap();
+        let pause = later.find("order_then_library_pause(").unwrap();
+        let sleep = later.find("std::thread::sleep(pause)").unwrap();
+        let library = later.find("read_purchased_files(").unwrap();
+        assert!(detail < pause && pause < sleep && sleep < library);
+        let interval = bounded_function(production, "async fn order_then_library_pause");
+        assert!(interval.contains("booth_page_interval_ms"));
+        assert!(interval.contains("with_db("));
     }
 
     #[test]

@@ -120,7 +120,7 @@ if (typeof document !== "undefined" && typeof document.addEventListener === "fun
 }
 
 function showConnection(result, stored) {
-  const status = shared.connectionState(result === undefined ? undefined : result?.status ?? null, Boolean(stored.pairingToken));
+  const status = shared.connectionState(result === undefined ? undefined : result?.status ?? null, shared.isPaired(stored));
   $("#link-chip").textContent = status.label;
   $("#link-chip").className = status.tone ? `chip ${status.tone}` : "chip";
   const seen = stored.lastConnection?.at && stored.lastConnection.status >= 200 && stored.lastConnection.status < 300
@@ -132,7 +132,9 @@ function showConnection(result, stored) {
 
 async function load() {
   const stored = await chrome.storage.local.get({ ...shared.DEFAULTS, lastConnection: null });
+  // 接続鍵を受け取ったあとはコードを持たない。入力し直すと、そのコードで接続し直す。
   tokenInput.value = stored.pairingToken ? shared.displayToken(stored.pairingToken) : "";
+  tokenInput.placeholder = stored.extensionKey ? "接続済み" : "XXXX-XXXX";
   intervalInput.value = String(policy.normalizeIntervalMs(stored.boothIntervalMs));
   $("#auto-purchase").checked = stored.autoPurchase !== false;
   $("#route-downloads").checked = stored.routeDownloads === true;
@@ -151,7 +153,7 @@ async function checkConnection() {
 $("#save-token").addEventListener("click", async (event) => {
   // await のあとは event.currentTarget が null になるので、先に取っておく（カード直下に結果を出すため）。
   const source = event.currentTarget;
-  await chrome.storage.local.set({ pairingToken: shared.displayToken(tokenInput.value) });
+  await chrome.storage.local.set({ pairingToken: shared.displayToken(tokenInput.value), extensionKey: "", connectionId: "" });
   say("");
   const status = await checkConnection();
   say(status.reachable ? "ペアリングコードを保存し、VRCLibMan に接続しました" : status.message || "接続を確かめられませんでした", status.reachable ? "good" : "warn", source);

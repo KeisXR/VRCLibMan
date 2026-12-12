@@ -72,7 +72,7 @@ export function UnityBridgeSettings({ onNotify, onFail }: { onNotify: (message: 
           <SettingRow
             id="settings-unity-bridge-folder"
             label="エディタ拡張のフォルダ"
-            help={`ALCOM の「ユーザーパッケージ」にこのフォルダを追加し、プロジェクトへ「VRCLibMan」（${status.version}）を入れてください。`}
+            help={`「プロジェクト」画面のメニューから直接追加できます（まとめて追加も可）。ALCOM で手動追加するときはこのフォルダを指定します（v${status.version}）。`}
             note={status.folder}
           >
             <button className="button secondary" type="button" onClick={() => void revealInFolder(status.folder).catch((err: unknown) => onFail(errorText(err)))}>フォルダを表示</button>
@@ -106,10 +106,10 @@ export function UnityBridgeSettings({ onNotify, onFail }: { onNotify: (message: 
         </SettingRow>
         <details className="settings-details" id="settings-unity-bridge-about">
           <summary>Unity の窓でできること</summary>
-          <p>入っている商品と、版や改変の知らせ、結び付けたアバターに対応していてまだ入っていない商品を並べます。判定はこのアプリの「プロジェクト」と同じです。</p>
-          <p>「サムネを撮影」を押すと、いまのシーンをプロジェクト一覧のサムネイル（4:3）としてこのアプリへ送れます。</p>
-          <p>「取り込む…」で手元のファイルの中のパッケージを選ぶと、足りないシェーダーやツールを確かめてから、Unity の Import 画面を開きます。取り込むかどうかは Import 画面で決めます。このアプリはプロジェクトのフォルダに書き込みません。</p>
-          <p>ダウンロードはこのアプリで行います。ブラウザやほかのアプリのページからは使えません。</p>
+          <p>入っている商品と版・改変の知らせ、結び付けたアバターの未導入アセットを Unity 内で確認できます。</p>
+          <p>「サムネイルを撮影」を押すと、いまのシーンをプロジェクト一覧のサムネイル（4:3）として送れます。</p>
+          <p>「取り込む…」でパッケージを選ぶと、足りないシェーダーやツールを確認してから Unity の Import 画面を開きます。実際の取り込みは Import 画面で判断できます。</p>
+          <p>ファイルのダウンロードは VRCLibMan 本体で行います（ブラウザや他アプリからは使えません）。</p>
         </details>
       </div>}
     </>

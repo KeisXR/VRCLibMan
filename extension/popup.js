@@ -41,7 +41,7 @@ function send(message) {
 }
 
 function hasToken() {
-  return Boolean(state.stored.pairingToken);
+  return shared.isPaired(state.stored);
 }
 
 function link() {
@@ -198,8 +198,10 @@ function pairingCard() {
     onSave: async (raw) => {
       const value = shared.displayToken(raw);
       state.pairingDraft = null;
-      await chrome.storage.local.set({ pairingToken: value });
-      state.stored.pairingToken = value;
+      // 入力し直したコードで接続し直す。前の接続鍵は捨て、サービスワーカーが新しいコードを鍵に替える。
+      const pairing = { pairingToken: value, extensionKey: "", connectionId: "" };
+      await chrome.storage.local.set(pairing);
+      Object.assign(state.stored, pairing);
       state.connection = undefined;
       say("");
       await refreshConnection();
@@ -253,7 +255,7 @@ function jsonButton() {
     on: {
       click: async () => {
         const result = await send({ type: "save-page-json", tabId: state.tab.id });
-        say(result?.ok ? `商品 ${result.count} 件の情報をファイルに保存しました。アプリのインポート画面へドロップしてください` : result?.error, result?.ok ? "good" : "warn");
+        say(result?.ok ? `商品 ${result.count} 件の情報をファイルに保存しました。アプリのインポート画面（「管理・詳細」タブの「JSON ファイルから読み込む」）へドロップしてください` : result?.error, result?.ok ? "good" : "warn");
       },
     },
   });

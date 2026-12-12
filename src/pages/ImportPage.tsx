@@ -1,20 +1,26 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ExistingImportPreview } from "../api";
 import {
   api,
+  assetUpdates,
   chooseFolder,
   isTauri,
   listenProgress,
+  openExternal,
   saveLibraryAndScan,
 } from "../api";
 import { useShell } from "../App";
 import { activeJob } from "../progress";
 import type {
+  AssetUpdateStatus,
+  BoothAccount,
   ExtractReport,
   ImportReport,
-  StagedDownload,
   IntegrationStatus,
   JobProgress,
+  LibraryStats,
+  LibraryWalkReport,
+  StagedDownload,
 } from "../types";
 import { ProgressTrack, errorText } from "../ui";
 import { formatBytes } from "../media";
@@ -25,32 +31,99 @@ import { SettingsLink } from "../components/SettingsLink";
 import { ProductExclusions, type ManagedProductFilter } from "../components/ProductExclusions";
 import { scrollToAnchor } from "../anchorScroll";
 import { UnlinkedFiles } from "../components/UnlinkedFiles";
-import { ExtensionInstructions } from "../components/BoothImportSettings";
-import { BuiltinBrowserImport } from "../components/BuiltinBrowserControls";
+import { ExtensionInstructions, LIBRARY_URL } from "../components/BoothImportSettings";
 import { confirmAction } from "../confirm";
+import {
+  importTargetTab,
+  resolveImportViewMode,
+  walkResultSummary,
+  type ImportTab,
+  type ImportViewMode,
+} from "../importFlow";
+import { consumePendingImportTarget, subscribeImportTarget } from "../importNav";
 
 function extractNotice(result: ExtractReport): string {
   const head = result.cancelled ? "分類を中止しました" : `${result.processed} 件を分類しました`;
   return `${head}。カテゴリとタグで ${result.boothSettled} 件、タイトルと説明で ${result.ruleFilled} 件`;
 }
 
-function StaleReclassifyRow({ busy, onExtract }: { busy: boolean; onExtract: () => void }) {
-  const { revision } = useShell();
-  const [count, setCount] = useState(0);
-  useEffect(() => {
-    void api.classificationStatus().then((status) => setCount(status.staleCount)).catch(() => setCount(0));
-  }, [revision]);
-  if (count === 0) return null;
-  return (
-    <SettingRow
-      label={`古い分類 ${count} 件`}
-      help="分類ルールの更新後、過去の分類結果を見直すときに使います。"
-    >
-      <button className="button primary" type="button" disabled={busy} onClick={onExtract}>
-        古い分類を再分類（{count}件）
-      </button>
-    </SettingRow>
+function formatReceiptTime(value?: string | null): string | null {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString("ja-JP");
+}
+
+function latestReceiptTime(integration: IntegrationStatus | null): string | null {
+  const times = [integration?.browserImport?.at, integration?.extensionImport?.at].filter(
+    (value): value is string => Boolean(value),
   );
+  if (times.length === 0) return null;
+  const latest = times.reduce((left, right) => (right > left ? right : left));
+  return formatReceiptTime(latest);
+}
+
+/**
+ * シェルが持つアセット更新の状態・確認実行を優先して使い、単体テスト等で未提供のときだけ
+ * この画面内で `assetUpdates` を直接読む。
+ */
+function useImportAssetUpdate() {
+  const shell = useShell();
+  const [localStatus, setLocalStatus] = useState<AssetUpdateStatus | null>(null);
+  const [localChecking, setLocalChecking] = useState(false);
+  const mounted = useRef(true);
+  const managedByShell = Boolean(shell.assetUpdate);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (managedByShell) return;
+    let alive = true;
+    void assetUpdates.status().then(
+      (next) => {
+        if (alive) setLocalStatus(next);
+      },
+      () => undefined,
+    );
+    return () => {
+      alive = false;
+    };
+  }, [managedByShell, shell.revision]);
+
+  const localRun = useCallback(async () => {
+    if (localChecking || localStatus?.running) return;
+    setLocalChecking(true);
+    try {
+      const next = await assetUpdates.check();
+      if (mounted.current) setLocalStatus(next);
+      const changed = next.rows.filter((row) => row.enabled && row.changes.length > 0).length;
+      if (changed > 0) shell.notify(`確認が完了しました。${changed} 件のアセットに更新候補があります`);
+      else shell.notify("確認が完了しました。新しい更新はありません");
+    } catch (err) {
+      if (mounted.current) shell.fail(errorText(err));
+    } finally {
+      if (mounted.current) setLocalChecking(false);
+    }
+  }, [localChecking, localStatus?.running, shell]);
+
+  if (shell.assetUpdate) return shell.assetUpdate;
+  return {
+    status: localStatus,
+    running: localChecking || Boolean(localStatus?.running),
+    run: localRun,
+    refresh: () => {
+      void assetUpdates.status().then(
+        (next) => {
+          if (mounted.current) setLocalStatus(next);
+        },
+        () => undefined,
+      );
+    },
+  };
 }
 
 type ExistingStatusFilter = "all" | "matched" | "review" | "unmatched" | "registered";
@@ -63,6 +136,238 @@ const EXISTING_STATUS_FILTERS: readonly { value: ExistingStatusFilter; label: st
   { value: "registered", label: "登録済み" },
 ];
 
+function ExistingImportPanel({
+  existingRoot,
+  existingPreview,
+  selectedExisting,
+  setSelectedExisting,
+  existingCopy,
+  setExistingCopy,
+  existingFilter,
+  setExistingFilter,
+  existingLimit,
+  setExistingLimit,
+  libraryFolder,
+  busy,
+  onRegister,
+  onClose,
+}: {
+  existingRoot: string;
+  existingPreview: ExistingImportPreview;
+  selectedExisting: Record<string, number>;
+  setSelectedExisting: React.Dispatch<React.SetStateAction<Record<string, number>>>;
+  existingCopy: boolean;
+  setExistingCopy: (copy: boolean) => void;
+  existingFilter: ExistingStatusFilter;
+  setExistingFilter: (filter: ExistingStatusFilter) => void;
+  existingLimit: number;
+  setExistingLimit: React.Dispatch<React.SetStateAction<number>>;
+  libraryFolder: string;
+  busy: boolean;
+  onRegister: () => void;
+  onClose: () => void;
+}) {
+  const existingCounts = useMemo(() => {
+    const counts: Record<ExistingStatusFilter, number> = {
+      all: 0,
+      matched: 0,
+      review: 0,
+      unmatched: 0,
+      registered: 0,
+    };
+    counts.all = existingPreview.entries.length;
+    for (const entry of existingPreview.entries) {
+      if (entry.status === "matched") counts.matched += 1;
+      else if (entry.status === "review") counts.review += 1;
+      else if (entry.status === "registered") counts.registered += 1;
+      else counts.unmatched += 1;
+    }
+    return counts;
+  }, [existingPreview]);
+
+  const filteredExisting = useMemo(() => {
+    if (existingFilter === "all") return existingPreview.entries;
+    return existingPreview.entries.filter((entry) => {
+      if (existingFilter === "unmatched") {
+        return entry.status !== "matched" && entry.status !== "review" && entry.status !== "registered";
+      }
+      return entry.status === existingFilter;
+    });
+  }, [existingPreview, existingFilter]);
+
+  // 一括選択は照合で一致した行だけが対象（要確認の行は利用者が候補を選ぶ）。描画していない行にも効くので件数を出す。
+  const bulkSelectedExisting = useMemo(
+    () => selectMatchedExisting(existingPreview.entries, filteredExisting, selectedExisting),
+    [existingPreview, filteredExisting, selectedExisting],
+  );
+  const bulkSelectCount = Object.keys(bulkSelectedExisting).length - Object.keys(selectedExisting).length;
+  const filteredSelectedCount = filteredExisting.filter((entry) => selectedExisting[entry.path] != null).length;
+
+  function selectAllFilteredExisting() {
+    setSelectedExisting((prev) => selectMatchedExisting(existingPreview.entries, filteredExisting, prev));
+  }
+
+  function clearFilteredExisting() {
+    setSelectedExisting((prev) => {
+      const next = { ...prev };
+      for (const entry of filteredExisting) delete next[entry.path];
+      return next;
+    });
+  }
+
+  return (
+    <div className="import-subpanel existing-preview-panel">
+      <div className="import-preview-head">
+        <h3>照合結果</h3>
+        <button className="button secondary" type="button" disabled={busy} onClick={onClose}>
+          閉じる
+        </button>
+      </div>
+      <p className="meta">
+        {existingRoot} ・{existingPreview.entries.length} 件 {existingPreview.truncated && "（上限に達したため途中です）"}
+      </p>
+      <p>
+        配布ファイル名・サイズで照合しました。要確認のファイルは商品を選択してください。バージョン表記は保持し、ブラウザの連番だけを補助的に除いています。
+      </p>
+      {existingPreview.entries.length === 0 ? (
+        <p>対象ファイルはありません。商品・ファイル情報を先にBOOTHから読み込んでください。</p>
+      ) : (
+        <>
+          <div className="existing-preview-toolbar">
+            <div className="existing-status-filters" role="group" aria-label="照合結果で絞り込む">
+              {EXISTING_STATUS_FILTERS.map((item) => (
+                <button
+                  key={item.value}
+                  type="button"
+                  className={existingFilter === item.value ? "tab active" : "tab"}
+                  aria-pressed={existingFilter === item.value}
+                  onClick={() => {
+                    setExistingFilter(item.value);
+                    setExistingLimit(50);
+                  }}
+                >
+                  {item.label} <span className="tab-count">{existingCounts[item.value]}</span>
+                </button>
+              ))}
+            </div>
+            <div className="row-actions existing-bulk-actions">
+              <button
+                type="button"
+                className="button secondary"
+                disabled={busy || bulkSelectCount === 0}
+                onClick={selectAllFilteredExisting}
+              >
+                一致したファイルを選択（{bulkSelectCount}件）
+              </button>
+              <button
+                type="button"
+                className="button secondary"
+                disabled={busy || filteredSelectedCount === 0}
+                onClick={clearFilteredExisting}
+              >
+                {existingFilter === "all" ? "選択を解除" : "絞り込んだファイルの選択を解除"}（{filteredSelectedCount}件）
+              </button>
+            </div>
+          </div>
+          {filteredExisting.length === 0 && <p className="meta">該当するファイルはありません。</p>}
+          <ul className="file-list">
+            {filteredExisting.slice(0, existingLimit).map((entry) => (
+              <li key={entry.path}>
+                <div>
+                  <strong>{entry.filename}</strong> —{" "}
+                  {entry.status === "matched"
+                    ? "一致"
+                    : entry.status === "registered"
+                      ? "登録済み"
+                      : entry.status === "review"
+                        ? "要確認"
+                        : "候補なし"}
+                  <p className="meta">
+                    {entry.path} ・<span title={`${entry.size.toLocaleString()} バイト`}>{formatBytes(entry.size)}</span>
+                  </p>
+                  {entry.choices.length > 0 && (
+                    <select className="select-control"
+                      aria-label={`${entry.filename} の商品`}
+                      disabled={busy}
+                      value={selectedExisting[entry.path] ?? -1}
+                      onChange={(event) =>
+                        setSelectedExisting((prev) => {
+                          const next = { ...prev };
+                          const value = Number(event.target.value);
+                          if (value < 0) delete next[entry.path];
+                          else next[entry.path] = value;
+                          return next;
+                        })
+                      }
+                    >
+                      <option value={-1}>取り込まない</option>
+                      {entry.choices.map((c, i) => (
+                        <option
+                          key={i}
+                          value={i}
+                          disabled={c.registered || (c.sizeBytes != null && c.sizeBytes !== entry.size)}
+                        >
+                          {c.title} / {c.variation || "通常"} / {c.filename}
+                          {c.registered
+                            ? "（登録済み）"
+                            : c.sizeBytes != null && c.sizeBytes !== entry.size
+                              ? "（サイズ不一致）"
+                              : ""}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+          {existingLimit < filteredExisting.length && (
+            <div className="exclusion-more">
+              <button
+                className="button secondary"
+                type="button"
+                onClick={() => setExistingLimit((n) => n + 50)}
+              >
+                さらに表示（残り {filteredExisting.length - existingLimit} 件）
+              </button>
+            </div>
+          )}
+        </>
+      )}
+      <label className="field">
+        <span>取り込み方法</span>
+        <select
+          value={existingCopy ? "copy" : "register"}
+          disabled={busy}
+          onChange={(e) => setExistingCopy(e.target.value === "copy")}
+        >
+          <option value="register">元の場所のまま登録</option>
+          <option value="copy" disabled={!libraryFolder}>
+            ライブラリへコピー（元のファイルを残す）
+          </option>
+        </select>
+      </label>
+      {!libraryFolder && (
+        <p className="meta">「ライブラリへコピー」を選ぶには、ライブラリのフォルダを設定してください。</p>
+      )}
+      {existingCopy && <p className="note-strong">コピー先: {libraryFolder}。同名ファイルは上書きしません。</p>}
+      <div className="row-actions">
+        <button
+          className="button primary"
+          type="button"
+          disabled={busy || Object.keys(selectedExisting).length === 0}
+          onClick={onRegister}
+        >
+          {busy ? "取り込み中…" : `選択した ${Object.keys(selectedExisting).length} 件を取り込む`}
+        </button>
+        <button className="button secondary" type="button" disabled={busy} onClick={onClose}>
+          閉じる
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function ImportPage({
   focusBoothId,
   focusRequest = 0,
@@ -71,7 +376,13 @@ export function ImportPage({
   /** 同じ `focusBoothId` でもう一度開くよう頼まれるたびに変わる値（拡張の「アプリで開く」の押し直し）。 */
   focusRequest?: number;
 } = {}) {
-  const { revision, refresh, notify, fail, builtinBrowser, progressBoard } = useShell();
+  const { revision, refresh, notify, fail, builtinBrowser, progressBoard, refreshAccount } = useShell();
+  const assetUpdate = useImportAssetUpdate();
+
+  const [stats, setStats] = useState<LibraryStats | null>(null);
+  const [staleCount, setStaleCount] = useState(0);
+  const [classificationLoaded, setClassificationLoaded] = useState(false);
+  const [pendingTarget, setPendingTarget] = useState<string | null>(null);
   const [libraryFolder, setLibraryFolder] = useState("");
   const [existingRoot, setExistingRoot] = useState("");
   const [existingPreview, setExistingPreview] = useState<ExistingImportPreview | null>(null);
@@ -84,27 +395,127 @@ export function ImportPage({
   const [report, setReport] = useState<ImportReport | null>(null);
   const [busy, setBusy] = useState(false);
   const [freeUrl, setFreeUrl] = useState("");
-  const [integration, setIntegration] = useState<IntegrationStatus | null>(
-    null,
-  );
-  const [unextracted, setUnextracted] = useState<number | null>(null);
-  const [progress, setProgress] = useState<JobProgress | null>(null);
+  const [freeUrlOpen, setFreeUrlOpen] = useState(false);
+  const [confirmFullOpen, setConfirmFullOpen] = useState(false);
+  const [integration, setIntegration] = useState<IntegrationStatus | null>(null);
+  const [boothAccount, setBoothAccount] = useState<BoothAccount | null>(null);
+  const [extractProgress, setExtractProgress] = useState<JobProgress | null>(null);
+  const [walkProgress, setWalkProgress] = useState<JobProgress | null>(null);
+  const [walking, setWalking] = useState(false);
+  const [walkReport, setWalkReport] = useState<LibraryWalkReport | null>(null);
   const [extracting, setExtracting] = useState(false);
   const [extractStats, setExtractStats] = useState<{ boothSettled: number; ruleFilled: number } | null>(null);
   const [receiverStatus, setReceiverStatus] = useState("確認中");
   const [pairingCode, setPairingCode] = useState("");
   const [codeCopied, setCodeCopied] = useState(0);
+  const [staged, setStaged] = useState<StagedDownload[]>([]);
+
+  // 初回 / 更新メニューの切替とタブ・開閉状態
+  const [viewOverride, setViewOverride] = useState<ImportViewMode | null>(null);
+  const [stickyFirst, setStickyFirst] = useState(false);
+  const [openStep, setOpenStep] = useState<0 | 1 | 2>(1);
+  const [tab, setTab] = useState<ImportTab>("main");
   const [manageOpen, setManageOpen] = useState(false);
+  const [manageFilter, setManageFilter] = useState<ManagedProductFilter>("all");
+  const [reclassifyOpen, setReclassifyOpen] = useState(false);
+  const [jsonOpen, setJsonOpen] = useState(false);
+  const [extHelpOpen, setExtHelpOpen] = useState(false);
+
+  const unextracted = stats?.unextracted ?? null;
+  const productsCount = stats?.products ?? null;
+
+  const boardExtract = activeJob(progressBoard, "extract");
+  const extractRunning =
+    extracting ||
+    boardExtract !== null ||
+    (extractProgress !== null && (extractProgress.state ?? "running") === "running");
+  const activeExtractProgress = boardExtract ?? extractProgress;
+
+  const boardWalk = activeJob(progressBoard, "browser-library");
+  const walkRunning =
+    walking ||
+    boardWalk !== null ||
+    (walkProgress !== null && (walkProgress.state ?? "running") === "running");
+  const activeWalkProgress = boardWalk ?? walkProgress;
+
+  useEffect(() => {
+    if (productsCount === 0 && !focusBoothId && viewOverride === null) {
+      setStickyFirst(true);
+    }
+  }, [productsCount, focusBoothId, viewOverride]);
+
+  const viewMode = resolveImportViewMode({
+    override: viewOverride,
+    stickyFirst,
+    products: productsCount,
+    focusBoothId,
+  });
 
   useEffect(() => {
     if (!codeCopied) return;
     const timer = window.setTimeout(() => setCodeCopied(0), NOTICE_DURATION_MS);
     return () => window.clearTimeout(timer);
   }, [codeCopied]);
-  const [manageFilter, setManageFilter] = useState<ManagedProductFilter>("all");
 
-  /** 「2. 分類」から、商品の管理を未分類の商品だけにして開く。 */
+  // 全体検索や他画面のアンカーリンクから飛んできたとき、該当タブ・セクションを開く。
+  // 統計・分類状態の読み込み前に届いた動的ターゲット（分類・BOOTH）は読み込み後に確定する。
+  const applyJumpTarget = useCallback(
+    (target: string) => {
+      if (target === "import-booth") {
+        if (stats === null) {
+          setPendingTarget(target);
+          return;
+        }
+        if (stats.products === 0) {
+          setViewOverride(null);
+          setStickyFirst(true);
+          setOpenStep(1);
+          return;
+        }
+      }
+      if (target === "import-classification" && (stats === null || !classificationLoaded)) {
+        setPendingTarget(target);
+        return;
+      }
+      const nextTab = importTargetTab(target);
+      const hasWork = (unextracted ?? 0) > 0 || staleCount > 0 || extractRunning;
+      const resolvedTab: ImportTab = nextTab ?? (hasWork ? "main" : "manage");
+      setViewOverride("repeat");
+      setStickyFirst(false);
+      setTab(resolvedTab);
+      if (target === "import-exclusions" || target === "import-manage") setManageOpen(true);
+      if (target === "import-reclassify-all" || (target === "import-classification" && !hasWork)) {
+        setReclassifyOpen(true);
+      }
+      if (target === "import-json") setJsonOpen(true);
+      if (target === "import-extension-help") setExtHelpOpen(true);
+      if (target === "import-free-product") setFreeUrlOpen(true);
+    },
+    [stats, classificationLoaded, unextracted, staleCount, extractRunning],
+  );
+
+  useEffect(() => {
+    const pending = consumePendingImportTarget();
+    if (pending) applyJumpTarget(pending);
+    return subscribeImportTarget(applyJumpTarget);
+  }, [applyJumpTarget]);
+
+  useEffect(() => {
+    if (!pendingTarget || stats === null) return;
+    if (pendingTarget === "import-classification" && !classificationLoaded) return;
+    const target = pendingTarget;
+    setPendingTarget(null);
+    applyJumpTarget(target);
+    if (target !== "import-booth" || stats.products > 0) {
+      scrollToAnchor(target);
+    }
+  }, [pendingTarget, stats, classificationLoaded, applyJumpTarget]);
+
+  /** 残作業・未分類の商品の編集を「管理・詳細」タブで開く。 */
   function showUnclassified() {
+    setViewOverride("repeat");
+    setStickyFirst(false);
+    setTab("manage");
     setManageFilter("uncategorized");
     setManageOpen(true);
     scrollToAnchor("import-exclusions", { smooth: true });
@@ -112,11 +523,13 @@ export function ImportPage({
 
   useEffect(() => {
     if (!focusBoothId) return;
+    setViewOverride("repeat");
+    setStickyFirst(false);
+    setTab("manage");
     setManageFilter("all");
     setManageOpen(true);
     scrollToAnchor("import-exclusions", { smooth: true });
   }, [focusBoothId, focusRequest]);
-  const [staged, setStaged] = useState<StagedDownload[]>([]);
 
   useEffect(() => {
     let cancelled = false;
@@ -125,21 +538,45 @@ export function ImportPage({
       api.stats(),
       api.extensionLink(),
     ]).then(
-      ([next, stats, link]) => {
+      ([next, statsValue, link]) => {
         if (cancelled) return;
         setIntegration(next);
-        setUnextracted(stats.unextracted);
+        setStats(statsValue);
         setPairingCode(link.token);
         setReceiverStatus(
           !link.listening
             ? link.error || "受信できません"
             : next.paired
               ? "ペアリング済み"
-              : "ペアリングすると、拡張機能から商品情報を送れます",
+              : "未接続（ペアリングすると拡張機能から送れます）",
         );
+        if (next.mode !== "extension") {
+          void api.boothAccount().then(
+            (account) => {
+              if (!cancelled) setBoothAccount(account);
+            },
+            () => undefined,
+          );
+        } else {
+          setBoothAccount(null);
+        }
       },
       (err: unknown) => {
         if (!cancelled) fail(errorText(err));
+      },
+    );
+    api.classificationStatus().then(
+      (status) => {
+        if (!cancelled) {
+          setStaleCount(status.staleCount);
+          setClassificationLoaded(true);
+        }
+      },
+      () => {
+        if (!cancelled) {
+          setStaleCount(0);
+          setClassificationLoaded(true);
+        }
       },
     );
     api.settings().then(
@@ -167,7 +604,9 @@ export function ImportPage({
     let alive = true;
     let stop = () => {};
     void listenProgress((next) => {
-      if (alive && next.job === "extract") setProgress(next);
+      if (!alive) return;
+      if (next.job === "extract") setExtractProgress(next);
+      if (next.job === "browser-library") setWalkProgress(next);
     }).then((unlisten) => {
       if (!alive) unlisten();
       else stop = unlisten;
@@ -177,6 +616,43 @@ export function ImportPage({
       stop();
     };
   }, []);
+
+  async function walk(incremental: boolean) {
+    setWalking(true);
+    setBusy(true);
+    setWalkReport(null);
+    setWalkProgress(null);
+    setConfirmFullOpen(false);
+    try {
+      const result = await api.importBoothLibrary(incremental);
+      setWalkReport(result);
+      const message = walkResultSummary(result);
+      if (result.notice) fail(message);
+      else notify(message);
+      if (!incremental && !result.cancelled && !result.notice && result.products + result.inserted + result.updated > 0) {
+        setOpenStep(2);
+      }
+      refresh();
+      refreshAccount();
+    } catch (err) {
+      fail(errorText(err));
+    } finally {
+      setBusy(false);
+      setWalking(false);
+      setWalkProgress(null);
+    }
+  }
+
+  async function runBrowserAction(action: () => Promise<void>) {
+    setBusy(true);
+    try {
+      await action();
+    } catch (err) {
+      fail(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function importText(json: string) {
     setBusy(true);
@@ -197,7 +673,7 @@ export function ImportPage({
     } finally {
       setBusy(false);
       setExtracting(false);
-      setProgress(null);
+      setExtractProgress(null);
     }
   }
 
@@ -225,63 +701,19 @@ export function ImportPage({
         const c = e.choices[0];
         if (e.status !== "matched" || !c) continue;
         const key = JSON.stringify([c.boothId, c.variation, c.filename]);
-        if (!targets.has(key)) { chosen[e.path] = 0; targets.add(key); }
+        if (!targets.has(key)) {
+          chosen[e.path] = 0;
+          targets.add(key);
+        }
       }
       setSelectedExisting(chosen);
       setExistingFilter("all");
       setExistingLimit(50);
-    } catch (err) { fail(errorText(err)); } finally { setBusy(false); }
-  }
-
-  const existingCounts = useMemo(() => {
-    const counts: Record<ExistingStatusFilter, number> = {
-      all: 0,
-      matched: 0,
-      review: 0,
-      unmatched: 0,
-      registered: 0,
-    };
-    if (!existingPreview) return counts;
-    counts.all = existingPreview.entries.length;
-    for (const entry of existingPreview.entries) {
-      if (entry.status === "matched") counts.matched += 1;
-      else if (entry.status === "review") counts.review += 1;
-      else if (entry.status === "registered") counts.registered += 1;
-      else counts.unmatched += 1;
+    } catch (err) {
+      fail(errorText(err));
+    } finally {
+      setBusy(false);
     }
-    return counts;
-  }, [existingPreview]);
-
-  const filteredExisting = useMemo(() => {
-    if (!existingPreview) return [];
-    if (existingFilter === "all") return existingPreview.entries;
-    return existingPreview.entries.filter((entry) => {
-      if (existingFilter === "unmatched") {
-        return entry.status !== "matched" && entry.status !== "review" && entry.status !== "registered";
-      }
-      return entry.status === existingFilter;
-    });
-  }, [existingPreview, existingFilter]);
-
-  // 一括選択は照合で一致した行だけが対象（要確認の行は利用者が候補を選ぶ）。描画していない行にも効くので件数を出す。
-  const bulkSelectedExisting = useMemo(
-    () => selectMatchedExisting(existingPreview?.entries ?? [], filteredExisting, selectedExisting),
-    [existingPreview, filteredExisting, selectedExisting],
-  );
-  const bulkSelectCount = Object.keys(bulkSelectedExisting).length - Object.keys(selectedExisting).length;
-  const filteredSelectedCount = filteredExisting.filter((entry) => selectedExisting[entry.path] != null).length;
-
-  function selectAllFilteredExisting() {
-    if (!existingPreview) return;
-    setSelectedExisting((prev) => selectMatchedExisting(existingPreview.entries, filteredExisting, prev));
-  }
-
-  function clearFilteredExisting() {
-    setSelectedExisting((prev) => {
-      const next = { ...prev };
-      for (const entry of filteredExisting) delete next[entry.path];
-      return next;
-    });
   }
 
   async function registerExisting() {
@@ -293,11 +725,19 @@ export function ImportPage({
     try {
       setBusy(true);
       const result = await api.registerExistingImport(existingRoot, selections, existingCopy);
-      notify(`${result.registered} 件を登録しました${result.errors.length ? `（${result.errors.length} 件失敗）` : ""}`, undefined, { persist: result.errors.length > 0 });
+      notify(
+        `${result.registered} 件を登録しました${result.errors.length ? `（${result.errors.length} 件失敗）` : ""}`,
+        undefined,
+        { persist: result.errors.length > 0 },
+      );
       setExistingPreview(null);
       refresh();
       if (result.errors.length) fail(result.errors.join("\n"));
-    } catch (err) { fail(errorText(err)); } finally { setBusy(false); }
+    } catch (err) {
+      fail(errorText(err));
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function scan(forcePick = false) {
@@ -320,33 +760,29 @@ export function ImportPage({
     }
   }
 
-  // 全取得や拡張からの受信のあとに Rust が始めた分類や、別画面から戻った進行中の分類も中断できるようにする。
-  const boardExtract = activeJob(progressBoard, "extract");
-  const extractRunning =
-    extracting || boardExtract !== null || (progress !== null && (progress.state ?? "running") === "running");
-  const activeExtractProgress = boardExtract ?? progress;
-
   async function extract(target: "unclassified" | "stale" | "all") {
     if (
       target === "all" &&
-      !await confirmAction(
+      !(await confirmAction(
         "すべて再分類すると、既存の分類結果を上書きすることがあります。手動で固定した情報は維持します。続けますか？",
-      )
-    )
+      ))
+    ) {
       return;
+    }
     if (target === "stale") {
       const status = await api.classificationStatus();
       if (
-        !await confirmAction(
+        !(await confirmAction(
           `古い分類ルールで分類された ${status.staleCount} 件を再分類します。手動で固定したカテゴリや対応アバターは維持します。続けますか？`,
-        )
-      )
+        ))
+      ) {
         return;
+      }
     }
     setBusy(true);
     setExtracting(true);
     setExtractStats(null);
-    setProgress(null);
+    setExtractProgress(null);
     try {
       const result = await api.extractProducts(target);
       notify(extractNotice(result));
@@ -357,7 +793,7 @@ export function ImportPage({
     } finally {
       setBusy(false);
       setExtracting(false);
-      setProgress(null);
+      setExtractProgress(null);
     }
   }
 
@@ -387,107 +823,481 @@ export function ImportPage({
     }
   }
 
+  function finishFirstWizard(hash?: string) {
+    setStickyFirst(false);
+    setViewOverride("repeat");
+    if (hash) window.location.hash = hash;
+  }
+
+  const mode = integration?.mode ?? (builtinBrowser ? "both" : "extension");
+  const browserActive = mode !== "extension" && builtinBrowser;
+  const latestImport = latestReceiptTime(integration);
+  const assetStatus = assetUpdate.status;
+  const watchedCount = assetStatus?.rows.filter((row) => row.enabled).length ?? 0;
+  const pendingUpdates = assetStatus?.rows.filter((row) => row.enabled && row.changes.length > 0).length ?? 0;
+  const assetProgress = assetStatus?.progress;
+  const hasClassifyWork = (unextracted ?? 0) > 0 || staleCount > 0 || extractRunning;
+  const canIncrementalWalk = Boolean(integration?.libraryComplete) && (stats?.products ?? 0) > 0;
+  const step1Done = (stats?.products ?? 0) > 0;
+  const step2Done = (stats?.registeredFiles ?? 0) > 0;
+  const loggedIn = boothAccount?.loggedIn === true;
+
+  const existingPreviewNode = existingPreview ? (
+    <ExistingImportPanel
+      existingRoot={existingRoot}
+      existingPreview={existingPreview}
+      selectedExisting={selectedExisting}
+      setSelectedExisting={setSelectedExisting}
+      existingCopy={existingCopy}
+      setExistingCopy={setExistingCopy}
+      existingFilter={existingFilter}
+      setExistingFilter={setExistingFilter}
+      existingLimit={existingLimit}
+      setExistingLimit={setExistingLimit}
+      libraryFolder={libraryFolder}
+      busy={busy}
+      onRegister={() => void registerExisting()}
+      onClose={() => setExistingPreview(null)}
+    />
+  ) : null;
+
+  const stagedNode =
+    staged.length > 0 ? (
+      <div className="import-subpanel">
+        <h3>ダウンロードフォルダに残っているファイル</h3>
+        <p className="meta">
+          ダウンロード後に自動整理されなかったファイルです。自動整理と保存先を設定すると、ライブラリへ移動できます。
+        </p>
+        <ul className="file-list">
+          {staged.map((item) => (
+            <li key={item.path}>
+              <span>
+                {item.boothId} / {item.filename}
+                <span className="meta"> {item.reason}</span>
+              </span>
+              <button
+                className="button secondary"
+                type="button"
+                disabled={busy}
+                onClick={() => void routeStaged(item.path)}
+              >
+                このファイルを移す
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
+    ) : null;
+
+  const copyPairingCode = () => {
+    if (!pairingCode) return;
+    void navigator.clipboard.writeText(pairingCode).then(
+      () => setCodeCopied((count) => count + 1),
+      (err: unknown) => fail(errorText(err)),
+    );
+  };
+
   return (
     <section className="import-page">
-      <div className="page-head">
-        <div>
-          <h1>インポート</h1>
-          <p>
-            BOOTH から読み込む → 分類 →
-            手元のファイルと結び付ける、の順に進めます。
-          </p>
+      {viewMode === "first" ? (
+        <div className="page-head import-page-head">
+          <div>
+            <h1>インポート</h1>
+            <p>初回のみ BOOTH の全商品を取り込みます（次回からは新しい商品だけ数秒で更新できます）。</p>
+          </div>
+          <div className="row-actions">
+            <button
+              className="button import-text-action"
+              type="button"
+              onClick={() => finishFirstWizard()}
+            >
+              更新メニューへ切替
+            </button>
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="page-head import-page-head">
+          <div>
+            <h1>インポート</h1>
+            <p>
+              {stats ? `登録済み ${stats.products} 商品` : "読み込み状況を確認中"}
+              {latestImport ? ` ・最終更新 ${latestImport}` : ""}
+            </p>
+          </div>
+          <div className="tabs" role="tablist" aria-label="インポートの表示">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "main"}
+              className={tab === "main" ? "tab active" : "tab"}
+              onClick={() => setTab("main")}
+            >
+              取り込み・更新
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "manage"}
+              className={tab === "manage" ? "tab active" : "tab"}
+              onClick={() => setTab("manage")}
+            >
+              管理・詳細
+            </button>
+          </div>
+        </div>
+      )}
+
       {!isTauri() && (
         <p className="note">
           見本データを表示しています。実際の分類やファイル操作はデスクトップアプリで利用できます。
         </p>
       )}
-      <div className="settings-sections">
-        <p className="import-group-head">初回・取り込みの手順</p>
-        <section className="settings-section">
-          <header>
-            <h2 id="import-booth">1. BOOTH から読み込む</h2>
-            <p>
-              拡張か内蔵ブラウザで商品情報を送ります。受け取った商品は、次の「分類」で整理できます。
-            </p>
-          </header>
-          {integration?.mode !== "browser" && <><SettingRow label="拡張機能" help={receiverStatus}>
-            <SettingsLink section="settings-booth">
-              読み込み方とペアリングの設定
-            </SettingsLink>
-          </SettingRow>
-          {pairingCode && (
-            <SettingRow id="import-pairing-code" label="ペアリングコード" help="拡張機能のボタン（ツールバーのパズル型アイコンの中）を押し、ポップアップの「ペアリングコード」に貼って「接続する」を押します。">
-              <div className="inline-control">
-                <code className="pairing-code">{pairingCode}</code>
-                <button
-                  className="button secondary"
-                  type="button"
-                  onClick={() =>
-                    void navigator.clipboard.writeText(pairingCode).then(
-                      () => setCodeCopied((count) => count + 1),
-                      (err: unknown) => fail(errorText(err)),
-                    )
-                  }
-                >
-                  {codeCopied > 0 ? "コピーしました" : "コードをコピー"}
-                </button>
+
+      {/* ======== 初回 2 ステップガイド ======== */}
+      {viewMode === "first" && (
+        <div className="import-stack">
+          {hasClassifyWork && (
+            <div className="import-hint-strip">
+              <div className="import-hint-copy">
+                <span className="import-hint-dot" aria-hidden="true" />
+                <div>
+                  <strong>
+                    {extractRunning
+                      ? activeExtractProgress?.message || "商品を分類しています…"
+                      : (unextracted ?? 0) > 0 && staleCount > 0
+                        ? `未分類 ${unextracted} 件・古い分類 ${staleCount} 件があります`
+                        : (unextracted ?? 0) > 0
+                          ? `未分類の商品が ${unextracted} 件あります`
+                          : `古い分類ルールで分類された商品が ${staleCount} 件あります`}
+                  </strong>
+                  {extractStats && !extractRunning && (
+                    <p className="meta">
+                      カテゴリとタグで {extractStats.boothSettled} 件、タイトルと説明で {extractStats.ruleFilled} 件
+                    </p>
+                  )}
+                </div>
               </div>
-            </SettingRow>
-          )}
-          <details className="settings-details" id="import-extension-help">
-            <summary>拡張機能の使い方・受信履歴</summary>
-            <ExtensionInstructions />
-          {integration?.extensionLastSeenAt && (
-            <p className="section-note">
-              最後の通信:{" "}
-              {new Date(integration.extensionLastSeenAt).toLocaleString(
-                "ja-JP",
+              <div className="row-actions">
+                {(unextracted ?? 0) > 0 && (
+                  <button className="button secondary" type="button" onClick={showUnclassified}>
+                    未分類の商品を見る
+                  </button>
+                )}
+                <button
+                  className="button primary"
+                  type="button"
+                  disabled={busy || extractRunning}
+                  onClick={() => void extract((unextracted ?? 0) > 0 ? "unclassified" : "stale")}
+                >
+                  {(unextracted ?? 0) > 0 ? "まとめて分類" : `古い分類を再分類（${staleCount}件）`}
+                </button>
+                {extractRunning && (
+                  <button
+                    className="button secondary"
+                    type="button"
+                    onClick={() => void api.cancelExtract().catch((err: unknown) => fail(errorText(err)))}
+                  >
+                    中止
+                  </button>
+                )}
+              </div>
+              {extractRunning && (
+                <div className="import-hint-progress" role="status">
+                  <ProgressTrack
+                    current={activeExtractProgress?.current ?? 0}
+                    total={activeExtractProgress?.total ?? 0}
+                    state={activeExtractProgress?.state}
+                    label={activeExtractProgress?.message ?? "分類中"}
+                  />
+                </div>
               )}
-            </p>
+            </div>
           )}
-          {integration?.extensionImport && (
-            <p className="section-note">
-              最後の受信:{" "}
-              {new Date(integration.extensionImport.at).toLocaleString("ja-JP")}{" "}
-              ・{integration.extensionImport.products} 件（追加{" "}
-              {integration.extensionImport.inserted} / 更新{" "}
-              {integration.extensionImport.updated} / 変化なし{" "}
-              {integration.extensionImport.unchanged}）
-            </p>
-          )}
-          </details></>}
-          {integration?.mode !== "extension" && <>
-          {builtinBrowser ? (
-            <BuiltinBrowserImport />
-          ) : (
-            <SettingRow label="内蔵ブラウザ" help="無効です。設定で読み込み方を変更できます。">
-              <SettingsLink section="settings-booth">読み込み方を選ぶ</SettingsLink>
-            </SettingRow>
-          )}
-          {integration?.browserImport && (
-            <details className="settings-details"><summary>内蔵ブラウザの受信履歴</summary><p className="section-note">
-              内蔵ブラウザの最終読み込み:{" "}
-              {new Date(integration.browserImport.at).toLocaleString("ja-JP")}{" "}
-              ・{integration.browserImport.products} 件
-            </p></details>
-          )}
-          </>}
-        </section>
-        <section className="settings-section">
-          <header>
-            <h2 id="import-classification">2. 分類</h2>
-            <p>BOOTHのカテゴリとタグで分類し、決まらない商品はタイトルと説明から分類します。対応アバターは説明の対応欄とタイトル、ダウンロードファイルの名前から決めます。</p>
-          </header>
-          <SettingRow
-            label={
-              unextracted == null
-                ? "未分類の件数を確認中"
-                : `未分類 ${unextracted} 件`
-            }
-            help="分類結果は商品カードの「分類を編集」で直せます。カードの無い未分類の商品は、下の「商品の管理」で直せます。"
-          >
+          <div className="import-checklist">
+            <article
+              className={`import-step-card${openStep === 1 ? " is-open" : ""}${step1Done ? " is-done" : ""}`}
+            >
+              <button
+                type="button"
+                className="import-step-head"
+                aria-expanded={openStep === 1}
+                onClick={() => setOpenStep((current) => (current === 1 ? 0 : 1))}
+              >
+                <span className="import-step-title">
+                  <span className="import-step-num" aria-hidden="true">
+                    {step1Done ? "✓" : "1"}
+                  </span>
+                  <strong>BOOTH の商品をまとめて取り込む</strong>
+                </span>
+                <span
+                  className={`state-chip ${
+                    step1Done
+                      ? "done"
+                      : browserActive
+                        ? loggedIn
+                          ? "running"
+                          : "todo"
+                        : integration?.paired
+                          ? "running"
+                          : "todo"
+                  }`}
+                >
+                  {step1Done
+                    ? `${stats?.products ?? 0} 件 完了`
+                    : browserActive
+                      ? loggedIn
+                        ? "ログイン済み"
+                        : "ログインが必要"
+                      : integration?.paired
+                        ? "ペアリング済み"
+                        : "未接続"}
+                </span>
+              </button>
+              {openStep === 1 && (
+                <div className="import-step-body">
+                  {browserActive ? (
+                    <>
+                      <p>
+                        {loggedIn
+                          ? "購入・ギフト・無料ダウンロードの商品一覧を読み込み、分類まで自動で行います（ファイルはダウンロードしません）。"
+                          : "はじめに内蔵ブラウザで BOOTH にログインし、そのまま商品一覧を取り込んで自動分類します（ファイルはダウンロードしません）。"}
+                      </p>
+                      <div className="row-actions">
+                        {!loggedIn ? (
+                          <>
+                            <button
+                              className="button primary"
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void runBrowserAction(() => api.openBoothBrowser())}
+                            >
+                              ブラウザを開いてログイン
+                            </button>
+                            <button
+                              className="button secondary"
+                              type="button"
+                              disabled={busy || walkRunning}
+                              onClick={() => void walk(false)}
+                            >
+                              すべて取り込んで分類する
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              className="button primary"
+                              type="button"
+                              disabled={busy || walkRunning}
+                              onClick={() => void walk(false)}
+                            >
+                              すべて取り込んで分類する
+                            </button>
+                            <button
+                              className="button secondary"
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void runBrowserAction(() => api.openBoothBrowser())}
+                            >
+                              ブラウザを開く
+                            </button>
+                          </>
+                        )}
+                        {walkRunning && (
+                          <button
+                            className="button secondary"
+                            type="button"
+                            onClick={() =>
+                              void api.cancelBoothLibrary().catch((err) => fail(errorText(err)))
+                            }
+                          >
+                            中止
+                          </button>
+                        )}
+                      </div>
+                      {walkRunning && (
+                        <div className="inline-progress" role="status">
+                          <p className="meta">
+                            {activeWalkProgress?.message || "ライブラリを読み込んでいます"}
+                          </p>
+                          <ProgressTrack
+                            current={activeWalkProgress?.current ?? 0}
+                            total={activeWalkProgress?.total ?? 0}
+                            state={activeWalkProgress?.state}
+                            label={activeWalkProgress?.message || "ライブラリを読み込んでいます"}
+                          />
+                        </div>
+                      )}
+                      {walkReport && (
+                        <p className="meta">
+                          {walkResultSummary(walkReport)}
+                        </p>
+                      )}
+                      <div className="import-step-meta">
+                        <span>初回は100件あたり約5分かかります（公開情報を1件ずつ確認するため）。</span>
+                        {mode === "browser" && <SettingsLink section="settings-booth">拡張機能で読み込む</SettingsLink>}
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <p>
+                        普段のブラウザ（Chrome / Edge）の拡張機能から BOOTH のライブラリをすべて読み込みます。
+                      </p>
+                      {pairingCode && (
+                        <div className="import-pairing-inline">
+                          <span className="meta">ペアリングコード</span>
+                          <code className="pairing-code">{pairingCode}</code>
+                          <button
+                            className="button secondary"
+                            type="button"
+                            onClick={copyPairingCode}
+                          >
+                            {codeCopied > 0 ? "コピーしました" : "コードをコピー"}
+                          </button>
+                          <span className="meta">{receiverStatus}</span>
+                        </div>
+                      )}
+                      <div className="row-actions">
+                        <button
+                          className="button primary"
+                          type="button"
+                          onClick={() => void openExternal(LIBRARY_URL)}
+                        >
+                          BOOTH ライブラリを開く
+                        </button>
+                        <SettingsLink section="settings-booth">読み込み方の変更</SettingsLink>
+                      </div>
+                      <details className="settings-details">
+                        <summary>拡張機能の入れ方（4 手順）</summary>
+                        <ExtensionInstructions />
+                      </details>
+                    </>
+                  )}
+                  {step1Done && stats && (
+                    <div className="import-result-summary">
+                      <div>
+                        <span className="meta">所持アバター</span>
+                        <strong>{stats.ownedAvatars} 体</strong>
+                      </div>
+                      <div>
+                        <span className="meta">取り込んだ商品</span>
+                        <strong>{stats.products} 件</strong>
+                      </div>
+                      <div>
+                        <span className="meta">未分類</span>
+                        <strong>{stats.unextracted} 件</strong>
+                      </div>
+                      {stats.unextracted > 0 && (
+                        <button
+                          className="button secondary"
+                          type="button"
+                          disabled={busy || extractRunning}
+                          onClick={() => void extract("unclassified")}
+                        >
+                          まとめて分類
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </article>
+
+            <article
+              className={`import-step-card${openStep === 2 ? " is-open" : ""}${step2Done ? " is-done" : ""}`}
+            >
+              <button
+                type="button"
+                className="import-step-head"
+                aria-expanded={openStep === 2}
+                onClick={() => setOpenStep((current) => (current === 2 ? 0 : 2))}
+              >
+                <span className="import-step-title">
+                  <span className="import-step-num" aria-hidden="true">
+                    {step2Done ? "✓" : "2"}
+                  </span>
+                  <strong>すでに PC にあるファイルを登録する（任意）</strong>
+                </span>
+                <span className={`state-chip ${step2Done ? "done" : ""}`}>
+                  {step2Done ? `${stats?.registeredFiles ?? 0} 件 登録済み` : "あとからでも可"}
+                </span>
+              </button>
+              {openStep === 2 && (
+                <div className="import-step-body">
+                  <p>
+                    Downloads や保存済みアセットのフォルダを選ぶと、取り込んだ BOOTH 商品と照合して結び付けます。
+                  </p>
+                  <div className="row-actions">
+                    {libraryFolder && (
+                      <button
+                        className="button secondary"
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void scan(false)}
+                      >
+                        保存先フォルダをスキャン
+                      </button>
+                    )}
+                    <button
+                      className={step1Done ? "button primary" : "button secondary"}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void findExisting()}
+                    >
+                      別のフォルダ（Downloads 等）から取り込む
+                    </button>
+                  </div>
+                  {existingPreviewNode}
+                  {stagedNode}
+                  <UnlinkedFiles />
+                  <p className="meta">
+                    分類の手直しは商品カード右上の「⋯」や「ログ → 分類記録」からいつでも行えます。
+                  </p>
+                  <div className="import-step-actions">
+                    <button
+                      className="button secondary"
+                      type="button"
+                      onClick={() => finishFirstWizard("#/")}
+                    >
+                      アバター一覧を見る
+                    </button>
+                    <button
+                      className="button import-text-action"
+                      type="button"
+                      onClick={() => finishFirstWizard()}
+                    >
+                      今はスキップして更新メニューへ
+                    </button>
+                  </div>
+                </div>
+              )}
+            </article>
+          </div>
+        </div>
+      )}
+
+      {/* ======== 2 回目以降（通常）：2 タブ構成 ======== */}
+      <div className="import-tab-panel import-stack" hidden={viewMode !== "repeat" || tab !== "main"}>
+        {hasClassifyWork && (
+          <div className="import-hint-strip" id="import-classification">
+            <div className="import-hint-copy">
+              <span className="import-hint-dot" aria-hidden="true" />
+              <div>
+                <strong>
+                  {extractRunning
+                    ? activeExtractProgress?.message || "商品を分類しています…"
+                    : (unextracted ?? 0) > 0 && staleCount > 0
+                      ? `未分類 ${unextracted} 件・古い分類 ${staleCount} 件があります`
+                      : (unextracted ?? 0) > 0
+                        ? `未分類の商品が ${unextracted} 件あります`
+                        : `古い分類ルールで分類された商品が ${staleCount} 件あります`}
+                </strong>
+                {extractStats && !extractRunning && (
+                  <p className="meta">
+                    カテゴリとタグで {extractStats.boothSettled} 件、タイトルと説明で {extractStats.ruleFilled} 件
+                  </p>
+                )}
+              </div>
+            </div>
             <div className="row-actions">
               {(unextracted ?? 0) > 0 && (
                 <button className="button secondary" type="button" onClick={showUnclassified}>
@@ -497,215 +1307,365 @@ export function ImportPage({
               <button
                 className="button primary"
                 type="button"
-                disabled={busy || extractRunning || unextracted === 0}
-                onClick={() => void extract("unclassified")}
+                disabled={busy || extractRunning}
+                onClick={() => void extract((unextracted ?? 0) > 0 ? "unclassified" : "stale")}
               >
-                未分類を分類
+                {(unextracted ?? 0) > 0 ? "まとめて分類" : `古い分類を再分類（${staleCount}件）`}
               </button>
-              <button
-                className="button secondary"
-                type="button"
-                disabled={!extractRunning}
-                onClick={() =>
-                  void api
-                    .cancelExtract()
-                    .catch((err: unknown) => fail(errorText(err)))
-                }
-              >
-                中止
-              </button>
-            </div>
-          </SettingRow>
-          {extractRunning && (
-            <div className="section-body inline-progress" role="status">
-              <p className="meta">
-                {activeExtractProgress
-                  ? `${activeExtractProgress.message}${activeExtractProgress.total > 0 ? `（${activeExtractProgress.current} / ${activeExtractProgress.total}）` : ""}`
-                  : "分類を実行しています…"}
-              </p>
-              <ProgressTrack
-                current={activeExtractProgress?.current ?? 0}
-                total={activeExtractProgress?.total ?? 0}
-                state={activeExtractProgress?.state}
-                label={activeExtractProgress?.message ?? "分類中"}
-              />
-            </div>
-          )}
-          {extractStats && (
-            <p className="meta">
-              カテゴリとタグで {extractStats.boothSettled} 件、タイトルと説明で {extractStats.ruleFilled} 件
-            </p>
-          )}
-          <StaleReclassifyRow busy={busy || extractRunning} onExtract={() => void extract("stale")} />
-          <details className="settings-details" id="import-reclassify-all">
-            <summary>すべて再分類</summary>
-            <p className="note-strong">
-              既存の分類結果を上書きすることがあります。手動で固定した情報は維持します。
-            </p>
-            <button
-              className="button secondary"
-              type="button"
-              disabled={busy || extractRunning}
-              onClick={() => void extract("all")}
-            >
-              すべて再分類
-            </button>
-          </details>
-        </section>
-        <section className="settings-section">
-          <header>
-            <h2 id="import-existing-files">3. 手元のファイル</h2>
-            <p>
-              ライブラリのフォルダを調べ、ダウンロード済みのファイルを商品と結び付けます。
-            </p>
-          </header>
-          <SettingRow
-            label="ライブラリのフォルダ"
-            help={
-              libraryFolder ||
-              "ファイルを保存しているフォルダを選んでください。"
-            }
-          >
-            <div className="row-actions">
-              <button
-                className="button secondary"
-                type="button"
-                disabled={busy}
-                onClick={() => void scan(false)}
-              >
-                フォルダを調べる
-              </button>
-              {libraryFolder && (
+              {extractRunning && tab === "main" && (
                 <button
-                  className="button"
+                  className="button secondary"
                   type="button"
-                  disabled={busy}
-                  onClick={() => void scan(true)}
+                  onClick={() => void api.cancelExtract().catch((err: unknown) => fail(errorText(err)))}
                 >
-                  ライブラリのフォルダを変える
+                  中止
                 </button>
               )}
             </div>
-          </SettingRow>
-          <SettingRow id="import-register-existing" label="ダウンロード済みファイルを登録" help="Downloads や別のフォルダを選び、ZIP・Unitypackage を BOOTH の配布ファイル名と照合します。取り込むときに、元の場所のまま登録するか、ライブラリへコピーするかを選べます。" note="選んだだけではファイルは移動しません。">
-            <button className="button secondary" type="button" disabled={busy} onClick={() => void findExisting()}>取り込み元を選ぶ</button>
-          </SettingRow>
-          {existingPreview && <div className="import-subpanel existing-preview-panel">
-            <div className="import-preview-head">
-              <h3>照合結果</h3>
-              <button className="button secondary" type="button" disabled={busy} onClick={() => setExistingPreview(null)}>
-                閉じる
-              </button>
+            {extractRunning && (
+              <div className="import-hint-progress" role="status">
+                <ProgressTrack
+                  current={activeExtractProgress?.current ?? 0}
+                  total={activeExtractProgress?.total ?? 0}
+                  state={activeExtractProgress?.state}
+                  label={activeExtractProgress?.message ?? "分類中"}
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 枠 1：BOOTH の更新（新着取り込み ＋ アセットの更新確認） */}
+        <section className="import-card" aria-labelledby="import-booth">
+          <div className="import-card-head">
+            <div>
+              <h2 id="import-booth">BOOTH の更新</h2>
+              <p className="import-card-sub">
+                {mode !== "extension"
+                  ? canIncrementalWalk
+                    ? "前回よりあとに増えた商品だけを取り込み、分類・保存先フォルダとの結び付けまで自動で行います。"
+                    : "BOOTH から商品を取り込み、分類まで自動で行います（一度すべて取り込むと、次回から新着だけ高速更新できます）。"
+                  : integration?.paired
+                    ? "普段のブラウザで BOOTH を開き、拡張機能の「新しい購入を送る」を押すと自動分類まで完了します。"
+                    : "まず「管理・詳細」タブのペアリングコードで拡張機能を接続してください。"}
+              </p>
             </div>
-            <p className="meta">{existingRoot} ・{existingPreview.entries.length} 件 {existingPreview.truncated && "（上限に達したため途中です）"}</p>
-            <p>配布ファイル名・サイズで照合しました。要確認のファイルは商品を選択してください。バージョン表記は保持し、ブラウザの連番だけを補助的に除いています。</p>
-            {existingPreview.entries.length === 0 ? (
-              <p>対象ファイルはありません。商品・ファイル情報を先にBOOTHから読み込んでください。</p>
+            {mode === "extension" && (
+              <span className={`state-chip ${integration?.paired ? "done" : "todo"}`}>
+                {integration?.paired ? "ペアリング済み" : "未接続"}
+              </span>
+            )}
+          </div>
+
+          <div className="row-actions" id="import-library-walk">
+            {mode !== "extension" ? (
+              <>
+                <button
+                  className="button primary"
+                  type="button"
+                  disabled={!builtinBrowser || busy || walkRunning}
+                  onClick={() => void walk(canIncrementalWalk)}
+                >
+                  {canIncrementalWalk ? "新しい商品を取り込む" : "すべて取り込む"}
+                </button>
+                <button
+                  id="import-builtin-browser"
+                  className="button secondary"
+                  type="button"
+                  disabled={!builtinBrowser || busy}
+                  onClick={() => void runBrowserAction(() => api.openBoothBrowser())}
+                >
+                  ブラウザを開く
+                </button>
+                {walkRunning && (
+                  <button
+                    className="button secondary"
+                    type="button"
+                    onClick={() => void api.cancelBoothLibrary().catch((err) => fail(errorText(err)))}
+                  >
+                    中止
+                  </button>
+                )}
+              </>
             ) : (
               <>
-                <div className="existing-preview-toolbar">
-                  <div className="existing-status-filters" role="group" aria-label="照合結果で絞り込む">
-                    {EXISTING_STATUS_FILTERS.map((item) => (
-                      <button
-                        key={item.value}
-                        type="button"
-                        className={existingFilter === item.value ? "tab active" : "tab"}
-                        aria-pressed={existingFilter === item.value}
-                        onClick={() => {
-                          setExistingFilter(item.value);
-                          setExistingLimit(50);
-                        }}
-                      >
-                        {item.label} <span className="tab-count">{existingCounts[item.value]}</span>
-                      </button>
-                    ))}
-                  </div>
-                  <div className="row-actions existing-bulk-actions">
-                    <button
-                      type="button"
-                      className="button secondary"
-                      disabled={busy || bulkSelectCount === 0}
-                      onClick={selectAllFilteredExisting}
-                    >
-                      一致したファイルを選択（{bulkSelectCount}件）
-                    </button>
-                    <button
-                      type="button"
-                      className="button secondary"
-                      disabled={busy || filteredSelectedCount === 0}
-                      onClick={clearFilteredExisting}
-                    >
-                      {existingFilter === "all" ? "選択を解除" : "絞り込んだファイルの選択を解除"}（{filteredSelectedCount}件）
-                    </button>
-                  </div>
-                </div>
-                {filteredExisting.length === 0 && <p className="meta">該当するファイルはありません。</p>}
-                <ul className="file-list">{filteredExisting.slice(0, existingLimit).map((entry) => <li key={entry.path}>
-                  <div>
-                    <strong>{entry.filename}</strong> — {entry.status === "matched" ? "一致" : entry.status === "registered" ? "登録済み" : entry.status === "review" ? "要確認" : "候補なし"}
-                    <p className="meta">{entry.path} ・<span title={`${entry.size.toLocaleString()} バイト`}>{formatBytes(entry.size)}</span></p>
-                    {entry.choices.length > 0 && <select className="select-control" aria-label={`${entry.filename} の商品`} disabled={busy} value={selectedExisting[entry.path] ?? -1} onChange={(event) => setSelectedExisting((prev) => {
-                      const next = { ...prev }; const value = Number(event.target.value);
-                      if (value < 0) delete next[entry.path]; else next[entry.path] = value;
-                      return next;
-                    })}>
-                      <option value={-1}>取り込まない</option>
-                      {entry.choices.map((c, i) => <option key={i} value={i} disabled={c.registered || (c.sizeBytes != null && c.sizeBytes !== entry.size)}>
-                        {c.title} / {c.variation || "通常"} / {c.filename}{c.registered ? "（登録済み）" : c.sizeBytes != null && c.sizeBytes !== entry.size ? "（サイズ不一致）" : ""}
-                      </option>)}
-                    </select>}
-                  </div>
-                </li>)}</ul>
-                {existingLimit < filteredExisting.length && (
-                  <div className="exclusion-more">
-                    <button className="button secondary" type="button" onClick={() => setExistingLimit((n) => n + 50)}>
-                      さらに表示（残り {filteredExisting.length - existingLimit} 件）
-                    </button>
-                  </div>
+                <button
+                  className="button primary"
+                  type="button"
+                  onClick={() => void openExternal(LIBRARY_URL)}
+                >
+                  BOOTH ライブラリを開く
+                </button>
+                {!integration?.paired && (
+                  <button
+                    className="button secondary"
+                    type="button"
+                    onClick={() => {
+                      setTab("manage");
+                      scrollToAnchor("import-pairing-code", { smooth: true });
+                    }}
+                  >
+                    ペアリング設定を開く
+                  </button>
                 )}
               </>
             )}
-            <label className="field"><span>取り込み方法</span><select value={existingCopy ? "copy" : "register"} disabled={busy} onChange={(e) => setExistingCopy(e.target.value === "copy")}>
-              <option value="register">元の場所のまま登録</option><option value="copy" disabled={!libraryFolder}>ライブラリへコピー（元のファイルを残す）</option>
-            </select></label>
-            {!libraryFolder && (
-              <p className="meta">「ライブラリへコピー」を選ぶには、上の「ライブラリのフォルダ」を設定してください。</p>
-            )}
-            {existingCopy && <p className="note-strong">コピー先: {libraryFolder}。同名ファイルは上書きしません。</p>}
-            <div className="row-actions">
-              <button className="button primary" type="button" disabled={busy || Object.keys(selectedExisting).length === 0} onClick={() => void registerExisting()}>{busy ? "取り込み中…" : `選択した ${Object.keys(selectedExisting).length} 件を取り込む`}</button>
-              <button className="button secondary" type="button" disabled={busy} onClick={() => setExistingPreview(null)}>閉じる</button>
-            </div>
-          </div>}
-          {staged.length > 0 && (
-            <div className="import-subpanel">
-              <h2>ダウンロードフォルダに残っているファイル</h2>
-              <p className="meta">
-                ダウンロード後に自動整理されなかったファイルです。自動整理と保存先を設定すると、ライブラリへ移動できます。
-              </p>
-              <ul className="file-list">
-                {staged.map((item) => (
-                  <li key={item.path}>
-                    <span>
-                      {item.boothId} / {item.filename}
-                      <span className="meta"> {item.reason}</span>
-                    </span>
-                    <button
-                      className="button secondary"
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void routeStaged(item.path)}
-                    >
-                      このファイルを移す
-                    </button>
-                  </li>
-                ))}
-              </ul>
+          </div>
+
+          {!builtinBrowser && mode !== "extension" && (
+            <p className="meta">
+              内蔵ブラウザが無効です。
+              <SettingsLink section="settings-booth">読み込み方を選ぶ</SettingsLink>
+            </p>
+          )}
+
+          {walkRunning && (
+            <div className="inline-progress" role="status">
+              <p className="meta">{activeWalkProgress?.message || "ライブラリを読み込んでいます"}</p>
+              <ProgressTrack
+                current={activeWalkProgress?.current ?? 0}
+                total={activeWalkProgress?.total ?? 0}
+                state={activeWalkProgress?.state}
+                label={activeWalkProgress?.message || "ライブラリを読み込んでいます"}
+              />
             </div>
           )}
-          <UnlinkedFiles />
+
+          {walkReport && !walkRunning && (
+            <p className="meta">
+              {walkResultSummary(walkReport)}
+              （確認 {walkReport.pages} ページ・商品 {walkReport.products} 件）
+            </p>
+          )}
+
+          {/* 枠 1 中段：持っているアセットの更新を確認 */}
+          <div className="import-card-subrow" id="import-asset-updates">
+            <div className="import-card-subcopy">
+              <strong>
+                持っているアセットの更新を確認
+                {pendingUpdates > 0 && <span className="badge attention">未確認 {pendingUpdates} 件</span>}
+              </strong>
+              <p className="meta">
+                {watchedCount === 0
+                  ? "更新を確認する商品がまだ設定されていません。設定で対象を選ぶと新版ファイルや変更を確認できます。"
+                  : pendingUpdates > 0
+                    ? `確認対象 ${watchedCount} 件のうち ${pendingUpdates} 件に新しいファイルや変更が見つかりました。`
+                    : `確認対象 ${watchedCount} 件の新版ファイルや説明変更を確認します。`}
+              </p>
+            </div>
+            <div className="row-actions">
+              {watchedCount === 0 ? (
+                <SettingsLink section="settings-asset-updates">確認対象を設定</SettingsLink>
+              ) : (
+                <>
+                  {pendingUpdates > 0 && (
+                    <a className="button secondary" href="#/asset-update-log">
+                      更新記録を見る
+                    </a>
+                  )}
+                  <button
+                    className="button secondary"
+                    type="button"
+                    disabled={assetUpdate.running || walkRunning}
+                    onClick={() => void assetUpdate.run()}
+                  >
+                    {assetUpdate.running ? "確認中…" : "更新を確認"}
+                  </button>
+                  <SettingsLink section="settings-asset-updates">対象設定</SettingsLink>
+                </>
+              )}
+            </div>
+            {assetUpdate.running && (
+              <div className="import-hint-progress" role="status">
+                <p className="meta">
+                  アセットの更新を確認中…{" "}
+                  {assetProgress ? `${assetProgress.done} / ${assetProgress.total} 件` : "準備中"}
+                </p>
+                <ProgressTrack
+                  current={assetProgress?.done ?? 0}
+                  total={assetProgress?.total ?? 0}
+                  label="アセットの更新を確認中"
+                />
+              </div>
+            )}
+          </div>
+
+          {freeUrlOpen && (
+            <form
+              className="import-inline-drawer"
+              id="import-free-product"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const url = freeUrl.trim();
+                if (!url) return;
+                setBusy(true);
+                void api
+                  .addFreeProduct(url)
+                  .then(
+                    (id) => {
+                      notify(`商品 ${id} を無料商品として登録しました。「まとめて分類」で分類できます`);
+                      setFreeUrl("");
+                      setFreeUrlOpen(false);
+                      refresh();
+                    },
+                    (err: unknown) => fail(errorText(err)),
+                  )
+                  .finally(() => setBusy(false));
+              }}
+            >
+              <div className="import-drawer-head">
+                <strong>ライブラリにない無料商品を追加</strong>
+                <button
+                  className="button import-text-action"
+                  type="button"
+                  onClick={() => setFreeUrlOpen(false)}
+                >
+                  閉じる
+                </button>
+              </div>
+              <p className="meta">
+                商品 URL を登録します。商品名や説明を読み込むには、拡張機能から商品ページを送ってください。
+              </p>
+              <div className="inline-control">
+                <input
+                  aria-label="無料商品の URL"
+                  value={freeUrl}
+                  placeholder="https://booth.pm/ja/items/1234567"
+                  onChange={(event) => setFreeUrl(event.target.value)}
+                />
+                <button
+                  className="button primary"
+                  type="submit"
+                  disabled={busy || freeUrl.trim() === ""}
+                >
+                  無料商品を登録
+                </button>
+              </div>
+            </form>
+          )}
+
+          {confirmFullOpen && (
+            <div className="import-inline-drawer">
+              <div className="import-drawer-head">
+                <strong>ライブラリをすべて再取得しますか？</strong>
+                <button
+                  className="button import-text-action"
+                  type="button"
+                  onClick={() => setConfirmFullOpen(false)}
+                >
+                  閉じる
+                </button>
+              </div>
+              <p className="meta">
+                取りこぼしの回収や、既存商品の新しいファイル一覧をまとめて見直すときに使います（公開情報を未取得の商品が多い場合は時間がかかります）。
+              </p>
+              <div className="row-actions">
+                <button
+                  className="button primary"
+                  type="button"
+                  disabled={!builtinBrowser || busy || walkRunning}
+                  onClick={() => void walk(false)}
+                >
+                  全ページを再取得する
+                </button>
+                <button
+                  className="button secondary"
+                  type="button"
+                  onClick={() => setConfirmFullOpen(false)}
+                >
+                  キャンセル
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="import-card-foot">
+            <span>
+              {mode !== "extension"
+                ? "内蔵ブラウザ（ファイルはダウンロードしません）"
+                : `拡張機能・${receiverStatus}`}
+            </span>
+            <div className="import-foot-links">
+              <button
+                id={!freeUrlOpen ? "import-free-product" : undefined}
+                className="button import-text-action"
+                type="button"
+                onClick={() => setFreeUrlOpen((open) => !open)}
+              >
+                無料 URL を追加
+              </button>
+              {mode !== "extension" && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    className="button import-text-action"
+                    type="button"
+                    disabled={!builtinBrowser || busy || walkRunning}
+                    onClick={() => setConfirmFullOpen((open) => !open)}
+                  >
+                    すべて再取得
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
         </section>
-        <p className="import-group-head">日常の管理・メンテナンス</p>
+
+        {/* 枠 2：PC のファイルを結び付ける */}
+        <section className="import-card" aria-labelledby="import-existing-files">
+          <div className="import-card-head">
+            <div>
+              <h2 id="import-existing-files">PC のファイルを結び付ける</h2>
+              <p className="import-card-sub">
+                BOOTH には触れず、手元にある ZIP や Unitypackage だけを商品と結び付けます。
+              </p>
+            </div>
+          </div>
+
+          <div className="row-actions" id="import-register-existing">
+            <button
+              className="button secondary"
+              type="button"
+              disabled={busy}
+              onClick={() => void scan(false)}
+            >
+              {libraryFolder ? "保存先フォルダをスキャン" : "ライブラリのフォルダを選んでスキャン"}
+            </button>
+            <button
+              className="button secondary"
+              type="button"
+              disabled={busy}
+              onClick={() => void findExisting()}
+            >
+              別のフォルダ（Downloads 等）から取り込む
+            </button>
+          </div>
+
+          {existingPreviewNode}
+          {stagedNode}
+          {viewMode === "repeat" && <UnlinkedFiles />}
+
+          <div className="import-card-foot">
+            <span>保存先フォルダ: {libraryFolder || "未設定"}</span>
+            {libraryFolder && (
+              <button
+                className="button import-text-action"
+                type="button"
+                disabled={busy}
+                onClick={() => void scan(true)}
+              >
+                ライブラリのフォルダを変える
+              </button>
+            )}
+          </div>
+        </section>
+      </div>
+
+      {/* ======== 2 回目以降：「管理・詳細」タブ（DOM は維持して hidden で切替） ======== */}
+      <div
+        className="import-tab-panel settings-sections"
+        hidden={viewMode !== "repeat" || tab !== "manage"}
+      >
         <section className="settings-section">
           <header>
             <h2 id="import-manage">商品の管理</h2>
@@ -715,19 +1675,113 @@ export function ImportPage({
             className="settings-details"
             id="import-exclusions"
             open={manageOpen}
-            onToggle={(event) => setManageOpen(event.currentTarget.open)}
+            onToggle={(event) => {
+              const next = event.currentTarget.open;
+              setManageOpen(next);
+              if (next) {
+                setViewOverride("repeat");
+                setStickyFirst(false);
+                setTab("manage");
+              }
+            }}
           >
             <summary>商品を管理・除外</summary>
-            <ProductExclusions filter={manageFilter} onFilterChange={setManageFilter} focusBoothId={focusBoothId} focusRequest={focusRequest} active={manageOpen || Boolean(focusBoothId)} />
+            <ProductExclusions
+              filter={manageFilter}
+              onFilterChange={setManageFilter}
+              focusBoothId={focusBoothId}
+              focusRequest={focusRequest}
+              active={manageOpen || Boolean(focusBoothId)}
+            />
           </details>
         </section>
+
         <section className="settings-section">
           <header>
-            <h2 id="import-other">その他</h2>
+            <h2 id="import-other">詳細・メンテナンス</h2>
           </header>
-          <details className="settings-details" id="import-json">
+
+          {mode !== "extension" && (
+            <SettingRow
+              label="ライブラリをすべて再取得"
+              help="BOOTH の全ページを読み直し、取りこぼしや既存商品の配布ファイル一覧を更新します。"
+            >
+              <button
+                className="button secondary"
+                type="button"
+                disabled={!builtinBrowser || busy || walkRunning}
+                onClick={() =>
+                  void (async () => {
+                    if (
+                      await confirmAction(
+                        "BOOTH の全ページを読み直し、取りこぼしや既存商品の配布ファイル一覧を更新します。続けますか？",
+                      )
+                    ) {
+                      await walk(false);
+                    }
+                  })()
+                }
+              >
+                すべて再取得
+              </button>
+            </SettingRow>
+          )}
+
+          <details
+            className="settings-details"
+            id="import-reclassify-all"
+            open={reclassifyOpen}
+            onToggle={(event) => setReclassifyOpen(event.currentTarget.open)}
+          >
+            <summary id={!hasClassifyWork ? "import-classification" : undefined}>すべて再分類</summary>
+            <p className="note-strong">
+              既存の分類結果を上書きすることがあります。手動で固定した情報は維持します。
+            </p>
+            <div className="row-actions">
+              <button
+                className="button secondary"
+                type="button"
+                disabled={busy || extractRunning}
+                onClick={() => void extract("all")}
+              >
+                すべて再分類
+              </button>
+              {extractRunning && tab === "manage" && (
+                <button
+                  className="button secondary"
+                  type="button"
+                  onClick={() => void api.cancelExtract().catch((err: unknown) => fail(errorText(err)))}
+                >
+                  中止
+                </button>
+              )}
+            </div>
+            {extractRunning && tab === "manage" && (
+              <div className="inline-progress" role="status">
+                <p className="meta">{activeExtractProgress?.message || "商品を分類しています…"}</p>
+                <ProgressTrack
+                  current={activeExtractProgress?.current ?? 0}
+                  total={activeExtractProgress?.total ?? 0}
+                  state={activeExtractProgress?.state}
+                  label={activeExtractProgress?.message ?? "分類中"}
+                />
+              </div>
+            )}
+            {extractStats && !extractRunning && (
+              <p className="meta">
+                カテゴリとタグで {extractStats.boothSettled} 件、タイトルと説明で {extractStats.ruleFilled} 件
+              </p>
+            )}
+          </details>
+
+          <details
+            className="settings-details"
+            id="import-json"
+            open={jsonOpen}
+            onToggle={(event) => setJsonOpen(event.currentTarget.open)}
+          >
             <summary>JSON ファイルから読み込む</summary>
-                        <div
+            <div
               className={over ? "drop over" : "drop"}
               onDragOver={(event) => {
                 event.preventDefault();
@@ -764,70 +1818,32 @@ export function ImportPage({
             {report && (
               <div className="section-body">
                 <strong>直前の JSON インポート結果</strong>
-                <p>{report.inserted} 件追加、{report.updated} 件更新しました。</p>
-                {report.warnings.length > 0 && <p className="warn-text">{report.warnings.slice(0, 3).join(" ")}</p>}
-                <details className="settings-details"><summary>読み込み結果の詳細</summary><p
-                  className={
-                    report.variations === 0 && report.downloads === 0
-                      ? "meta warn-text"
-                      : "meta"
-                  }
-                >
-                  追加 {report.inserted} / 更新 {report.updated} / 変化なし{" "}
-                  {report.unchanged} / スキップ {report.skipped}
-                  {" / "}バリエーション {report.variations} / ファイル情報{" "}
-                  {report.downloads}
-                  {report.unnamedDownloads > 0
-                    ? `（名前なし ${report.unnamedDownloads}）`
-                    : ""}
-                </p></details>
+                <p>
+                  {report.inserted} 件追加、{report.updated} 件更新しました。
+                </p>
+                {report.warnings.length > 0 && (
+                  <p className="warn-text">{report.warnings.slice(0, 3).join(" ")}</p>
+                )}
+                <details className="settings-details">
+                  <summary>読み込み結果の詳細</summary>
+                  <p
+                    className={
+                      report.variations === 0 && report.downloads === 0
+                        ? "meta warn-text"
+                        : "meta"
+                    }
+                  >
+                    追加 {report.inserted} / 更新 {report.updated} / 変化なし{" "}
+                    {report.unchanged} / スキップ {report.skipped}
+                    {" / "}バリエーション {report.variations} / ファイル情報{" "}
+                    {report.downloads}
+                    {report.unnamedDownloads > 0 ? `（名前なし ${report.unnamedDownloads}）` : ""}
+                  </p>
+                </details>
               </div>
             )}
           </details>
-          <details className="settings-details" id="import-free-product">
-            <summary>ライブラリにない無料商品を追加</summary>{" "}
-            <form
-              className="import-subpanel"
-              onSubmit={(event) => {
-                event.preventDefault();
-                const url = freeUrl.trim();
-                if (!url) return;
-                setBusy(true);
-                void api
-                  .addFreeProduct(url)
-                  .then(
-                    (id) => {
-                      notify(
-                        `商品 ${id} を無料商品として登録しました。「未分類を分類」で分類できます`,
-                      );
-                      setFreeUrl("");
-                      refresh();
-                    },
-                    (err: unknown) => fail(errorText(err)),
-                  )
-                  .finally(() => setBusy(false));
-              }}
-            >
-                            <p className="meta">
-                商品 URL を登録します。商品情報は自動取得しません。商品名や説明を読み込むには、拡張機能から商品ページを送ってください。
-              </p>
-              <label className="field">
-                <span>商品 URL</span>
-                <input
-                  value={freeUrl}
-                  placeholder="https://booth.pm/ja/items/1234567"
-                  onChange={(event) => setFreeUrl(event.target.value)}
-                />
-              </label>
-              <button
-                className="button secondary"
-                type="submit"
-                disabled={busy || freeUrl.trim() === ""}
-              >
-                無料商品を登録
-              </button>
-            </form>
-          </details>
+
           <SettingRow
             id="import-thumbnails"
             label="サムネイル"
@@ -840,6 +1856,86 @@ export function ImportPage({
               onClick={() => void cache()}
             >
               サムネイルを保存
+            </button>
+          </SettingRow>
+
+          <SettingRow label="BOOTH の読み込み方" help="内蔵ブラウザと拡張機能の切り替えや詳しい設定を行います。">
+            <SettingsLink section="settings-booth">読み込み方の変更</SettingsLink>
+          </SettingRow>
+
+          {mode !== "browser" && (
+            <>
+              {pairingCode && (
+                <SettingRow
+                  id="import-pairing-code"
+                  label="ペアリングコード"
+                  help="拡張機能のボタン（ツールバーのパズル型アイコンの中）を押し、ポップアップの「ペアリングコード」に貼って「接続する」を押します。"
+                >
+                  <div className="inline-control">
+                    <code className="pairing-code">{pairingCode}</code>
+                    <button
+                      className="button secondary"
+                      type="button"
+                      onClick={copyPairingCode}
+                    >
+                      {codeCopied > 0 ? "コピーしました" : "コードをコピー"}
+                    </button>
+                  </div>
+                </SettingRow>
+              )}
+              <details
+                className="settings-details"
+                id="import-extension-help"
+                open={extHelpOpen}
+                onToggle={(event) => setExtHelpOpen(event.currentTarget.open)}
+              >
+                <summary>拡張機能の使い方・受信履歴</summary>
+                <ExtensionInstructions />
+                {integration?.extensionLastSeenAt && (
+                  <p className="section-note">
+                    最後の通信:{" "}
+                    {new Date(integration.extensionLastSeenAt).toLocaleString("ja-JP")}
+                  </p>
+                )}
+                {integration?.extensionImport && (
+                  <p className="section-note">
+                    最後の受信:{" "}
+                    {new Date(integration.extensionImport.at).toLocaleString("ja-JP")}{" "}
+                    ・{integration.extensionImport.products} 件（追加{" "}
+                    {integration.extensionImport.inserted} / 更新{" "}
+                    {integration.extensionImport.updated} / 変化なし{" "}
+                    {integration.extensionImport.unchanged}）
+                  </p>
+                )}
+              </details>
+            </>
+          )}
+
+          {mode !== "extension" && integration?.browserImport && (
+            <details className="settings-details">
+              <summary>内蔵ブラウザの受信履歴</summary>
+              <p className="section-note">
+                内蔵ブラウザの最終読み込み:{" "}
+                {new Date(integration.browserImport.at).toLocaleString("ja-JP")}{" "}
+                ・{integration.browserImport.products} 件
+              </p>
+            </details>
+          )}
+
+          <SettingRow
+            label="初回ガイド"
+            help="BOOTH の全取得と手元ファイルの初期登録を順に進めるガイドを開きます。"
+          >
+            <button
+              className="button secondary"
+              type="button"
+              onClick={() => {
+                setStickyFirst(true);
+                setViewOverride("first");
+                setOpenStep(1);
+              }}
+            >
+              初回ガイドを開く
             </button>
           </SettingRow>
         </section>

@@ -1,3 +1,4 @@
+import { ownString } from "../lookup";
 import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, onUnityIndexChanged, openBoothLink, openLocal, revealInFolder } from "../api";
 import { useShell } from "../App";
@@ -163,6 +164,10 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
       Promise.all([api.unityProjectContents(markId), api.unityProjects()]).then(
         ([contents, list]) => {
           if (cancelled) return;
+          if (contents.scannedAt == null || contents.stale) {
+            setMarks(null);
+            return;
+          }
           const name = list.projects.find((project) => project.id === markId)?.name ?? "";
           setMarks({ project: name, verdicts: installMarks(contents) });
         },
@@ -184,7 +189,7 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
           item.title,
           item.shop,
           item.boothId,
-          item.genre ? (GENRE_LABEL[item.genre] ?? item.genre) : "",
+          item.genre ? (ownString(GENRE_LABEL, item.genre) ?? item.genre) : "",
           ...item.variations.map((variation) => variation.name),
         ].join("\n");
         if (!matchesSearch(haystack, deferredItemFilter)) return false;
@@ -462,10 +467,10 @@ export function AvatarDetailPage({ id, fileBoothId }: { id: string; fileBoothId?
           {genreSections.map((section) => {
             const sectionVisible = Math.max(0, Math.min(section.items.length, drawnGenreItems - section.start));
             return (
-              <section className="section genre-section" key={section.key} id={genreSectionId(section.key)} aria-label={GENRE_LABEL[section.key] ?? section.key}>
+              <section className="section genre-section" key={section.key} id={genreSectionId(section.key)} aria-label={ownString(GENRE_LABEL, section.key) ?? section.key}>
                 <h2 className="genre-section-head">
                   <GenreIcon name={section.key} />
-                  <span className="genre-section-label">{GENRE_LABEL[section.key] ?? section.key}</span>
+                  <span className="genre-section-label">{ownString(GENRE_LABEL, section.key) ?? section.key}</span>
                   <span className="genre-section-count">{section.items.length}</span>
                 </h2>
                 <div className="stack">
@@ -1127,7 +1132,7 @@ export function ItemCard({
         <div id={`files-${item.boothId}`}>
           {/* 「ファイル情報なし」は題の横の印で分かる。ファイルを読むボタンが無いときだけ、次にすることを添える。 */}
           {!hideFiles && item.downloads.length === 0 && item.localFileCount === 0 && !checkKind && (
-            <p className="meta">ファイル情報がまだありません。BOOTH のライブラリを読み込み直すか、インポートの「3. 手元のファイル」でフォルダを調べてください。</p>
+            <p className="meta">ファイル情報がまだありません。BOOTH のライブラリを取り込み直すか、インポートの「PC のファイルを結び付ける」でフォルダをスキャンしてください。</p>
           )}
           {!hideFiles && checkKind && (
             <div className="free-file-check">

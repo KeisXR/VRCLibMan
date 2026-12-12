@@ -22,6 +22,32 @@
     return match ? match[1] : "";
   }
 
+  // このファイルはアプリの内蔵ブラウザへも単独で埋め込むので、shared.js に頼らずここで判定する。
+  function hostIs(hostname, domain) {
+    return hostname === domain || hostname.endsWith(`.${domain}`);
+  }
+
+  function httpsUrl(value) {
+    try {
+      const url = new URL(String(value || ""));
+      return url.protocol === "https:" && !url.username && !url.password && !url.port ? url : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function boothPageUrl(value) {
+    const url = httpsUrl(value);
+    return url && hostIs(url.hostname, "booth.pm") ? url : null;
+  }
+
+  // 商品の URL は BOOTH のものだけを使う。ほかのサイトの /items/N は商品 ID の決まった URL に置き換える。
+  function productUrl(value, boothId) {
+    const url = boothPageUrl(value);
+    if (url && idFromUrl(url.pathname) === boothId) return url.toString();
+    return validId(boothId) ? `https://booth.pm/ja/items/${boothId}` : "";
+  }
+
   function absoluteUrl(value, base) {
     try {
       return new URL(value, base || "https://booth.pm").toString();
@@ -65,16 +91,14 @@
     return "";
   }
 
+  // サムネイルは BOOTH と pximg の https の画像だけ。ほかは空にする（アプリの CSP と同じ範囲）。
   function cardImage(raw) {
     const value = String(raw || "").trim();
     if (!value) return null;
-    let url;
-    try {
-      url = new URL(value);
-    } catch {
-      return value;
-    }
-    if (!url.hostname.endsWith("pximg.net")) return url.toString();
+    const url = httpsUrl(value);
+    if (!url) return null;
+    if (hostIs(url.hostname, "booth.pm")) return url.toString();
+    if (!hostIs(url.hostname, "pximg.net")) return null;
     if (url.pathname.startsWith("/c/")) {
       const rest = url.pathname.slice(3);
       const slash = rest.indexOf("/");
@@ -85,27 +109,35 @@
     return url.toString();
   }
 
+  const RECOMMENDATION_SELECTOR = ".item-card, #more_items, #more_items_phone, .js-more-items, .more-item";
+
   // ショップのサブドメイン（xxx.booth.pm/items/N）では、先頭の h1 がショップ名の見出し
   // （h1.booth-title > .shop-name）になる。これと、おすすめ欄の .item-name は商品名に使わない。
   function notItemHeading(node) {
-    if (node.closest && node.closest(".booth-title, .item-card, #more_items")) return true;
+    if (node.closest && node.closest(`.booth-title, ${RECOMMENDATION_SELECTOR}`)) return true;
     if (node.matches && node.matches(".shop-name")) return true;
     return Boolean(node.querySelector && node.querySelector(".shop-name"));
   }
 
   function itemTitle(document, linked) {
+    const linkedShop = brandName(linked);
+    const linkedTitle = clean(linked && linked.name);
+    const isLinkedShopOnly = (text) => Boolean(linkedShop && linkedTitle && linkedTitle !== linkedShop && text === linkedShop);
     for (const named of document.querySelectorAll("h1, .item-name")) {
       if (notItemHeading(named)) continue;
       const namedText = clean(named.textContent);
-      if (namedText) return namedText.slice(0, 300);
+      if (namedText && !isLinkedShopOnly(namedText)) return namedText.slice(0, 300);
     }
     const headings = document.querySelectorAll("h2");
     for (const heading of headings) {
-      if (heading.closest && heading.closest("section.shop__text, .item-card")) continue;
+      if (notItemHeading(heading)) continue;
+      if (heading.closest && heading.closest("section.shop__text")) continue;
       const text = clean(heading.textContent);
-      if (text && !/^(商品説明|素体について|利用規約)$/.test(text)) return text.slice(0, 300);
+      if (text && !isLinkedShopOnly(text) && !/^(商品説明|素体について|利用規約)$/.test(text)) {
+        return text.slice(0, 300);
+      }
     }
-    return clean(linked && linked.name).slice(0, 300);
+    return linkedTitle.slice(0, 300);
   }
 
   function sectionBlocks(document) {
@@ -138,7 +170,7 @@
   function mainShop(document) {
     const nodes = document.querySelectorAll(".shop-name");
     for (const node of nodes) {
-      if (node.closest && node.closest(".item-card, footer, .footer__menu")) continue;
+      if (node.closest && node.closest(`${RECOMMENDATION_SELECTOR}, footer, .footer__menu`)) continue;
       const text = clean(node.textContent);
       if (text) return text.slice(0, 120);
     }
@@ -355,9 +387,15 @@
     return ids;
   }
 
+  // 出品者が自由に書ける説明文の中のリンクは、ダウンロードの操作として数えない。説明文に別の商品の
+  // downloadables を貼られても、その商品のファイルとして登録しないため。説明文の読み取り（sectionBlocks /
+  // detailBlocks）と同じ入れ物と、自動でリンクにされる本文を除く。
+  const AUTHORED_TEXT = "section.shop__text, .js-market-item-detail-description, .js-autolink";
+
   function isDownloadControl(node) {
     if (!node || !node.getAttribute) return false;
     if (node.closest) {
+      if (node.closest(AUTHORED_TEXT)) return false;
       const parentButton = node.closest("[data-dropdown-items], .js-download-button, .js-download-free-button");
       if (parentButton && parentButton !== node) return false;
     }
@@ -541,7 +579,7 @@
   }
 
   function inRecommendation(node, skipCards) {
-    return Boolean(skipCards && node.closest && node.closest(".item-card"));
+    return Boolean(skipCards && node.closest && node.closest(RECOMMENDATION_SELECTOR));
   }
 
   function variationNodes(scope, skipCards) {
@@ -663,7 +701,7 @@
       title: fields.title,
       shop: fields.shop || "",
       descriptionSnippet: trimDescription(fields.description || ""),
-      url: fields.url || `https://booth.pm/ja/items/${fields.boothId}`,
+      url: productUrl(fields.url, fields.boothId),
       thumbnailUrl: cardImage(fields.image),
       variations: fields.variations || [],
       downloads: fields.downloads || [],
@@ -688,7 +726,7 @@
     if (!root || !root.querySelectorAll) return null;
     const named = [];
     for (const link of root.querySelectorAll("a")) {
-      if (link.closest && link.closest(".item-card")) continue;
+      if (link.closest && link.closest(RECOMMENDATION_SELECTOR)) continue;
       const name = clean(link.textContent);
       if (!name) continue;
       const raw = clean(link.getAttribute("data-category-id"));
@@ -706,7 +744,7 @@
     if (!root || !root.querySelectorAll) return null;
     const tags = [];
     for (const node of root.querySelectorAll("a")) {
-      if (node.closest && node.closest(".item-card")) continue;
+      if (node.closest && node.closest(RECOMMENDATION_SELECTOR)) continue;
       const name = limitedName(clean(node.textContent), 40);
       if (!name || tags.includes(name)) continue;
       tags.push(name);
@@ -1070,7 +1108,8 @@
     if (!scope) return null;
     const unpublished = unpublishedBadge(scope);
     let href = preferredHref || "";
-    let boothId = idFromUrl(href);
+    // BOOTH の外を指すリンクの /items/N は、そのカードの商品 ID として扱わない。
+    let boothId = boothPageUrl(href) ? idFromUrl(href) : "";
     if (!validId(boothId)) {
       if (!unpublished) return null;
       boothId = soleCardId(scope, baseHref);

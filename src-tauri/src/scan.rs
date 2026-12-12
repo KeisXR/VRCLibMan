@@ -201,7 +201,13 @@ fn scan_folder_inner(root: &Path, packages_only: bool) -> Result<ScanOutcome, St
             truncated = true;
             break;
         }
+        // The walk does not follow links, so a link (a Windows junction too) is neither a
+        // folder nor a file here. Only real files and folders are recorded: a recorded path
+        // is one the app will later open, and a link named `x.zip` could lead anywhere.
         let is_dir = entry.file_type().is_dir();
+        if entry.path_is_symlink() || !(is_dir || entry.file_type().is_file()) {
+            continue;
+        }
         if is_dir {
             if entry.depth() > 4 || generic_dir(entry.file_name()) {
                 continue;
@@ -382,6 +388,31 @@ mod tests {
         assert!(!outcome.truncated);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn links_are_not_recorded_as_files_or_folders() {
+        let root = TempDir::new();
+        let outside = TempDir::new();
+        fs::write(outside.0.join("secret.txt"), b"no").unwrap();
+        fs::create_dir_all(outside.0.join("衣装")).unwrap();
+        fs::write(outside.0.join("衣装").join("inner.zip"), b"pkg").unwrap();
+        fs::write(root.0.join("real.zip"), b"pkg").unwrap();
+        std::os::unix::fs::symlink(outside.0.join("secret.txt"), root.0.join("fake.zip")).unwrap();
+        std::os::unix::fs::symlink(outside.0.join("衣装"), root.0.join("linked")).unwrap();
+
+        for outcome in [
+            scan_folder(&root.0).unwrap(),
+            scan_import_packages(&root.0).unwrap(),
+        ] {
+            let names: Vec<_> = outcome
+                .entries
+                .iter()
+                .map(|entry| entry.filename.as_str())
+                .collect();
+            assert_eq!(names, ["real.zip"]);
+        }
+    }
+
     #[test]
     fn rejects_drive_root() {
         let root = if cfg!(windows) {
@@ -435,13 +466,13 @@ mod tests {
             macos_scan_block(Path::new("/Volumes/Data/Assets"), None, None),
             None
         );
-        let home = Path::new("/Users/kei");
+        let home = Path::new("/Users/you");
         assert_eq!(
             macos_scan_block(home, Some(home), None),
             Some("ホームフォルダ直下はスキャンできません。中のフォルダを選んでください")
         );
         assert_eq!(
-            macos_scan_block(Path::new("/Users/kei/Assets"), Some(home), None),
+            macos_scan_block(Path::new("/Users/you/Assets"), Some(home), None),
             None
         );
         assert_eq!(

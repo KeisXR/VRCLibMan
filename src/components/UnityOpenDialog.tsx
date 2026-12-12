@@ -510,7 +510,7 @@ function UnityOpenDialog({
   if (state.step === "working") {
     body = (
       <>
-        <h2 id="unity-open-title">Unity で開く</h2>
+        <h2 id="unity-open-title">Unityで開く</h2>
         <p className="meta" role="status">
           {state.message}
           {state.fromProgress ? "" : "…"}
@@ -608,7 +608,7 @@ function UnityOpenDialog({
       <>
         <h2 id="unity-open-title">Unity が起動していません</h2>
         <p className="meta">
-          Unity でプロジェクトを開いてから渡します。この商品を入れられそうなプロジェクト（アバターに結び付けたもの、ワールドの商品ならワールドのプロジェクト）を、ここから開けます。選んだパッケージは覚えておきます。
+          Unity でプロジェクトを開いてから渡します。候補のプロジェクトをここから開け、選んだパッケージはそのまま引き継ぎます。
         </p>
         {state.launchError && <p className="meta warn-text" role="alert">{state.launchError}</p>}
         <ul className="file-list unity-open-list">
@@ -756,7 +756,7 @@ function UnityOpenDialog({
         <p className="unity-open-destination" title={destination}>{destination}</p>
         <p className="meta">
           Unity パッケージにして Unity に渡します。Unity の Import 画面で確かめてから取り込まれます。
-          同じファイルをもう一度渡しても、同じ場所のものとして扱われ、複製はできません。
+          同じファイルをもう一度渡しても、同じ場所のものとして扱われ、重複して増えることはありません。
         </p>
         {state.mode === "system" && <p className="meta warn-text">{state.missing ? UNITY_MISSING : UNITY_NOT_SET}</p>}
         <div className="row-actions">
@@ -784,7 +784,7 @@ function UnityOpenDialog({
     const item = state.list.packages[0]!;
     body = (
       <>
-        <h2 id="unity-open-title">Unity で開く</h2>
+        <h2 id="unity-open-title">Unityで開く</h2>
         <ul className="file-list unity-open-list">
           <li>
             <span className="download-name">{item.name}</span>

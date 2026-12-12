@@ -358,13 +358,13 @@ export function ProjectSyncPage({ focus = null, focusRequest = 0 }: { focus?: st
             <p>
               同期は VRCLibMan が動いている間だけ行います。設定の「バックグラウンドで動作」がオンなら、ウィンドウを閉じても続き、ログイン時の起動でも始まります。
               競合と、手を入れるまで同期が止まるエラーは OS の通知でも知らせます（ロック待ち・オフラインはこのタブの「通知」だけ）。
-              Unity エディタ拡張からの呼び出しは、まだありません（後の段階）。
+              Unity エディタ拡張からの同期操作には現在対応していません。
             </p>
           </header>
           <SettingRow
             id="project-sync-switch"
             label="この機能を止める"
-            help="オフにすると同期を止めます（ファイル、.git、サーバーのデータは消しません）。既存の「Unityで開く」は、開く前に同期しません。この機能は設定の「Unity」→「プロジェクト同期」でオフにできます。"
+            help="オフにすると同期を止めます（ファイル、.git、サーバーのデータは消しません）。プロジェクト画面の「開く」は、開く前に同期しません。この機能は設定の「Unity」→「プロジェクト同期」でオフにできます。"
           >
             <SettingsLink section="settings-unity">設定を開く</SettingsLink>
           </SettingRow>

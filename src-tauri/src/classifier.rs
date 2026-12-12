@@ -9,7 +9,11 @@
 /// avatar GPU particles, and title animations on their intended classification paths.
 /// 9: no language model. The title and description rules fill what the BOOTH category and
 /// tags leave open, and download file names suggest avatars when the description has no list.
-pub const CLASSIFIER_VERSION: i32 = 10;
+/// 11: sound effects settle as world/audio_bgm, outfit tags with socks stay outfit,
+/// explicit non-outfit titles in 3D衣装/3D装飾品 override safely without moving clothing,
+/// world body vs prop genres and negated phrases are distinguished, and avatar links avoid
+/// ambiguous aliases and pick up clean tag/for-prefix forms.
+pub const CLASSIFIER_VERSION: i32 = 11;
 
 /// Stored with a rule result. Name resolution and review use their own facts. At this value
 /// a weak world hint in the description does not override the rule category.
@@ -42,17 +46,142 @@ pub fn classify_listing(
     (category, genre)
 }
 
-/// Software (201) and 3Dツール (215) stay tools unless the title and description
+/// Software (201) and 3Dツール (215) stay tools unless the title, description, or tags
 /// name a world placement, a world utility, or an avatar gimmick.
 pub fn coarse_tool_override(
     title: &str,
     description: &str,
+    tags: &[String],
 ) -> Option<(crate::model::Category, String)> {
     let (category, genre) = classify_listing(title, "", description);
     match category {
-        crate::model::Category::World => Some((category, genre)),
+        crate::model::Category::World => return Some((category, genre)),
         crate::model::Category::Gimmick if crate::compat::avatar_gimmick_title(title) => {
-            Some((category, genre))
+            return Some((category, genre));
+        }
+        _ => {}
+    }
+    let tag_text = tags.join("\n");
+    if crate::booth_category::world_side_tag(&tag_text) {
+        let combined = format!("{title}\n{description}");
+        if crate::compat::gpu_particle(&combined)
+            || crate::normalize::nfkc(&tag_text)
+                .to_lowercase()
+                .contains("udon")
+            || tag_text.contains("ワールドギミック")
+        {
+            let world_genre =
+                crate::genre::prefer_listing(crate::model::Category::World, title, description)
+                    .or_else(|| {
+                        crate::genre::classify_title_gap(
+                            crate::model::Category::World,
+                            title,
+                            description,
+                        )
+                    })
+                    .unwrap_or_else(|| "tool_other".into());
+            return Some((crate::model::Category::World, world_genre));
+        }
+    }
+    None
+}
+
+/// 3D衣装 (209) や 3D装飾品 (217) に置かれた明確な別種別（髪型・アイテクスチャ・眼鏡/指輪・
+/// Face Tracking・パーティクル）だけを安全に上書きする。
+/// 衣装語（Jacket/パーカー等）を含むタイトルは上書きしない。
+pub fn specific_category_override(
+    settled: crate::model::Category,
+    title: &str,
+    description: &str,
+    tags: &[String],
+) -> Option<(crate::model::Category, String)> {
+    use crate::model::Category;
+    let title_l = crate::normalize::nfkc(title).to_lowercase();
+    let desc_lead: String = crate::normalize::nfkc(description)
+        .to_lowercase()
+        .chars()
+        .take(200)
+        .collect();
+    let tags_l = crate::normalize::nfkc(&tags.join("\n")).to_lowercase();
+
+    match settled {
+        Category::Outfit => {
+            if crate::compat::pure_clothing_title(&title_l)
+                || crate::compat::outfit_description(description)
+            {
+                return None;
+            }
+            if crate::compat::has_hair_product(&title_l) {
+                return Some((Category::Hair, "hair".into()));
+            }
+            let title_eye_explicit = ["アイテクスチャ", "eye texture", "eyetexture", "瞳"]
+                .iter()
+                .any(|word| title_l.contains(word));
+            let eye_confirmed = crate::normalize::contains_ascii_word(&title_l, "eye")
+                && ["アイテクスチャ", "eye texture", "eyetexture", "瞳"]
+                    .iter()
+                    .any(|word| tags_l.contains(word) || desc_lead.contains(word));
+            if title_eye_explicit || eye_confirmed {
+                return Some((Category::Texture, "eye_texture".into()));
+            }
+            let accessory_word = [
+                "眼鏡",
+                "メガネ",
+                "glasses",
+                "指輪",
+                "ピアス",
+                "イヤリング",
+                "earring",
+                "ネックレス",
+                "チョーカー",
+                "ヘイロー",
+                "halo",
+                "ヘアピン",
+                "ヘアクリップ",
+                "hairpin",
+                "hairclip",
+            ]
+            .iter()
+            .any(|word| title_l.contains(word))
+                || crate::normalize::contains_ascii_word(&title_l, "ring");
+            if accessory_word {
+                return Some((Category::Accessory, "accessory".into()));
+            }
+            None
+        }
+        Category::Accessory => {
+            if ["face tracking", "facetracking", "フェイストラッキング"]
+                .iter()
+                .any(|word| title_l.contains(word))
+            {
+                return Some((Category::Gimmick, "expression_animation".into()));
+            }
+            let is_particle = title_l.contains("パーティクル")
+                || title_l.contains("ぱーてぃくる")
+                || title_l.contains("particle");
+            let has_accessory_noun = [
+                "アクセサリ",
+                "ピアス",
+                "イヤリング",
+                "earring",
+                "ヘアピン",
+                "ヘアクリップ",
+                "ヘイロー",
+                "halo",
+                "メガネ",
+                "眼鏡",
+                "glasses",
+                "指輪",
+                "ネックレス",
+                "チョーカー",
+            ]
+            .iter()
+            .any(|word| title_l.contains(word))
+                || crate::normalize::contains_ascii_word(&title_l, "ring");
+            if is_particle && !has_accessory_noun {
+                return Some((Category::Gimmick, "particle_effect".into()));
+            }
+            None
         }
         _ => None,
     }
@@ -251,7 +380,7 @@ mod tests {
             classify_listing("無関係な題", "Phone Shop", ""),
             (Category::Other, "other".into())
         );
-        assert_eq!(CLASSIFIER_VERSION, 10);
+        assert_eq!(CLASSIFIER_VERSION, 11);
     }
 
     #[test]

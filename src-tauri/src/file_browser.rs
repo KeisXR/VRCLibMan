@@ -11,7 +11,7 @@ use crate::library_files::{same_path, valid_booth_id, wait_for, without_verbatim
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -19,6 +19,14 @@ use std::time::Duration;
 pub(crate) const MAX_DIR_ENTRIES: usize = 2000;
 /// Entries read from one zip file.
 pub(crate) const MAX_ZIP_ENTRIES: usize = 5000;
+/// Entries a zip may declare before it is refused unread. The zip reader parses the whole
+/// central directory before `MAX_ZIP_ENTRIES` applies, and the listing's timeout only stops
+/// waiting for it, so the declared size is checked first. Asset zips hold far fewer.
+pub(crate) const MAX_ZIP_DECLARED_ENTRIES: u64 = 200_000;
+/// Central directory bytes a zip may declare (names, sizes and offsets of its entries).
+pub(crate) const MAX_ZIP_DIRECTORY_BYTES: u64 = 64 * 1024 * 1024;
+/// A longer entry path is cut for display.
+const MAX_ZIP_NAME_CHARS: usize = 400;
 /// A shared folder that stops answering ends the listing instead of freezing the tab.
 pub(crate) const LIST_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -379,10 +387,100 @@ pub(crate) fn clean_zip_path(name: &str) -> String {
         .join("/")
 }
 
+const NOT_A_ZIP: &str = "zip として読めません。壊れているか、別の形式です";
+const ZIP_TOO_LARGE: &str = "zip の中身が多すぎるため、一覧を表示できません";
+
+fn le16(bytes: &[u8], at: usize) -> u64 {
+    u64::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]))
+}
+
+fn le32(bytes: &[u8], at: usize) -> u64 {
+    u64::from(u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()))
+}
+
+fn le64(bytes: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
+}
+
+fn read_at<R: Read + Seek>(reader: &mut R, at: u64, buf: &mut [u8]) -> std::io::Result<()> {
+    reader.seek(SeekFrom::Start(at))?;
+    reader.read_exact(buf)
+}
+
+/// Read the end-of-central-directory record (and the ZIP64 one it points to) and refuse an
+/// archive that declares an absurd number of entries or central directory size, before the
+/// zip reader parses that directory. Reads at most the last 64 KiB and two small records.
+/// Use before `zip::ZipArchive::new` on any zip a person or a download handed in.
+pub(crate) fn zip_directory_ok<R: Read + Seek>(reader: &mut R) -> Result<(), String> {
+    const EOCD: u32 = 0x0605_4b50;
+    const LOCATOR: u32 = 0x0706_4b50;
+    const EOCD64: u32 = 0x0606_4b50;
+    const EOCD_LEN: usize = 22;
+    const CENTRAL_HEADER_LEN: u64 = 46;
+    let io = |_: std::io::Error| NOT_A_ZIP.to_string();
+    let len = reader.seek(SeekFrom::End(0)).map_err(io)?;
+    if len < EOCD_LEN as u64 {
+        return Err(NOT_A_ZIP.into());
+    }
+    let tail_len = len.min(EOCD_LEN as u64 + u64::from(u16::MAX));
+    let tail_start = len - tail_len;
+    let mut tail = vec![0u8; tail_len as usize];
+    read_at(reader, tail_start, &mut tail).map_err(io)?;
+    // The record nearest the end is the one the zip reader tries first.
+    let at = (0..=tail.len() - EOCD_LEN)
+        .rev()
+        .find(|&at| le32(&tail, at) == u64::from(EOCD))
+        .ok_or_else(|| NOT_A_ZIP.to_string())?;
+    let record = &tail[at..at + EOCD_LEN];
+    let eocd_pos = tail_start + at as u64;
+    let mut entries = le16(record, 10).max(le16(record, 8));
+    let mut size = le32(record, 12);
+    if entries == 0xFFFF || size == 0xFFFF_FFFF || le32(record, 16) == 0xFFFF_FFFF {
+        let mut locator = [0u8; 20];
+        if eocd_pos >= 20
+            && read_at(reader, eocd_pos - 20, &mut locator).is_ok()
+            && le32(&locator, 0) == u64::from(LOCATOR)
+        {
+            let offset = le64(&locator, 8);
+            let mut zip64 = [0u8; 56];
+            if offset >= eocd_pos - 20 {
+                return Err(NOT_A_ZIP.into());
+            }
+            read_at(reader, offset, &mut zip64).map_err(io)?;
+            if le32(&zip64, 0) != u64::from(EOCD64) {
+                return Err(NOT_A_ZIP.into());
+            }
+            entries = le64(&zip64, 32).max(le64(&zip64, 24));
+            size = le64(&zip64, 40);
+        }
+    }
+    if entries > MAX_ZIP_DECLARED_ENTRIES || size > MAX_ZIP_DIRECTORY_BYTES {
+        return Err(ZIP_TOO_LARGE.into());
+    }
+    if size > len || entries.saturating_mul(CENTRAL_HEADER_LEN) > size {
+        return Err(NOT_A_ZIP.into());
+    }
+    Ok(())
+}
+
+/// Very long names are cut for display; nothing is extracted, so the full name is not needed.
+fn display_zip_path(path: String) -> String {
+    if path.chars().count() <= MAX_ZIP_NAME_CHARS {
+        return path;
+    }
+    let mut cut: String = path.chars().take(MAX_ZIP_NAME_CHARS).collect();
+    cut.push('…');
+    cut
+}
+
 pub(crate) fn read_zip(path: PathBuf) -> Result<(Vec<ZipEntryView>, bool), String> {
     let file = File::open(&path).map_err(|_| "zip を開けません".to_string())?;
-    let mut archive = zip::ZipArchive::new(BufReader::new(file))
-        .map_err(|_| "zip として読めません。壊れているか、別の形式です".to_string())?;
+    let mut reader = BufReader::new(file);
+    zip_directory_ok(&mut reader)?;
+    reader
+        .seek(SeekFrom::Start(0))
+        .map_err(|_| "zip を開けません".to_string())?;
+    let mut archive = zip::ZipArchive::new(reader).map_err(|_| NOT_A_ZIP.to_string())?;
     let total = archive.len();
     let mut entries = Vec::new();
     for index in 0..total.min(MAX_ZIP_ENTRIES) {
@@ -396,7 +494,7 @@ pub(crate) fn read_zip(path: PathBuf) -> Result<(Vec<ZipEntryView>, bool), Strin
             continue;
         }
         entries.push(ZipEntryView {
-            path,
+            path: display_zip_path(path),
             dir,
             size: if dir { 0 } else { entry.size() },
         });
@@ -858,6 +956,82 @@ mod tests {
         std::fs::write(root.join("plain.txt"), b"x").unwrap();
         assert!(list_zip(&root.join("plain.txt").display().to_string(), "", "").is_err());
         assert!(list_zip(&root.join("missing.zip").display().to_string(), "", "").is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// An end record alone, declaring what the test asks for.
+    fn eocd(entries: u16, size: u32, offset: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&0x06054b50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&entries.to_le_bytes());
+        out.extend_from_slice(&entries.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn zips_that_declare_an_absurd_directory_are_refused_before_parsing() {
+        use std::io::Cursor;
+        // A real archive passes.
+        let root = temp_root("zip-bounds");
+        let archive = root.join("ok.zip");
+        write_zip(&archive, &[(b"a.txt", false, b"x")]);
+        let bytes = std::fs::read(&archive).unwrap();
+        assert!(zip_directory_ok(&mut Cursor::new(bytes)).is_ok());
+        // 65535 entries in a 46-byte directory cannot be.
+        let mut bad = vec![0u8; 64];
+        bad.extend(eocd(0xFFFE, 46, 0));
+        assert!(zip_directory_ok(&mut Cursor::new(bad)).is_err());
+        // A directory larger than the file.
+        let mut bad = vec![0u8; 64];
+        bad.extend(eocd(1, 1_000_000, 0));
+        assert!(zip_directory_ok(&mut Cursor::new(bad)).is_err());
+        // ZIP64: a billion entries declared through the ZIP64 record.
+        let mut big = vec![0u8; 16];
+        let zip64_at = big.len() as u64;
+        big.extend_from_slice(&0x06064b50u32.to_le_bytes());
+        big.extend_from_slice(&44u64.to_le_bytes());
+        big.extend_from_slice(&45u16.to_le_bytes());
+        big.extend_from_slice(&45u16.to_le_bytes());
+        big.extend_from_slice(&0u32.to_le_bytes());
+        big.extend_from_slice(&0u32.to_le_bytes());
+        big.extend_from_slice(&1_000_000_000u64.to_le_bytes());
+        big.extend_from_slice(&1_000_000_000u64.to_le_bytes());
+        big.extend_from_slice(&(46_000_000_000u64).to_le_bytes());
+        big.extend_from_slice(&0u64.to_le_bytes());
+        big.extend_from_slice(&0x07064b50u32.to_le_bytes());
+        big.extend_from_slice(&0u32.to_le_bytes());
+        big.extend_from_slice(&zip64_at.to_le_bytes());
+        big.extend_from_slice(&1u32.to_le_bytes());
+        big.extend(eocd(0xFFFF, 0xFFFF_FFFF, 0xFFFF_FFFF));
+        let err = zip_directory_ok(&mut Cursor::new(big.clone())).unwrap_err();
+        assert!(err.contains("多すぎる"), "{err}");
+        let path = root.join("huge.zip");
+        std::fs::write(&path, &big).unwrap();
+        assert!(list_zip(&path.display().to_string(), "", "").is_err());
+        // No end record at all.
+        assert!(zip_directory_ok(&mut Cursor::new(vec![0u8; 100])).is_err());
+        assert!(zip_directory_ok(&mut Cursor::new(Vec::new())).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn over_long_zip_names_are_cut_for_display() {
+        let root = temp_root("zip-long");
+        let archive = root.join("long.zip");
+        let name = "a".repeat(5000);
+        write_zip(&archive, &[(name.as_bytes(), false, b"x")]);
+        let listing = list_zip(&archive.display().to_string(), "", "").unwrap();
+        assert_eq!(listing.entries.len(), 1);
+        assert_eq!(
+            listing.entries[0].path.chars().count(),
+            MAX_ZIP_NAME_CHARS + 1
+        );
+        assert!(listing.entries[0].path.ends_with('…'));
         std::fs::remove_dir_all(root).unwrap();
     }
 

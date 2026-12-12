@@ -1,3 +1,4 @@
+import { ownString } from "../lookup";
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { openSettingsSection } from "../anchorScroll";
 import { api, assetUpdates, notifyAssetUpdatesConfigured } from "../api";
@@ -321,7 +322,7 @@ export function ExcludeProductButton({
                   void moveProduct(boothId, kind, value);
                 }}
               >
-                {GENRE_LABEL[value] ?? value}
+                {ownString(GENRE_LABEL, value) ?? value}
               </button>
             ))}
           </div>

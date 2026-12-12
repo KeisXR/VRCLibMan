@@ -429,7 +429,63 @@ pub(super) fn merge_flag(
     let changed = connection
         .execute(sql, params![if value { 1 } else { 0 }, booth_id])
         .sql()?;
-    Ok(changed > 0)
+    let cleared = if column == "is_adult" && value {
+        clear_adult_text(connection, booth_id)?
+    } else {
+        false
+    };
+    Ok(changed > 0 || cleared)
+}
+
+/// 年齢制限と分かった商品から、前に全年齢として残した本文（説明・BOOTH のカテゴリ・タグ）を消す。
+/// 初めから年齢制限として取り込んだ商品と同じ形にする（`import_data` はこれらを残さない）。
+/// 分類（種類・ジャンル・対応先）と手動の固定には触れない。公開終了の印の説明はアプリの文言なので残す。
+pub(super) fn clear_adult_text(connection: &Connection, booth_id: &str) -> Result<bool, String> {
+    let updated = connection
+        .execute(
+            "UPDATE products SET
+                description_snippet = CASE WHEN description_snippet = ?2 THEN description_snippet ELSE '' END,
+                booth_category_id = NULL,
+                booth_category_name = NULL,
+                booth_category_parent = NULL,
+                booth_tags = NULL
+             WHERE booth_id = ?1 AND IFNULL(is_adult, 0) != 0
+               AND (
+                 (description_snippet != '' AND description_snippet != ?2)
+                 OR booth_category_id IS NOT NULL
+                 OR booth_category_name IS NOT NULL
+                 OR booth_category_parent IS NOT NULL
+                 OR booth_tags IS NOT NULL
+               )",
+            params![booth_id, crate::model::UNAVAILABLE_DESCRIPTION],
+        )
+        .sql()?;
+    Ok(updated > 0)
+}
+
+/// 前の版で取り込んだ年齢制限の商品に残っている本文を、起動のたびにまとめて消す。
+/// `clear_adult_text` と同じ規則で、消すものがなければ何も書かない（何度呼んでも同じ結果）。
+/// 構造は変えないので `SCHEMA_VERSION` は上げない（前の版に戻しても開ける）。
+pub(super) fn clear_all_adult_text(connection: &Connection) -> Result<usize, String> {
+    connection
+        .execute(
+            "UPDATE products SET
+                description_snippet = CASE WHEN description_snippet = ?1 THEN description_snippet ELSE '' END,
+                booth_category_id = NULL,
+                booth_category_name = NULL,
+                booth_category_parent = NULL,
+                booth_tags = NULL
+             WHERE IFNULL(is_adult, 0) != 0
+               AND (
+                 (description_snippet != '' AND description_snippet != ?1)
+                 OR booth_category_id IS NOT NULL
+                 OR booth_category_name IS NOT NULL
+                 OR booth_category_parent IS NOT NULL
+                 OR booth_tags IS NOT NULL
+               )",
+            params![crate::model::UNAVAILABLE_DESCRIPTION],
+        )
+        .sql()
 }
 
 pub(super) fn merge_variation(
@@ -605,4 +661,146 @@ pub(super) fn merge_download(
         )
         .sql()?;
     Ok(changed > 0)
+}
+
+#[cfg(test)]
+mod adult_text_tests {
+    use super::*;
+
+    fn stored(
+        connection: &Connection,
+        booth_id: &str,
+    ) -> (
+        String,
+        Option<i64>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        i64,
+    ) {
+        connection
+            .query_row(
+                "SELECT description_snippet, booth_category_id, booth_category_name, booth_category_parent,
+                        booth_tags, IFNULL(is_adult, 0)
+                 FROM products WHERE booth_id = ?1",
+                [booth_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
+            )
+            .unwrap()
+    }
+
+    const ALL_AGES: &str = r#"{
+        "products": [{
+            "boothId": "7709001",
+            "title": "サンプル衣装",
+            "description": "全年齢のときの説明",
+            "category": {"id": 209, "name": "3D衣装", "parent": {"name": "3Dモデル"}},
+            "tags": ["VRChat"]
+        }]
+    }"#;
+
+    #[test]
+    fn a_product_that_turns_adult_on_reimport_loses_its_stored_body_text() {
+        let mut connection = open_memory().unwrap();
+        import_export_json(&mut connection, ALL_AGES).unwrap();
+        let before = stored(&connection, "7709001");
+        assert_eq!(before.0, "全年齢のときの説明");
+        assert!(before.1.is_some() && before.4.is_some());
+        // 利用者が固定した分類はそのまま残る。
+        move_product_genre(&mut connection, "7709001", "asset", "gimmick").unwrap();
+        let pinned = require_product(&connection, "7709001").unwrap();
+
+        import_export_json(
+            &mut connection,
+            r#"{"products": [{"boothId": "7709001", "title": "サンプル衣装", "isAdult": true,
+                "description": "年齢制限の本文", "tags": ["R-18"]}]}"#,
+        )
+        .unwrap();
+        let after = stored(&connection, "7709001");
+        assert_eq!(after, (String::new(), None, None, None, None, 1));
+        let kept = require_product(&connection, "7709001").unwrap();
+        assert_eq!(kept.category, pinned.category);
+        assert_eq!(kept.genre, pinned.genre);
+        assert!(kept.category_locked && kept.genre_locked);
+
+        // 公開終了の印（アプリの文言）は消さない。
+        connection
+            .execute(
+                "UPDATE products SET description_snippet = ?1 WHERE booth_id = '7709001'",
+                [crate::model::UNAVAILABLE_DESCRIPTION],
+            )
+            .unwrap();
+        assert!(!clear_adult_text(&connection, "7709001").unwrap());
+        assert_eq!(
+            stored(&connection, "7709001").0,
+            crate::model::UNAVAILABLE_DESCRIPTION
+        );
+    }
+}
+
+pub(crate) fn known_library_files(
+    connection: &Connection,
+) -> Result<HashMap<String, HashSet<String>>, String> {
+    let mut map: HashMap<String, HashSet<String>> = HashMap::new();
+    {
+        let mut statement = connection.prepare("SELECT booth_id FROM products").sql()?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .sql()?;
+        for booth_id in rows {
+            map.entry(booth_id.sql()?).or_default();
+        }
+    }
+    {
+        let mut statement = connection
+            .prepare("SELECT booth_id, downloadable_id, filename FROM product_files")
+            .sql()?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .sql()?;
+        for row in rows {
+            let (booth_id, downloadable_id, filename) = row.sql()?;
+            let entry = map.entry(booth_id).or_default();
+            if let Some(key) = crate::library_walk::download_identity_key_parts(
+                downloadable_id.as_deref(),
+                &filename,
+            ) {
+                entry.insert(key);
+            }
+        }
+    }
+    Ok(map)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn known_library_files_collects_products_and_download_keys() {
+        let mut connection = open_memory().unwrap();
+        import_export_json(
+            &mut connection,
+            r#"{"products": [
+                {"boothId": "7709100", "title": "商品A", "downloads": [
+                    {"filename": "a.zip", "downloadableId": "101"},
+                    {"filename": "b.zip"}
+                ]},
+                {"boothId": "7709101", "title": "商品B"}
+            ]}"#,
+        )
+        .unwrap();
+        let known = known_library_files(&connection).unwrap();
+        assert_eq!(
+            known.get("7709100").unwrap(),
+            &HashSet::from(["id:101".to_string(), "name:b.zip".to_string()])
+        );
+        assert!(known.get("7709101").unwrap().is_empty());
+    }
 }

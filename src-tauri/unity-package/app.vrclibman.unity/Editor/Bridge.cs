@@ -6,6 +6,7 @@
 using System;
 using System.IO;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using UnityEngine;
 
@@ -73,7 +74,7 @@ namespace VRCLibMan.Editor
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
-            throw new BridgeException("VRCLibMan の設定で「Unity の中から使う」をオンにしてください。オンにしたあと、もう一度「読み直す」を押してください。");
+            throw new BridgeException("VRCLibMan の「設定 → Unity」で「Unity の中から使う」をオンにしてください。オンにしたあと、もう一度「読み直す」を押してください。");
         }
 
         /// POST して本文を返す。別のスレッドから呼ぶ（Unity の窓を止めない）。
@@ -86,43 +87,197 @@ namespace VRCLibMan.Editor
         public static byte[] PostBytes(string route, string json)
         {
             var token = ReadToken();
-            var request = (HttpWebRequest)WebRequest.Create(BaseUrl + route);
-            request.Method = "POST";
-            request.ContentType = "application/json; charset=utf-8";
-            request.Headers[HttpRequestHeader.Authorization] = "Bearer " + token;
-            request.Timeout = TimeoutMs;
-            request.ReadWriteTimeout = TimeoutMs;
-            // 受信口は自分の PC の中なので、OS のプロキシを通さない。
-            request.Proxy = null;
-            var bytes = Encoding.UTF8.GetBytes(json);
-            request.ContentLength = bytes.Length;
             try
             {
-                using (var stream = request.GetRequestStream()) stream.Write(bytes, 0, bytes.Length);
-                using (var response = (HttpWebResponse)request.GetResponse()) return ReadBytes(response);
+                // コードを送る前に、受信口が本物の VRCLibMan かを確かめる。
+                EnsureServer(token);
+                return Send(BaseUrl + route, token, json, TimeoutMs);
             }
             catch (WebException error) when (error.Response is HttpWebResponse response)
             {
+                // 確かめた相手が答えた 404 などは確かめ直さない（サムネイルの無い商品が続くと hello の上限に当たる）。
+                // 401 はコードが作り直されたということなので、次は確かめ直す。
+                if (response.StatusCode == HttpStatusCode.Unauthorized) Forget();
                 var body = Encoding.UTF8.GetString(ReadBytes(response));
                 var message = ErrorMessage(body);
                 throw new BridgeException(string.IsNullOrEmpty(message)
-                    ? "VRCLibMan が応答しません（" + (int)response.StatusCode + "）"
+                    ? "VRCLibMan が応答しません（エラー " + (int)response.StatusCode + "）"
                     : message);
             }
             catch (WebException)
             {
-                throw new BridgeException("VRCLibMan に接続できません。アプリを起動してから「読み直す」を押してください。");
+                Forget();
+                throw new BridgeException(ConnectFailed);
             }
+            catch (IOException)
+            {
+                Forget();
+                throw new BridgeException(ConnectFailed);
+            }
+            catch (BridgeException)
+            {
+                Forget();
+                throw;
+            }
+        }
+
+        const string ConnectFailed = "VRCLibMan に接続できません。アプリを起動してから「読み直す」を押してください。";
+
+        /// token が null なら Authorization を付けない（hello）。HTTP のエラーは WebException のまま投げる。
+        static byte[] Send(string url, string token, string json, int timeoutMs)
+        {
+            var request = (HttpWebRequest)WebRequest.Create(url);
+            request.Method = "POST";
+            request.ContentType = "application/json; charset=utf-8";
+            if (token != null) request.Headers[HttpRequestHeader.Authorization] = "Bearer " + token;
+            request.Timeout = timeoutMs;
+            request.ReadWriteTimeout = timeoutMs;
+            // 受信口は自分の PC の中なので、OS のプロキシを通さない。
+            request.Proxy = null;
+            var bytes = Encoding.UTF8.GetBytes(json);
+            request.ContentLength = bytes.Length;
+            using (var stream = request.GetRequestStream()) stream.Write(bytes, 0, bytes.Length);
+            using (var response = (HttpWebResponse)request.GetResponse()) return ReadBytes(response);
+        }
+
+        // ---- 受信口が本物であることの確かめ（アプリの local_import.rs の hello、mcp_api::server_proof） ----
+        // アプリが止まっている間は、別のプロセスが 17321 番を先に開けられる。コードを送る前に新しい乱数（nonce）を
+        // /unity/hello へ送り、HMAC-SHA256(鍵 = コードの文字列, 文 = ラベル || nonce) が返るときだけコードを送る。
+        // 確かめた結果は VerifyWindowMs の間だけ使い、接続できないときと 401 のときに捨てる（相手が答えた 404 などでは捨てない）。
+        // ドメインの読み直しでも static が初期化されるので確かめ直す。
+
+        const string HelloUrl = "http://127.0.0.1:17321/unity/hello";
+        const string ProofLabel = "vrclibman-unity-server-proof-v1";
+        const int HelloTimeoutMs = 5000;
+        const long VerifyWindowMs = 3000;
+        /// 応答の上限。いちばん大きいのはプロジェクト・検索の JSON で、サムネイル（96px の PNG）はずっと小さい。
+        const int MaxResponseBytes = 8 * 1024 * 1024;
+        const string NotVrcLibMan = "127.0.0.1:17321 で応答しているのは VRCLibMan ではない可能性があります。VRCLibMan を起動し直してから「読み直す」を押してください（古い版の VRCLibMan なら、アプリを更新してください）。";
+
+        static readonly object verifyLock = new object();
+        static string verifiedToken;
+        static long verifiedAt;
+
+        static void Forget()
+        {
+            lock (verifyLock) verifiedToken = null;
+        }
+
+        [Serializable]
+        class HelloReply
+        {
+            public string proof;
+        }
+
+        static void EnsureServer(string token)
+        {
+            var window = VerifyWindowMs * System.Diagnostics.Stopwatch.Frequency / 1000;
+            lock (verifyLock)
+            {
+                if (verifiedToken == token && System.Diagnostics.Stopwatch.GetTimestamp() - verifiedAt < window) return;
+                verifiedToken = null;
+            }
+            var nonce = new byte[32];
+            using (var random = RandomNumberGenerator.Create()) random.GetBytes(nonce);
+            byte[] body;
+            try
+            {
+                body = Send(HelloUrl, null, "{\"nonce\":\"" + ToHex(nonce) + "\"}", HelloTimeoutMs);
+            }
+            catch (WebException error) when (error.Response is HttpWebResponse response)
+            {
+                // 相手が本物か分からないので、本文の文は見せない。404 は VRCLibMan ではないか hello の無い古い版。
+                var status = (int)response.StatusCode;
+                response.Close();
+                if (status == 403) throw new BridgeException("VRCLibMan の「設定 → Unity」で「Unity の中から使う」をオンにしてください。");
+                if (status == 429 || status == 503) throw new BridgeException("VRCLibMan が混み合っています。少し待ってから「読み直す」を押してください。");
+                throw new BridgeException(NotVrcLibMan);
+            }
+            catch (WebException)
+            {
+                throw new BridgeException(ConnectFailed);
+            }
+            catch (IOException)
+            {
+                throw new BridgeException(ConnectFailed);
+            }
+            string proofText = null;
+            try
+            {
+                proofText = JsonUtility.FromJson<HelloReply>(Encoding.UTF8.GetString(body))?.proof;
+            }
+            catch (ArgumentException) { }
+            var proof = FromHex(proofText);
+            byte[] expected;
+            var label = Encoding.ASCII.GetBytes(ProofLabel);
+            var message = new byte[label.Length + nonce.Length];
+            Buffer.BlockCopy(label, 0, message, 0, label.Length);
+            Buffer.BlockCopy(nonce, 0, message, label.Length, nonce.Length);
+            using (var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(token))) expected = hmac.ComputeHash(message);
+            if (proof == null || !SameBytes(proof, expected)) throw new BridgeException(NotVrcLibMan);
+            lock (verifyLock)
+            {
+                verifiedToken = token;
+                verifiedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+            }
+        }
+
+        static string ToHex(byte[] bytes)
+        {
+            var text = new StringBuilder(bytes.Length * 2);
+            foreach (var b in bytes) text.Append(b.ToString("x2"));
+            return text.ToString();
+        }
+
+        /// 16 進数 64 文字を 32 バイトに戻す。形が違えば null。
+        static byte[] FromHex(string text)
+        {
+            if (text == null || text.Length != 64) return null;
+            var bytes = new byte[32];
+            for (var i = 0; i < 32; i++)
+            {
+                var high = HexValue(text[i * 2]);
+                var low = HexValue(text[i * 2 + 1]);
+                if (high < 0 || low < 0) return null;
+                bytes[i] = (byte)(high << 4 | low);
+            }
+            return bytes;
+        }
+
+        static int HexValue(char c)
+        {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+            if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+            return -1;
+        }
+
+        /// 長さが同じなら、中身によらず同じ時間で比べる。
+        static bool SameBytes(byte[] left, byte[] right)
+        {
+            if (left.Length != right.Length) return false;
+            var diff = 0;
+            for (var i = 0; i < left.Length; i++) diff |= left[i] ^ right[i];
+            return diff == 0;
         }
 
         static byte[] ReadBytes(HttpWebResponse response)
         {
             using (response)
-            using (var stream = response.GetResponseStream())
-            using (var memory = new MemoryStream())
             {
-                stream.CopyTo(memory);
-                return memory.ToArray();
+                if (response.ContentLength > MaxResponseBytes) throw new BridgeException("VRCLibMan の応答が大きすぎます。");
+                using (var stream = response.GetResponseStream())
+                using (var memory = new MemoryStream())
+                {
+                    var buffer = new byte[81920];
+                    int read;
+                    while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        if (memory.Length + read > MaxResponseBytes) throw new BridgeException("VRCLibMan の応答が大きすぎます。");
+                        memory.Write(buffer, 0, read);
+                    }
+                    return memory.ToArray();
+                }
             }
         }
 

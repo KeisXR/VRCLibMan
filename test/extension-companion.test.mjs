@@ -2,10 +2,20 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import vm from 'node:vm';
-import {webcrypto} from 'node:crypto';
+import {webcrypto,createHmac} from 'node:crypto';
 import test from 'node:test';
 const require=createRequire(import.meta.url);
 const helper=require('../extension/companion.js');
+const shared=require('../extension/shared.js');
+// The connection key the fake app hands out on POST /pair, and the pending-notification mark made from it.
+const KEY='0123456789abcdef0123456789abcdef';
+const OTHER_KEY='fedcba9876543210fedcba9876543210';
+const CID=await shared.connectionId(webcrypto.subtle,KEY);
+const OTHER_CID=await shared.connectionId(webcrypto.subtle,OTHER_KEY);
+const PAIRED={extensionKey:KEY,connectionId:CID,extensionKeyObtained:true,pairingToken:''};
+const UNPAIRED={extensionKey:'',connectionId:'',extensionKeyObtained:false,pairingToken:''};
+const LEGACY={extensionKey:'',connectionId:'',extensionKeyObtained:false,pairingToken:'ABCD-2345'};
+const proofFor=(key,nonceHex)=>createHmac('sha256',key).update(Buffer.concat([Buffer.from('vrclibman-extension-server-proof-v1'),Buffer.from(nonceHex,'hex')])).digest('hex');
 const product={boothId:'123456',title:'テスト衣装',downloads:[{filename:'sample.zip',variation:'見本A用',downloadableId:'555555'}]};
 const EXT='a'.repeat(32);
 const page=(url='https://booth.pm/ja/items/123456')=>({id:EXT,url,tab:{id:1}});
@@ -14,13 +24,16 @@ const offscreenPage={id:EXT,url:`chrome-extension://${EXT}/offscreen.html`};
 function event(){const listeners=[];return {listeners,addListener(fn){listeners.push(fn);}};}
 // Requests other than the periodic version check, which may interleave with retries.
 const local=w=>w.sent.filter(row=>row.path!=='/health');
+const HANDSHAKE=['/extension/hello','/pair'];
 
 // Service worker under test with an in-memory browser. Local requests are answered by options.app.
 function worker(initial={}, previousItems=[], options={}) {
-  const data={pairingToken:'ABCD-2345',routeDownloads:true,...structuredClone(initial)};
+  const data={...PAIRED,routeDownloads:true,...structuredClone(initial)};
   const session={...structuredClone(options.session||{})};
   const items=structuredClone(previousItems);const sent=[];const opened=[];const removed=[];const offscreenMessages=[];const savedFiles=[];const reloads=[];
   let online=options.online!==false;let httpStatus=200;let rejectId='';let offscreen=false;
+  // The fake listener: a real VRCLibMan by default. options.hello: 404 | 'wrong'; options.pair: 404.
+  let appKey=options.appKey||KEY;const all=[];
   const app=options.app||{};
   const changes=event();const erased=event();const messages=event();const filenames=event();const alarms=event();const startup=event();const installed=event();
   const area=(store)=>({async get(defaults){const base=typeof defaults==='string'?{[defaults]:undefined}:defaults;return {...base,...structuredClone(store)};},async set(values){Object.assign(store,structuredClone(values));}});
@@ -43,14 +56,26 @@ function worker(initial={}, previousItems=[], options={}) {
       async download(options){if(options.url.startsWith('blob:')){savedFiles.push(options);return 900;}const id=items.length+1;const item={id,url:options.url,filename:`/Downloads/${options.filename}`,state:'in_progress',mime:'application/zip',fileSize:42};items.push(item);return id;}}
   };
   const context=vm.createContext({chrome,URL,AbortSignal,crypto:webcrypto,setTimeout:(fn,ms)=>setTimeout(fn,Math.min(ms,5)),clearTimeout,Date,
-    async fetch(url,options){if(!online)throw new TypeError('Failed to fetch');const body=options.body ? JSON.parse(options.body) : {};const path=url.replace('http://127.0.0.1:17321','');sent.push({url,path,body,options});
+    async fetch(url,request){if(!online)throw new TypeError('Failed to fetch');const body=request.body ? JSON.parse(request.body) : {};const path=url.replace('http://127.0.0.1:17321','');
+      all.push({url,path,body,options:request});
+      if(path==='/extension/hello'){
+        if(options.hello===404)return {ok:false,status:404,async json(){return {error:'偽の受信口の文'};}};
+        const proof=options.hello==='wrong'?proofFor(OTHER_KEY,body.nonce):proofFor(appKey,body.nonce);
+        return {ok:true,status:200,async json(){return {proof};}};
+      }
+      if(path==='/pair'){
+        if(options.pair===404)return {ok:false,status:404,async json(){return {};}};
+        const ok=request.headers.Authorization==='Bearer ABCD-2345';
+        return {ok,status:ok?200:401,async json(){return ok?{key:appKey}:{error:'x'};}};
+      }
+      sent.push({url,path,body,options:request});
       const status=body.notificationId===rejectId?400:httpStatus;
       const reply=app[path]?app[path](body):{ok:true,products:[]};
       return {ok:status===200,status,async json(){return reply;}};}});
   context.importScripts=(...paths)=>{for(const p of paths)vm.runInContext(readFileSync(new URL(`../extension/${p}`,import.meta.url),'utf8'),context);};
   vm.runInContext(readFileSync(new URL('../extension/background.js',import.meta.url),'utf8'),context);
-  return {data,session,items,erased,sent,opened,removed,offscreenMessages,savedFiles,reloads,context,chrome,
-    offline(){online=false;},online(){online=true;},status(value){httpStatus=value;},reject(value){rejectId=value;},
+  return {data,session,items,erased,sent,all,opened,removed,offscreenMessages,savedFiles,reloads,context,chrome,
+    offline(){online=false;},online(){online=true;},status(value){httpStatus=value;},reject(value){rejectId=value;},setAppKey(value){appKey=value;},
     async idle(){await vm.runInContext('serial',context);await vm.runInContext('jobSerial',context);},
     async message(message,sender=popup){return new Promise(resolve=>{const result=messages.listeners[0](message,sender,resolve);if(result!==true)resolve(undefined);});},
     async finish(index=0){items[index].state='complete';changes.listeners[0]({id:items[index].id,state:{current:'complete'}});await vm.runInContext('serial',context);},
@@ -78,7 +103,7 @@ test('a stopped app is woken with a visible launch tab, which closes once the ap
 });
 
 test('ambiguous file or missing pairing does not launch the app or import', async()=>{
-  for (const [initial,id] of [[{pairingToken:''},'555555'],[{},'999999']]) {
+  for (const [initial,id] of [[UNPAIRED,'555555'],[{},'999999']]) {
     const w=worker(initial);
     assert.ok((await w.message({type:'import-download',downloadableId:id},page())).error);
     assert.equal(w.opened.length,0);assert.equal(w.sent.length,0);
@@ -138,11 +163,11 @@ test('completion survives offline and worker restart, preserving exact variation
 });
 test('non-2xx replies keep notification pending and token changes do not send to another pairing',async()=>{
   const w=worker();await w.message({type:'start-download',tabId:1,downloadableId:'555555'});w.status(400);await w.finish();
-  assert.equal(w.data.pendingDeliveries.length,1);w.status(200);w.data.pairingToken='ZZZZ-9999';const count=local(w).length;await w.retry();
+  assert.equal(w.data.pendingDeliveries.length,1);w.status(200);w.setAppKey(OTHER_KEY);Object.assign(w.data,{extensionKey:OTHER_KEY,connectionId:OTHER_CID});const count=local(w).length;await w.retry();
   assert.equal(local(w).length,count);assert.equal(w.data.pendingDeliveries.length,1);
 });
 test('one rejected notification does not block later deliveries',async()=>{
-  const entries=['bad','good'].map(id=>({id,token:'ABCD2345',notice:{notificationId:id}}));
+  const entries=['bad','good'].map(id=>({id,token:CID,notice:{notificationId:id}}));
   const w=worker({pendingDeliveries:entries});w.reject('bad');await w.retry();
   assert.deepEqual(w.data.pendingDeliveries.map(row=>row.id),['bad']);
   assert.deepEqual(local(w).map(row=>row.body.notificationId),['bad','good']);
@@ -260,12 +285,101 @@ test('a checkout waits for the app and is not read when automatic registration i
 test('an order history page the user opened is passed on once, only while registration is on',async()=>{
   const w=worker();
   const sender={id:EXT,url:'https://accounts.booth.pm/orders?page=2',tab:{id:3}};
-  await w.message({type:'orders-page',kind:'list',href:'https://accounts.booth.pm/orders?page=2',orders:[{orderId:'90000001'}]},sender);
+  await w.message({type:'orders-page',kind:'list',href:'https://accounts.booth.pm/orders?page=2',orders:[{orderId:'90000001',state:'confirmed',orderedAt:null,title:''}]},sender);
   assert.equal(w.sent.at(-1).path,'/purchases/list');
-  assert.deepEqual(w.sent.at(-1).body.orders,[{orderId:'90000001'}]);
+  assert.deepEqual(w.sent.at(-1).body.orders,[{orderId:'90000001',state:'confirmed',orderedAt:null,title:''}]);
   const off=worker({autoPurchase:false});
   await off.message({type:'orders-page',kind:'list',href:'https://accounts.booth.pm/orders',orders:[]},{...sender,url:'https://accounts.booth.pm/orders'});
   assert.equal(off.sent.length,0);
+});
+
+test('an order history page is relayed only from the orders pages, with checked and bounded values',async()=>{
+  const list={type:'orders-page',kind:'list',href:'https://accounts.booth.pm/orders',orders:[
+    {orderId:'90000001',state:'confirmed',orderedAt:'2026-11-02T09:30:20+09:00',title:'あ'.repeat(5000),extra:'x'},
+    {orderId:'../1',state:'confirmed',orderedAt:null,title:'不正な番号'},
+    {orderId:'90000002',state:'gift-for-attacker',orderedAt:null,title:'知らない状態'},
+    {orderId:'90000003',state:'cancelled',orderedAt:'not a date',title:42},
+    ...Array.from({length:300},(_,i)=>({orderId:String(91000000+i),state:'pending',orderedAt:null,title:''})),
+  ]};
+  const w=worker();
+  const sender={id:EXT,url:'https://accounts.booth.pm/orders',tab:{id:3}};
+  assert.equal((await w.message(list,sender)).ok,true);
+  const sent=w.sent.filter(row=>row.path==='/purchases/list');
+  assert.equal(sent.length,1);
+  const orders=sent[0].body.orders;
+  assert.ok(orders.length<=100,'the count is capped');
+  assert.deepEqual(orders[0],{orderId:'90000001',state:'confirmed',orderedAt:'2026-11-02T09:30:20+09:00',title:'あ'.repeat(1000)});
+  assert.deepEqual(orders[1],{orderId:'90000003',state:'cancelled',orderedAt:null,title:''});
+  assert.equal(orders.some(order=>order.orderId==='../1'||order.orderId==='90000002'),false);
+
+  // Other pages, other hosts and a sender that is not the page named are not relayed.
+  for (const [href,url] of [
+    ['https://booth.pm/orders','https://booth.pm/orders'],
+    ['https://accounts.booth.pm/library','https://accounts.booth.pm/library'],
+    ['https://accounts.booth.pm/orders/90000001','https://accounts.booth.pm/orders/90000001'],
+    ['https://accounts.booth.pm/orders','https://accounts.booth.pm/orders/90000002'],
+    ['https://accounts.booth.pm.evil.test/orders','https://accounts.booth.pm.evil.test/orders'],
+  ]) {
+    const other=worker();
+    const answer=await other.message({...list,href},{...sender,url});
+    assert.notEqual(answer?.ok,true,href);
+    assert.equal(other.sent.filter(row=>row.path.startsWith('/purchases/')).length,0,href);
+  }
+
+  const detailPage={id:EXT,url:'https://accounts.booth.pm/orders/90000001',tab:{id:4}};
+  const detail={type:'orders-page',kind:'detail',href:'https://accounts.booth.pm/orders/90000001',detail:{
+    orderId:'90000001',state:'confirmed',orderedAt:'2026-11-02T09:30:20+09:00',totalYen:-5,gift:'yes',address:'送ってはいけない',
+    items:[
+      {boothId:'1234567',name:'見本',shop:'店',priceYen:2000,boostYen:Number.NaN,quantity:1,downloadUrl:'https://evil.example/'},
+      {boothId:'x',name:'不正な商品',shop:'',priceYen:1,boostYen:null,quantity:1},
+      {boothId:'7654321',name:'',shop:'',priceYen:1,boostYen:null,quantity:1},
+      {boothId:'7654322',name:'個数が変',shop:'',priceYen:1.5,boostYen:Infinity,quantity:0},
+    ],
+  }};
+  const d=worker();
+  assert.equal((await d.message(detail,detailPage)).ok,true);
+  const posted=d.sent.find(row=>row.path==='/purchases/detail').body;
+  assert.equal(posted.href,'https://accounts.booth.pm/orders/90000001');
+  assert.deepEqual(posted.detail,{orderId:'90000001',state:'confirmed',orderedAt:'2026-11-02T09:30:20+09:00',totalYen:null,gift:false,items:[
+    {boothId:'1234567',name:'見本',shop:'店',priceYen:2000,boostYen:null,quantity:1},
+    {boothId:'7654322',name:'個数が変',shop:'',priceYen:null,boostYen:null,quantity:1},
+  ]});
+  // A detail whose order number is not the page's own is dropped.
+  const mismatch=worker();
+  await mismatch.message({...detail,detail:{...detail.detail,orderId:'90000009'}},detailPage);
+  assert.equal(mismatch.sent.filter(row=>row.path.startsWith('/purchases/')).length,0);
+  const listAsDetail=worker();
+  await listAsDetail.message({...detail,href:'https://accounts.booth.pm/orders'},{...detailPage,url:'https://accounts.booth.pm/orders'});
+  assert.equal(listAsDetail.sent.filter(row=>row.path.startsWith('/purchases/')).length,0);
+});
+
+test('a BOOTH page gets only the per-product marks it draws, for checked product IDs',async()=>{
+  const reply={products:[{boothId:'123456',registered:true,owned:true,localRecorded:false,filesKnown:true,savedFiles:['555555','../x'],
+    avatars:[{id:'a1',name:'見本アバター',viaBaseBody:true,path:'C:/secret'}],title:'返してはいけない題',localPath:'C:/Users/secret/file.zip'}],note:'返さない'};
+  const w=worker({},[],{app:{'/product-status':()=>reply}});
+  const ids=['123456','../1','abc',123457,...Array.from({length:200},(_,i)=>String(200000+i))];
+  const answer=await w.message({type:'product-status',ids},page());
+  const asked=w.sent.find(row=>row.path==='/product-status').body.ids;
+  assert.ok(asked.length<=100);
+  assert.ok(asked.every(id=>/^\d{4,12}$/.test(id)));
+  assert.deepEqual(asked.slice(0,2),['123456','123457']);
+  assert.deepEqual(structuredClone(answer),{products:[{boothId:'123456',registered:true,owned:true,localRecorded:false,filesKnown:true,
+    avatars:[{id:'a1',name:'見本アバター',viaBaseBody:true}],savedFiles:['555555']}]});
+  // Nothing valid to ask: the app is not asked.
+  const none=worker({},[],{app:{'/product-status':()=>reply}});
+  assert.deepEqual(structuredClone(await none.message({type:'product-status',ids:['x','../1']},page())),{products:[]});
+  assert.equal(none.sent.some(row=>row.path==='/product-status'),false);
+  // The extension's own pages still get the whole answer.
+  const own=worker({},[],{app:{'/product-status':()=>reply}});
+  assert.equal((await own.message({type:'product-status',ids:['123456']})).products[0].title,'返してはいけない題');
+});
+
+test('a file from another site saved in a folder named like ours is not reported to the app',async()=>{
+  const w=worker();
+  w.items.push({id:9,url:'https://evil.example/items/5058077/pack.zip',referrer:'https://evil.example/',filename:'/Downloads/VRCLibMan/5058077/pack.zip',state:'complete',mime:'application/zip',fileSize:10});
+  await w.finish(0);
+  assert.equal(w.sent.some(row=>row.path==='/download-finished'),false);
+  assert.equal(w.data.pendingDeliveries?.length||0,0);
 });
 
 test('a new-purchase job asks for known IDs, hands the walk to the offscreen document and delivers the result',async()=>{
@@ -302,7 +416,7 @@ test('a finished full library walk is sent as a complete file list; without pair
   // 「アプリで開く」 sends one product ID and nothing else.
   assert.equal((await w.message({type:'open-in-app',id:'123456',route:'#/settings'})).ok,true);
   assert.deepEqual(w.sent.at(-1).path+JSON.stringify(w.sent.at(-1).body),'/library/open{"id":"123456"}');
-  const unpaired=worker({pairingToken:''});
+  const unpaired=worker(UNPAIRED);
   const job=await unpaired.message({type:'job-start',kind:'library'});
   await unpaired.message({type:'walk-result',id:job.id,kind:'library',products:[{boothId:'9003'}],pages:1,complete:true},offscreenPage);
   assert.equal(unpaired.sent.length,0);
@@ -311,20 +425,29 @@ test('a finished full library walk is sent as a complete file list; without pair
   assert.match(unpaired.session.job.line,/商品情報をファイルに保存しました/);
 });
 
-test('a purchase-history job needs the app, passes its own code to the walker and records the summary',async()=>{
+test('a purchase-history job needs the app, relays the walker\'s requests itself and records the summary',async()=>{
   const w=worker({},[],{app:{'/purchases/state':()=>({complete:true})}});
   const started=await w.message({type:'job-start',kind:'purchases'});
   const walk=w.offscreenMessages.find(m=>m.type==='walk');
   assert.equal(walk.job.complete,true);
-  assert.equal(walk.job.token,'ABCD-2345');
-  assert.equal(walk.job.version,'0.8.3');
+  assert.equal(walk.job.app,true);
+  assert.equal(walk.job.token,undefined);
+  assert.equal(JSON.stringify(walk).includes(KEY),false,'the offscreen document never gets the key');
+  // The walker's app requests come back to the worker, only for this running purchase walk and its four routes.
+  const relayed=await w.message({type:'walk-app',id:started.id,path:'/purchases/pending'},offscreenPage);
+  assert.equal(relayed.ok,true);
+  assert.equal(w.sent.at(-1).path,'/purchases/pending');
+  assert.equal(w.sent.at(-1).options.headers.Authorization,`Bearer ${KEY}`);
+  assert.match((await w.message({type:'walk-app',id:started.id,path:'/library/open',body:{id:'1'}},offscreenPage)).error,/対応していません/);
+  assert.match((await w.message({type:'walk-app',id:'other',path:'/purchases/pending'},offscreenPage)).error,/対応していません/);
+  assert.equal(await w.message({type:'walk-app',id:started.id,path:'/purchases/pending'},popup),undefined);
   await w.message({type:'walk-result',id:started.id,kind:'purchases',purchases:{pages:2,added:3,details:3,notice:''}},offscreenPage);
   assert.equal(w.session.job.state,'done');
   assert.match(w.session.job.line,/購入履歴 2 ページ、新しい注文 3 件、詳細 3 件/);
   // 「アプリで開く」 sends one product ID and nothing else.
   assert.equal((await w.message({type:'open-in-app',id:'123456',route:'#/settings'})).ok,true);
   assert.deepEqual(w.sent.at(-1).path+JSON.stringify(w.sent.at(-1).body),'/library/open{"id":"123456"}');
-  const unpaired=worker({pairingToken:''});
+  const unpaired=worker(UNPAIRED);
   assert.match((await unpaired.message({type:'job-start',kind:'purchases'})).error,/ペアリング/);
   assert.equal(unpaired.session.job.state,'error');
 });
@@ -404,17 +527,17 @@ test('the side panel library is answered to the extension\'s own pages only, nev
   assert.equal((await w.message({type:'library-product',id:123456})).boothId,'123456');
   const sent=w.sent.filter(row=>row.path.startsWith('/library/'));
   assert.deepEqual(sent.map(row=>row.body),[{},{avatar:'a'},{kind:'world'},{kind:'asset'},{id:'123456'}]);
-  for(const request of sent){assert.equal(request.options.method,'POST');assert.equal(request.options.credentials,'omit');assert.equal(request.options.headers.Authorization,'Bearer ABCD-2345');}
+  for(const request of sent){assert.equal(request.options.method,'POST');assert.equal(request.options.credentials,'omit');assert.equal(request.options.headers.Authorization,`Bearer ${KEY}`);}
   // 「アプリで開く」 sends one product ID and nothing else.
   assert.equal((await w.message({type:'open-in-app',id:'123456',route:'#/settings'})).ok,true);
   assert.deepEqual(w.sent.at(-1).path+JSON.stringify(w.sent.at(-1).body),'/library/open{"id":"123456"}');
-  const unpaired=worker({pairingToken:''});
+  const unpaired=worker(UNPAIRED);
   assert.match((await unpaired.message({type:'library-avatars'})).error,/接続を設定/);
   assert.equal(unpaired.sent.some(row=>row.path.startsWith('/library/')),false);
 });
 
 test('an app that refuses a delivery (4xx) is not retried every minute; the side panel can resend or dismiss it',async()=>{
-  const entries=['bad','good'].map(id=>({id,token:'ABCD2345',notice:{notificationId:id,filename:`${id}.zip`}}));
+  const entries=['bad','good'].map(id=>({id,token:CID,notice:{notificationId:id,filename:`${id}.zip`}}));
   const w=worker({pendingDeliveries:entries,downloadLog:[{id:'bad',state:'pending'}]});w.reject('bad');await w.retry();
   assert.deepEqual(w.data.pendingDeliveries.map(row=>row.id),['bad']);
   assert.match(w.data.pendingDeliveries[0].permanentError,/400/);
@@ -427,10 +550,10 @@ test('an app that refuses a delivery (4xx) is not retried every minute; the side
   assert.equal(w.data.pendingDeliveries.length,0);
   // 認証や回数制限の失敗は、自動の送り直しを続ける。
   for(const status of [401,408,429,500]){
-    const t=worker({pendingDeliveries:[{id:'x',token:'ABCD2345',notice:{notificationId:'x'}}]});t.status(status);await t.retry();
+    const t=worker({pendingDeliveries:[{id:'x',token:CID,notice:{notificationId:'x'}}]});t.status(status);await t.retry();
     assert.equal(t.data.pendingDeliveries[0].permanentError,undefined,String(status));
   }
-  const d=worker({pendingDeliveries:[{id:'bad',token:'ABCD2345',permanentError:'x',notice:{notificationId:'bad'}}],downloadLog:[{id:'bad',state:'pending'}]});
+  const d=worker({pendingDeliveries:[{id:'bad',token:CID,permanentError:'x',notice:{notificationId:'bad'}}],downloadLog:[{id:'bad',state:'pending'}]});
   assert.equal((await d.message({type:'dismiss-delivery',id:'bad'})).ok,true);
   assert.equal(d.data.pendingDeliveries.length,0);
   assert.equal(local(d).length,0,'dismissing sends nothing');
@@ -441,7 +564,7 @@ test('an app that refuses a delivery (4xx) is not retried every minute; the side
 test('stale download records are cleaned: unbound after 5 minutes, gone or finished downloads, and erased ones',async()=>{
   const old=new Date(Date.now()-6*60*1000).toISOString();
   const fresh=new Date().toISOString();
-  const intent=(id,extra)=>({id,token:'ABCD2345',product:{boothId:'123456'},file:{downloadableId:id,filename:`${id}.zip`},url:`https://booth.pm/downloadables/${id}`,...extra});
+  const intent=(id,extra)=>({id,token:CID,product:{boothId:'123456'},file:{downloadableId:id,filename:`${id}.zip`},url:`https://booth.pm/downloadables/${id}`,...extra});
   const w=worker({downloadIntents:[
     intent('100001',{startedAt:old}),
     intent('100002',{startedAt:fresh}),
@@ -480,13 +603,16 @@ test('「この注文だけを送る」 sends the open order detail and the down
   const href='https://accounts.booth.pm/orders/90000003';
   const withFiles={boothId:'123456',title:'見本の衣装',downloads:[{filename:'a.zip',downloadableId:'555555',variation:''}]};
   const noFiles={boothId:'234567',title:'見本の小物',downloads:[]};
-  const w=worker({},[],{tabUrl:href,products:[withFiles,noFiles],tabReply:()=>({href,detail:{orderId:'90000003',gift:false,items:[]}}),app:{'/import':(body)=>({inserted:body.products.length,updated:0})}});
+  const item={boothId:'123456',name:'見本の衣装',shop:'見本の店',priceYen:500,boostYen:null,quantity:1};
+  const detail={orderId:'90000003',state:'confirmed',orderedAt:'2026-01-02T03:04:05+09:00',totalYen:500,gift:false,items:[item]};
+  // 自動で送るときと同じ形の確かめを通る。ページから余計な値が届いても送らない。
+  const w=worker({},[],{tabUrl:href,products:[withFiles,noFiles],tabReply:()=>({href,detail:{...detail,address:'見本の住所'}}),app:{'/import':(body)=>({inserted:body.products.length,updated:0})}});
   const result=await w.message({type:'manual-order-detail',tabId:1});
   assert.equal(result.ok,true);
-  assert.deepEqual(w.sent.find(row=>row.path==='/purchases/detail').body,{href,detail:{orderId:'90000003',gift:false,items:[]}});
+  assert.deepEqual(w.sent.find(row=>row.path==='/purchases/detail').body,{href,detail});
   assert.deepEqual(w.sent.find(row=>row.path==='/import').body.products.map(row=>row.boothId),['123456']);
   assert.equal(w.data.importHistory[0].kind,'manual-order-detail');
-  const gift=worker({},[],{tabUrl:href,products:[withFiles],tabReply:()=>({href,detail:{orderId:'90000003',gift:true,items:[]}})});
+  const gift=worker({},[],{tabUrl:href,products:[withFiles],tabReply:()=>({href,detail:{...detail,gift:true}})});
   assert.equal((await gift.message({type:'manual-order-detail',tabId:1})).ok,true);
   assert.equal(gift.sent.some(row=>row.path==='/import'),false);
   const wrong=worker({},[],{tabUrl:href,tabReply:()=>({href,detail:{orderId:'90000009'}})});
@@ -500,7 +626,10 @@ test('「最初から読み直す」 starts a full purchase-history walk and rec
   assert.equal(started.ok,true);
   const walk=w.offscreenMessages.find(m=>m.type==='walk');
   assert.equal(walk.job.kind,'purchases-full');
-  assert.equal(walk.job.token,'ABCD-2345');
+  assert.equal(walk.job.token,undefined,'the hidden document never gets the key or the code');
+  assert.equal(walk.job.app,true);
+  // 走っている読み直しの送信は、通常の購入履歴の読み込みと同じく代わりに送る。
+  assert.equal((await w.message({type:'walk-app',id:started.id,path:'/purchases/pending'},offscreenPage)).ok,true);
   await w.message({type:'walk-result',id:started.id,kind:'purchases-full',purchases:{pages:4,added:1,details:0,notice:''}},offscreenPage);
   assert.equal(w.session.job.state,'done');
   assert.equal(w.data.importHistory[0].kind,'purchases-full');
@@ -517,8 +646,8 @@ test('a library walk clamped at 200 pages tells why in the result line',async()=
 test('reconcile with multiple finished intents flushes them in a single pass and manual-order-detail serializes with deliveries',async()=>{
   const w=worker({
     downloadIntents:[
-      {id:'i1',token:'ABCD2345',downloadId:1,url:'https://booth.pm/downloadables/111111',startedAt:'2026-01-01T00:00:00Z',product:{boothId:'123456',title:'品1'},file:{downloadableId:'111111',filename:'a.zip',variation:'通常'}},
-      {id:'i2',token:'ABCD2345',downloadId:2,url:'https://booth.pm/downloadables/222222',startedAt:'2026-01-01T00:00:00Z',product:{boothId:'234567',title:'品2'},file:{downloadableId:'222222',filename:'b.zip',variation:'限定'}},
+      {id:'i1',token:CID,downloadId:1,url:'https://booth.pm/downloadables/111111',startedAt:'2026-01-01T00:00:00Z',product:{boothId:'123456',title:'品1'},file:{downloadableId:'111111',filename:'a.zip',variation:'通常'}},
+      {id:'i2',token:CID,downloadId:2,url:'https://booth.pm/downloadables/222222',startedAt:'2026-01-01T00:00:00Z',product:{boothId:'234567',title:'品2'},file:{downloadableId:'222222',filename:'b.zip',variation:'限定'}},
     ],
   },[
     {id:1,url:'https://booth.pm/downloadables/111111',filename:'/Downloads/VRCLibMan/123456/a.zip',state:'complete',mime:'application/zip',fileSize:10},
@@ -529,4 +658,133 @@ test('reconcile with multiple finished intents flushes them in a single pass and
   const finished=w.sent.filter(row=>row.path==='/download-finished');
   assert.equal(finished.length,2);
   assert.deepEqual(finished.map(row=>row.body.variation),['通常','限定']);
+});
+
+// ---- 接続鍵と、受信口が本物かの確かめ（/pair・/extension/hello） ----
+
+const bearers=w=>w.all.map(row=>row.options.headers?.Authorization).filter(Boolean);
+
+test('after an upgrade the stored code is exchanged once for a key, and the code is never sent again',async()=>{
+  const old={id:'old',token:'ABCD2345',notice:{notificationId:'old'}};
+  const w=worker({...LEGACY,pendingDeliveries:[old]},[],{app:{'/product-status':()=>({products:[]})}});
+  await w.retry();
+  const pairs=w.all.filter(row=>row.path==='/pair');
+  assert.equal(pairs.length,1);
+  assert.equal(pairs[0].options.headers.Authorization,'Bearer ABCD-2345');
+  assert.equal(pairs[0].options.credentials,'omit');
+  assert.equal(w.data.extensionKey,KEY);
+  assert.equal(w.data.connectionId,CID);
+  assert.equal(w.data.extensionKeyObtained,true);
+  assert.equal(w.data.pairingToken,'','the code is not kept once a key is obtained');
+  // The notification recorded under that code belongs to the new connection and is delivered with the key.
+  assert.equal(w.data.pendingDeliveries.length,0);
+  const delivered=w.sent.find(row=>row.path==='/download-finished');
+  assert.equal(delivered.body.notificationId,'old');
+  assert.equal(delivered.options.headers.Authorization,`Bearer ${KEY}`);
+  // Every key-bearing request follows a hello; nothing after the exchange carries the code.
+  const index=w.all.indexOf(pairs[0]);
+  assert.equal(w.all[index+1].path,'/extension/hello');
+  assert.equal(w.all[index+1].options.headers.Authorization,undefined);
+  assert.equal(w.all[index+1].options.credentials,'omit');
+  await w.message({type:'connection'});
+  await w.message({type:'product-status',ids:['123456']});
+  assert.equal(w.all.filter(row=>row.path==='/pair').length,1);
+  assert.deepEqual([...new Set(bearers(w))],['Bearer ABCD-2345',`Bearer ${KEY}`]);
+  assert.equal(bearers(w).filter(value=>value.includes('ABCD')).length,1);
+});
+
+test('a listener that cannot prove the key gets no request with credentials, and the fixed message is shown',async()=>{
+  for(const hello of [404,'wrong']){
+    const pending={id:'p',token:CID,notice:{notificationId:'p'}};
+    const w=worker({pendingDeliveries:[pending]},[],{hello,app:{'/product-status':()=>({products:[]})}});
+    const answer=await w.message({type:'product-status',ids:['123456']});
+    assert.equal(answer.error,'アプリに接続できません',String(hello));
+    const status=await w.message({type:'connection'});
+    assert.equal(status.status,shared.UNVERIFIED);
+    assert.equal(status.hasToken,true);
+    const view=shared.connectionState(status.status,status.hasToken);
+    assert.equal(view.paired,false,'the code field is offered again');
+    assert.ok(view.message.startsWith('127.0.0.1:17321 で応答しているのは VRCLibMan ではない可能性があります。VRCLibMan を起動し直してください'));
+    assert.equal(view.message.includes('偽の受信口の文'),false);
+    await w.retry();
+    assert.equal(w.data.pendingDeliveries.length,1,'the notification stays pending');
+    assert.match(w.data.deliveryError,/VRCLibMan ではない可能性があります/);
+    assert.equal(w.data.deliveryError.includes('偽の受信口の文'),false);
+    assert.match((await w.message({type:'library-avatars'})).error,/VRCLibMan ではない可能性があります/);
+    assert.deepEqual(w.sent,[],'only hellos were sent');
+    assert.deepEqual(bearers(w),[],'no request carried an Authorization header');
+    assert.ok(w.all.length>0&&w.all.every(row=>row.path==='/extension/hello'));
+    assert.equal(w.data.extensionKey,KEY,'the key is kept; the real app may come back');
+  }
+});
+
+test('once a key was obtained, a 404 on /pair never falls back to sending the code',async()=>{
+  // The user typed a code again after having had a key, and the listener answers like an old app.
+  const w=worker({...LEGACY,extensionKeyObtained:true},[],{pair:404});
+  const status=await w.message({type:'connection'});
+  assert.equal(status.status,shared.UNVERIFIED);
+  assert.match((await w.message({type:'product-status',ids:['123456']})).error,/接続できません/);
+  assert.deepEqual(w.sent,[]);
+  assert.ok(w.all.every(row=>row.path==='/pair'),'the code went only to /pair, as the user asked');
+});
+
+test('before any key was obtained, an old app without /pair is used the legacy way and /pair is retried later',async()=>{
+  const w=worker(LEGACY,[],{pair:404,app:{'/product-status':()=>({products:[]})}});
+  assert.ok((await w.message({type:'product-status',ids:['123456']})).products);
+  const request=w.sent.find(row=>row.path==='/product-status');
+  assert.equal(request.options.headers.Authorization,'Bearer ABCD-2345');
+  assert.equal(w.all.some(row=>row.path==='/extension/hello'),false,'an old app has no hello');
+  await w.message({type:'product-status',ids:['123456']});
+  assert.equal(w.all.filter(row=>row.path==='/pair').length,1,'not retried on every request');
+  // A restarted worker (or ten minutes later) tries /pair again; against a new app it then switches to the key.
+  const upgraded=worker(w.data,[],{app:{'/product-status':()=>({products:[]})}});
+  await upgraded.message({type:'product-status',ids:['123456']});
+  assert.equal(upgraded.data.extensionKey,KEY);
+  assert.equal(upgraded.sent.at(-1).options.headers.Authorization,`Bearer ${KEY}`);
+});
+
+test('a 401 on a key-bearing request after a good hello drops the key and asks for the code again',async()=>{
+  const w=worker();
+  w.status(401);
+  assert.ok((await w.message({type:'product-status',ids:['123456']})).error);
+  assert.equal(w.data.extensionKey,'');
+  assert.equal(w.data.connectionId,'');
+  const status=await w.message({type:'connection'});
+  assert.equal(status.hasToken,false);
+  assert.equal(shared.connectionState(status.status,status.hasToken).paired,false);
+  const count=w.all.length;
+  await w.message({type:'product-status',ids:['123456']});
+  assert.equal(w.all.length,count,'nothing is sent without a key or a code');
+});
+
+test('a verified listener is trusted for a few seconds only, and a network error forgets it',async()=>{
+  const w=worker({},[],{app:{'/product-status':()=>({products:[]})}});
+  await w.message({type:'product-status',ids:['123456']});
+  await w.message({type:'product-status',ids:['123456']});
+  const hellos=()=>w.all.filter(row=>row.path==='/extension/hello');
+  assert.equal(hellos().length,1,'reused within a few seconds');
+  for(const code of [404,500]){
+    w.status(code);
+    await w.message({type:'product-status',ids:['123456']});
+  }
+  w.status(200);
+  await w.message({type:'product-status',ids:['123456']});
+  assert.equal(hellos().length,1,'an error answer from the verified listener keeps the verification');
+  w.offline();
+  await w.message({type:'product-status',ids:['123456']});
+  w.online();
+  await w.message({type:'product-status',ids:['123456']});
+  assert.equal(hellos().length,2,'a network error forgets it');
+  const nonces=hellos().map(row=>row.body.nonce);
+  assert.ok(nonces.every(nonce=>/^[0-9a-f]{64}$/.test(nonce)));
+  assert.notEqual(nonces[0],nonces[1],'each hello has a fresh nonce');
+  // The cache itself expires.
+  let now=1000;
+  let calls=0;
+  const verifier=shared.createVerifier({crypto:webcrypto,now:()=>now,fetch:async(url,request)=>{calls+=1;const {nonce}=JSON.parse(request.body);return {ok:true,status:200,async json(){return {proof:proofFor(KEY,nonce)};}};}});
+  assert.equal(await verifier.verify(KEY),'ok');
+  now+=4999;assert.equal(await verifier.verify(KEY),'ok');assert.equal(calls,1);
+  now+=1;assert.equal(await verifier.verify(KEY),'ok');assert.equal(calls,2);
+  assert.equal(await verifier.verify('not-a-key'),shared.UNVERIFIED);
+  assert.equal(calls,2,'a malformed key is never sent anywhere');
 });

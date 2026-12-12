@@ -142,7 +142,15 @@ namespace VRCLibMan.Editor
             if (task.IsFaulted)
             {
                 var inner = task.Exception?.GetBaseException();
-                error = inner is BridgeException ? inner.Message : "VRCLibMan とやりとりできません: " + inner?.Message;
+                if (inner is BridgeException)
+                {
+                    error = inner.Message;
+                }
+                else
+                {
+                    if (inner != null) Debug.LogWarning("VRCLibMan: " + inner.Message);
+                    error = "VRCLibMan と通信できませんでした。アプリが起動しているか確かめてから、もう一度お試しください。";
+                }
                 fail?.Invoke();
             }
             else
@@ -180,6 +188,11 @@ namespace VRCLibMan.Editor
         void Reload()
         {
             doneNote = null;
+            if (tab == 1)
+            {
+                SearchLibrary(false);
+                return;
+            }
             Run("project", new ProjectRequest { project = ProjectFolder() }, "読み込んでいます…", body =>
             {
                 reply = JsonUtility.FromJson<ProjectReply>(body);
@@ -239,6 +252,10 @@ namespace VRCLibMan.Editor
                     {
                         doneNote = "VRCLibMan で選んだサムネイルをそのまま残しました。";
                     }
+                }
+                else
+                {
+                    error = "サムネイルを保存できませんでした。もう一度お試しください。";
                 }
             });
         }
@@ -535,10 +552,11 @@ namespace VRCLibMan.Editor
             if (!string.IsNullOrEmpty(error)) EditorGUILayout.HelpBox(error, MessageType.Warning);
             if (!string.IsNullOrEmpty(doneNote))
             {
-                using (new EditorGUILayout.HorizontalScope())
+                // 高さは知らせの箱に合わせる。ExpandHeight を付けると、この行が窓の空きを全部取る。
+                using (new EditorGUILayout.HorizontalScope(GUILayout.ExpandHeight(false)))
                 {
                     EditorGUILayout.HelpBox(doneNote, MessageType.Info);
-                    if (GUILayout.Button("閉じる", GUILayout.Width(52), GUILayout.ExpandHeight(true)))
+                    if (GUILayout.Button("閉じる", GUILayout.Width(52), GUILayout.Height(38)))
                     {
                         doneNote = null;
                     }
@@ -563,7 +581,7 @@ namespace VRCLibMan.Editor
                 return;
             }
             if (reply == null) return;
-            search = EditorGUILayout.TextField("絞り込み", search);
+            if (!reply.stale) search = EditorGUILayout.TextField("絞り込み", search);
             projectScroll = EditorGUILayout.BeginScrollView(projectScroll);
             DrawInstalled();
             DrawMissing();
@@ -578,9 +596,9 @@ namespace VRCLibMan.Editor
                 EditorGUILayout.LabelField(name, EditorStyles.boldLabel);
                 using (new EditorGUI.DisabledScope(pending != null))
                 {
-                    if (GUILayout.Button("サムネを撮影", GUILayout.Width(96))) CaptureProjectThumb();
-                    if (GUILayout.Button("読み直す", GUILayout.Width(80))) Reload();
-                    if (GUILayout.Button("調べ直す", GUILayout.Width(80))) Scan();
+                    if (GUILayout.Button(new GUIContent("サムネイルを撮影", "いまのシーンを撮影してプロジェクトのサムネイルに設定します"), GUILayout.Width(108))) CaptureProjectThumb();
+                    if (GUILayout.Button(new GUIContent("読み直す", "VRCLibMan から最新の情報を読み直します"), GUILayout.Width(76))) Reload();
+                    if (GUILayout.Button(new GUIContent("調べ直す", "このプロジェクトに入っているアセットを照らし合わせます"), GUILayout.Width(76))) Scan();
                 }
             }
             if (reply == null) return;
@@ -616,13 +634,23 @@ namespace VRCLibMan.Editor
             return search.ToLowerInvariant().Split(new[] { ' ', '　' }, StringSplitOptions.RemoveEmptyEntries).All(text.Contains);
         }
 
+        static string AppSwitcherName()
+        {
+            return Application.platform == RuntimePlatform.OSXEditor ? "Dock" : "タスクバー";
+        }
+
         void DrawInstalled()
         {
             if (reply.stale) return;
             var items = (reply.products ?? new InstalledProduct[0]).Where(item => Matches(item.title)).ToArray();
             showInstalled = EditorGUILayout.Foldout(showInstalled, "入っている商品（" + items.Length + "）", true);
             if (!showInstalled) return;
-            if (items.Length == 0 && reply.scannedAt != 0) EditorGUILayout.LabelField("見つかりませんでした", EditorStyles.miniLabel);
+            if (items.Length == 0 && reply.scannedAt != 0)
+            {
+                EditorGUILayout.LabelField(
+                    string.IsNullOrWhiteSpace(search) ? "入っている商品はまだ見つかっていません" : "条件に一致する商品がありません",
+                    EditorStyles.miniLabel);
+            }
             foreach (var item in items)
             {
                 using (new EditorGUILayout.HorizontalScope(EditorStyles.helpBox))
@@ -655,20 +683,26 @@ namespace VRCLibMan.Editor
             if (items.Length == 0)
             {
                 var avatars = reply.project?.avatars ?? new string[0];
-                if (avatars.Length == 0)
+                if (reply.project?.kind == "world")
+                {
+                    EditorGUILayout.LabelField("ワールド用のアセットは「ライブラリを探す」タブから探せます", EditorStyles.wordWrappedMiniLabel);
+                }
+                else if (avatars.Length == 0)
                 {
                     EditorGUILayout.LabelField("VRCLibMan の「プロジェクト」でアバターを結び付けると、対応アセットが並びます", EditorStyles.wordWrappedMiniLabel);
                     using (new EditorGUI.DisabledScope(pending != null))
                     {
                         if (GUILayout.Button("VRCLibMan で開く"))
                         {
-                            OpenInApp("", ProjectFolder(), "VRCLibMan でこのプロジェクトを開きました。ウィンドウが前に出ないときは、タスクバー（Mac では Dock）の VRCLibMan を押してください。");
+                            OpenInApp("", ProjectFolder(), "VRCLibMan でこのプロジェクトを開きました。ウィンドウが前に出ないときは、" + AppSwitcherName() + "の VRCLibMan を押してください。");
                         }
                     }
                 }
                 else
                 {
-                    EditorGUILayout.LabelField("ありません", EditorStyles.wordWrappedMiniLabel);
+                    EditorGUILayout.LabelField(
+                        string.IsNullOrWhiteSpace(search) ? "未導入の対応アセットはありません" : "条件に一致するアセットがありません",
+                        EditorStyles.wordWrappedMiniLabel);
                 }
             }
             foreach (var item in items)
@@ -720,7 +754,10 @@ namespace VRCLibMan.Editor
             EditorGUILayout.LabelField("空のままでも種類ごとに一覧できます。打つと商品名・ショップ・説明・ジャンルから探します（空白で区切ると、すべての言葉を含むもの）。", EditorStyles.wordWrappedMiniLabel);
             if (searchFailed && pending == null && !searchDirty)
             {
-                EditorGUILayout.HelpBox("ライブラリを読み込めませんでした。上の内容を確かめてから、もう一度お試しください。", MessageType.Warning);
+                if (string.IsNullOrEmpty(error))
+                {
+                    EditorGUILayout.HelpBox("ライブラリを読み込めませんでした。もう一度お試しください。", MessageType.Warning);
+                }
                 if (GUILayout.Button("もう一度探す", GUILayout.Width(110))) SearchLibrary(false);
                 if (!hasFound) return;
             }
@@ -753,7 +790,7 @@ namespace VRCLibMan.Editor
                             {
                                 if (!item.hasFiles && GUILayout.Button("VRCLibMan で開く", GUILayout.Width(110)))
                                 {
-                                    OpenInApp(item.boothId, "", "VRCLibMan でこの商品を開きました。ウィンドウが前に出ないときは、タスクバー（Mac では Dock）の VRCLibMan を押してください。");
+                                    OpenInApp(item.boothId, "", "VRCLibMan でこの商品を開きました。ウィンドウが前に出ないときは、" + AppSwitcherName() + "の VRCLibMan を押してください。");
                                 }
                                 // 手元のファイルの記録が無くても、リモートにあれば取り込めるので、押せるままにする
                                 // （無ければ次の画面で案内し、本体アプリで開ける）。
@@ -795,7 +832,10 @@ namespace VRCLibMan.Editor
                 EditorGUILayout.LabelField("Import 画面を順に開いています（" + position + " / " + total + "）: " + current, EditorStyles.wordWrappedLabel);
                 // Import 画面が閉じたかを確かめられない版の Unity でだけ、本人が進める
                 // （確かめられるときは、閉じて取り込みが終わったら自動で進む）。
-                if (ImportQueue.NeedsManualAdvance && GUILayout.Button("次を開く", GUILayout.Width(80))) ImportQueue.OpenNext();
+                using (new EditorGUI.DisabledScope(EditorApplication.isCompiling || EditorApplication.isUpdating))
+                {
+                    if (ImportQueue.NeedsManualAdvance && GUILayout.Button("次を開く", GUILayout.Width(80))) ImportQueue.OpenNext();
+                }
                 if (GUILayout.Button("残りをやめる", GUILayout.Width(90))) ImportQueue.Clear();
             }
         }
@@ -831,7 +871,7 @@ namespace VRCLibMan.Editor
                 {
                     if (GUILayout.Button("VRCLibMan で開く"))
                     {
-                        OpenInApp(importBoothId, "", "VRCLibMan でこの商品を開きました。ウィンドウが前に出ないときは、タスクバー（Mac では Dock）の VRCLibMan を押してください。");
+                        OpenInApp(importBoothId, "", "VRCLibMan でこの商品を開きました。ウィンドウが前に出ないときは、" + AppSwitcherName() + "の VRCLibMan を押してください。");
                     }
                 }
                 return;
@@ -886,7 +926,7 @@ namespace VRCLibMan.Editor
             switch (reason)
             {
                 case "project":
-                    return "このプロジェクトをまだ調べていないか、前に調べたあとに変わったため、足りないもの（シェーダーやツールなど）を確かめられません。上の「調べ直す」を押してから「選び直す」で、もう一度確かめられます。";
+                    return "このプロジェクトをまだ調べていないか、前に調べたあとに変わったため、足りないもの（シェーダーやツールなど）を確かめられません。上の「調べ直す」を押してから、「選び直す」→「選んだものを確かめる」でもう一度確かめられます。";
                 case "package":
                     return "VRCLibMan がこのファイルの中身をまだ調べていないため、足りないもの（シェーダーやツールなど）を確かめられません。取り込む前に、商品の説明で必要なものを確かめてください。";
                 default:

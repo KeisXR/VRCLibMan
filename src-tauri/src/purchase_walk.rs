@@ -995,7 +995,12 @@ mod tests {
         let mut walk = PurchaseWalk::new(false);
         walk.plan().unwrap();
         walk.accept_list(&list(1, 1, &["1001"]), ListApplied::default());
-        walk.start_details(vec!["1001".into(), "1002".into(), "1003".into(), "1004".into()]);
+        walk.start_details(vec![
+            "1001".into(),
+            "1002".into(),
+            "1003".into(),
+            "1004".into(),
+        ]);
         for _ in 0..3 {
             walk.plan().unwrap();
             walk.skip_detail();

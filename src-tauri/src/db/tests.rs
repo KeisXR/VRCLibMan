@@ -250,6 +250,54 @@ fn v18_migration_drops_sync_meta_and_device_settings_without_losing_data() {
 }
 
 #[test]
+fn opening_clears_text_left_on_age_restricted_products_and_keeps_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("library.sqlite");
+    {
+        let connection = open(&path).unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO products (booth_id, title, description_snippet, booth_category_id,
+                        booth_category_name, booth_category_parent, booth_tags, is_adult, imported_at, updated_at)
+                    VALUES ('9101', '年齢制限の商品', '残っていた本文', 208, '3D衣装', '3Dモデル', '[\"tag\"]', 1, 't', 't');
+                 INSERT INTO products (booth_id, title, description_snippet, is_adult, imported_at, updated_at)
+                    VALUES ('9102', '公開終了の商品', '公開終了（取得できず）', 1, 't', 't');
+                 INSERT INTO products (booth_id, title, description_snippet, booth_tags, is_adult, imported_at, updated_at)
+                    VALUES ('9103', '全年齢の商品', '残す本文', '[\"keep\"]', 0, 't', 't');",
+            )
+            .unwrap();
+    }
+    let reopened = open(&path).unwrap();
+    let row = |id: &str| -> (String, String, Option<String>, Option<String>) {
+        reopened
+            .query_row(
+                "SELECT title, description_snippet, booth_category_name, booth_tags FROM products WHERE booth_id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap()
+    };
+    assert_eq!(
+        row("9101"),
+        ("年齢制限の商品".into(), String::new(), None, None)
+    );
+    assert_eq!(row("9102").1, crate::model::UNAVAILABLE_DESCRIPTION);
+    assert_eq!(
+        row("9103"),
+        (
+            "全年齢の商品".into(),
+            "残す本文".into(),
+            None,
+            Some("[\"keep\"]".into())
+        )
+    );
+    let version: i64 = reopened
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+}
+
+#[test]
 fn exclusions_hide_products_from_views_and_jobs_and_restore_without_data_loss() {
     let mut connection = open_memory().unwrap();
     import_products(&mut connection, &parse_export(SAMPLE).unwrap()).unwrap();
@@ -5583,6 +5631,12 @@ fn classification_feedback_exports_targets_and_records_manual_moves() {
             .unwrap();
     set_setting(&connection, "library_folder", "/home/secret/library").unwrap();
     set_setting(&connection, "extension_token", "SECRETTOKEN").unwrap();
+    set_setting(
+        &connection,
+        "extension_key",
+        "5ec2e7ea5ec2e7ea5ec2e7ea5ec2e7ea",
+    )
+    .unwrap();
     set_product_excluded(&mut connection, "8800299", true).unwrap();
 
     assert!(classification_feedback_json(&connection, "avatars").is_err());
@@ -5704,6 +5758,7 @@ fn classification_feedback_exports_targets_and_records_manual_moves() {
         "booth.pm",
         "pximg",
         "SECRETTOKEN",
+        "5ec2e7ea",
         "/home/secret",
         "unitypackage",
         "thumbnail",
@@ -6388,7 +6443,8 @@ fn free_files_of_a_hybrid_product_keep_missing_paid_files_current() {
         )
         .unwrap();
     assert_eq!(still, 1);
-    let production = include_str!("downloads.rs");
+    // Windows の CRLF のチェックアウトでも同じに読む。
+    let production = include_str!("downloads.rs").replace("\r\n", "\n");
     let free_body = &production[production.find("pub(crate) fn store_free_files").unwrap()..];
     let free_body = &free_body[..free_body
         .find("pub(crate) fn store_purchased_files")

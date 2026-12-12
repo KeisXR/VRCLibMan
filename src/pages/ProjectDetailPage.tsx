@@ -211,9 +211,22 @@ export function ProjectDetailPage({ id }: { id: string }) {
   }, [id, contents, avatarKey]);
 
   const setAvatarLink = async (avatarId: string, linked: boolean) => {
+    const avatarName = project?.avatars.find((avatar) => avatar.id === avatarId)?.name;
     setLinkBusy(true);
     try {
       apply(await api.linkUnityProjectAvatar(id, avatarId, linked));
+      if (!linked && avatarName) {
+        notify(`${avatarName} の結び付けを外しました`, {
+          label: "元に戻す",
+          run: async () => {
+            try {
+              apply(await api.linkUnityProjectAvatar(id, avatarId, true));
+            } catch (err) {
+              fail(errorText(err));
+            }
+          },
+        });
+      }
     } catch (err) {
       fail(errorText(err));
     } finally {
@@ -385,9 +398,9 @@ export function ProjectDetailPage({ id }: { id: string }) {
 
       <p className="meta project-scan-note" role="status">
         {scanning
-          ? "ライブラリの Unity パッケージと、このプロジェクトの Assets を照らし合わせています。プロジェクトの中身は書き換えません。"
+          ? "ライブラリの Unity パッケージと、このプロジェクトの Assets を照らし合わせています…"
           : contents
-            ? `${scannedLabel(contents.scannedAt)}${contents.stale ? "（そのあとライブラリが変わりました）" : ""}`
+            ? `${scannedLabel(contents.scannedAt)}${contents.stale ? "（再確認が必要です）" : ""}`
             : "読み込んでいます…"}
       </p>
       {!bridgeHintDismissed && project && project.state === "ok" && !hasUnityBridgePackage(project) && (

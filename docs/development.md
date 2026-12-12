@@ -72,9 +72,8 @@ rm -rf "$native_root"
 
 ## Windows ビルドの高速化
 
-GitHub Actions の Windows x64 ジョブは、Rust ツールチェーンに同梱される LLD (`rust-lld.exe`) をリンクに使用します。
-Release の Windows ビルドだけはさらに `codegen-units = 16` と `lto = "thin"` を適用し、`Cargo.toml` の通常の Release プロファイルは変更しません。
-これにより macOS のビルド設定、NSIS と Tauri Updater の署名フローは従来どおりです。
+`src-tauri/Cargo.toml` の `[profile.release]` は全プラットフォーム共通で `codegen-units = 16` と `lto = "thin"` を使用します。
+GitHub Actions の Windows x64 ジョブ（CI・Release）では、これに加えて Rust ツールチェーンに同梱される LLD (`rust-lld.exe`) をリンクに使用します。ローカルの Windows ビルドでは既定のリンカーを維持しており、NSIS と Tauri Updater の署名フローは従来どおりです。
 
 Windows のローカルビルドでも LLD を試す場合は PowerShell で次のように指定できます（同梱バイナリがあることを確認してください）。
 
@@ -87,7 +86,7 @@ npm run tauri build
 
 この設定は現在の PowerShell セッションにだけ適用されます。元のリンカーに戻す場合は `Remove-Item Env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER` を実行してください。
 異なるリンカーやコンパイル設定は Cargo のキャッシュを一部再構築するため、初回ビルドでは速度差が見えにくい場合があります。
-変更前後の比較は同じ条件で複数回実行してください。Windows Release の高速化設定を試すには、Windows で `$env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '16'`、`$env:CARGO_PROFILE_RELEASE_LTO = 'thin'` を追加します。
+変更前後の比較は同じ条件で複数回実行してください。
 
 ## 開発実行と画面見本
 
@@ -130,7 +129,7 @@ cargo test --release --manifest-path src-tauri/Cargo.toml --lib navigation_timin
 - `NAV_BENCH_SIZES` で商品数（既定 `300,1000,2000`）を変えられます。`NAV_BENCH_PLAIN=1` を付けると、アセット更新の対象なしの組も測ります（既定は全商品を対象にした組だけ）。`NAV_BENCH_RUNS` は各計測の回数で、中央値を出します。
 - `NAV_BENCH_DUMP=<フォルダ>` を付けると、各コマンドの出力 JSON を書き出します。一時フォルダのパスは `<tmp>` に置き換わるので、変更の前後で書き出して突き合わせれば、表示する内容が変わっていないことを確かめられます。
 - 件数と商品の選択肢は SQL で読み、スナップショットから作った結果と一致することをこの計測の中でも確かめます。
-- 合成データで測った時間は、実際のライブラリや Windows の WebView2 での体感とは別です。Windows 配布版と同じ設定で測るときは `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` と `CARGO_PROFILE_RELEASE_LTO=thin` を付けます。
+- 合成データで測った時間は、実際のライブラリや Windows の WebView2 での体感とは別です。`[profile.release]` は全プラットフォーム共通で `codegen-units = 16`・`lto = "thin"` になっているため、上のコマンドそのまま配布版と同じ最適化設定で測れます。
 
 ## macOSのネイティブ配置テスト
 
@@ -172,7 +171,14 @@ BOOTH へのアクセス間隔は 1000 / 500 / 250ms から選び、未知の値
 
 拡張の画面、ページ表示、明示的な1件取得、通知の再送は [拡張の仕様](browser-extension.md) を参照してください。`POST /product-status` は同じOrigin固定・Bearer認証の下で100件までのIDだけを受け、保存記録のあるファイルの BOOTH ファイル ID（`savedFiles`）も返します。DB移行は不要です。BOOTHのファイル取得をブラウザに任せ、Cookieをアプリへ送らない構成です。
 
-サイドパネルのライブラリは `POST /library/avatars`・`/library/items`・`/library/thumb`・`/library/product`（`extension_library.rs`）で、同じ Origin 固定と Bearer 認証を通します。商品 ID・商品名・ショップ・印・アバター名・注文番号・日時とサムネイル（手元に保存済みの画像を返し、未保存の商品はアプリが BOOTH の画像サーバーから Cookie なしで取得・保存して返す。拡張自体は BOOTH 画像サーバーと通信しない）を返し、パス・説明・URL・金額は返しません。一覧の並べ方は `view::panel_*` がアプリの画面と同じ規則で決めます。`POST /library/open` は「アプリで開く」で、商品 ID を 1 つ受け、メイン画面をその商品の場所へ移して窓を前に出します。行き先は `AppState.extension_route` に置き、画面が `take_extension_route` で 1 回だけ受け取ります（常駐中で窓が無いときは、作り直した画面が起動時に受け取ります）。
+サイドパネルのライブラリは `POST /library/avatars`・`/library/items`・`/library/thumb`・`/library/product`（`extension_library.rs`）で、同じ Origin 固定と接続鍵（古い拡張はペアリングコード）の Bearer 認証を通します。商品 ID・商品名・ショップ・印・アバター名・注文番号・日時とサムネイル（手元に保存済みの画像を返し、未保存の商品はアプリが BOOTH の画像サーバーから Cookie なしで取得・保存して返す。拡張自体は BOOTH 画像サーバーと通信しない）を返し、パス・説明・URL・金額は返しません。一覧の並べ方は `view::panel_*` がアプリの画面と同じ規則で決めます。`POST /library/open` は「アプリで開く」で、商品 ID を 1 つ受け、メイン画面をその商品の場所へ移して窓を前に出します。行き先は `AppState.extension_route` に置き、画面が `take_extension_route` で 1 回だけ受け取ります（常駐中で窓が無いときは、作り直した画面が起動時に受け取ります）。
+
+#### 拡張の振り分け・保存領域・通知の内部仕様
+
+- **記録が無いダウンロードのフォールバック振り分け**: 通常はクリック記録で対象商品を特定しますが、記録が無い場合は「ダウンロードが BOOTH（`https://booth.pm/downloadables/<番号>` 等）から開始されている」かつ「開始 URL・転送先 URL・リンク元の BOOTH ページのいずれかのパス（`?` 以降を除く）に商品 ID がある」両条件を満たすときだけ `Downloads/VRCLibMan/<商品ID>/` へ振り分けます。別サーバーへのリダイレクトでリンク元がオリジンのみになる場合は転送先 URL に商品 ID があるときだけ対象にします。
+- **ダウンロード起点の分類と起動 URL**: ダウンロードリンク押下時、起動用 URL（`vrclibman://import`）には商品本文・パス・ペアリングコードを入れません。商品情報は Origin 固定＋Bearer 認証の `POST /import-download` へ 1 件だけ送り、起動待ちでは `/health` のみ確認し、応答不明時に自動再送はしません。
+- **拡張の保存領域と受信キャッシュ**: 取得追跡中の商品情報・ファイル ID・バリエーション、未送信通知（保存パス含む）、購入完了の注文番号（最近 200 件）、最近の取り込み件数（20 件）、サイドパネルで最後に選んだアバター ID を `chrome.storage.local`（`TRUSTED_CONTEXTS`）に保存します。接続先の異なる通知は接続鍵由来の印（`key:` と SHA-256 の先頭 32 文字。鍵本体は保存しない）で見分け、再発行などで接続先が変わった通知は保留します。読み込み進捗やページから読んだ一時メモはブラウザ終了で消える `chrome.storage.session` に置き、サイドパネルの一覧と画像は保存しません。アプリ側は受信記録および回収済みファイルの移動対応をそれぞれ最近 2000 件保持し、重複通知や競合を防ぎます。
+- **アプリが前面にないときの OS 通知（`src-tauri/src/arrival_notice.rs`）**: ウィンドウがどれも前面にない間に届いたファイル追加（R-18 は商品名を出さず件数のみ）・商品情報追加/更新・分類待ち到着を 2.5 秒まとめて 1 通の OS 通知で知らせます（通知には保存パス・説明・ペアリングコードを含めません）。Windows は `windows` crate で `activationType="protocol"`（`vrclibman://open`）のトーストを直接出し、アクションセンターや終了後からも開けるようにしています（スタートメニューに `app.vrclibman.desktop` を持つインストール版のみアプリ名とアイコンが表示されます）。macOS / Linux は通知プラグインのクリック通知でウィンドウを開きます。
 
 ### 内蔵ブラウザとファイル取得
 
@@ -194,6 +200,6 @@ BOOTH へのアクセス間隔は 1000 / 500 / 250ms から選び、未知の値
 
 ### 使い方ガイドの画像
 
-`docs/images/how-to-use/` の画像は、`npm run dev` の見本データをライトテーマで撮ります。画面全体は 1440×1000、狭い窓の例は 960×720 にし、部分の画像は該当する節やダイアログの範囲で切り抜きます。URL に `?browser=1` を付けると初回セットアップを飛ばし、内蔵ブラウザを使う状態で始まります。初回セットアップの画像だけは `?browser=1` を付けずに撮ります。画面を変えたときは、該当する画像も撮り直してください。
+`docs/images/how-to-use/` の画像は、`npm run dev` の見本データをライトテーマで撮ります。画面全体は 1440×1000、狭い窓の例は 960×720 にし、部分の画像は該当する節やダイアログの範囲で切り抜きます。URL に `?browser=1` を付けると初回セットアップを飛ばし、内蔵ブラウザを使う状態で始まります。`?browser=1&empty=1` を付けると商品 0 件の初回インポート画面（2 ステップガイド）になります。初回セットアップの画像だけは `?browser=1` を付けずに撮ります。画面を変えたときは、該当する画像も撮り直してください。
 
 詳細な変更規則とソースの地図は [AGENTS.md](../AGENTS.md)、過去の確認範囲は [検証記録](verification.md) にあります。

@@ -481,7 +481,8 @@ pub(crate) fn mark_index_changed(connection: &Connection) -> Result<(), String> 
 /// 読み直しが要るファイルを順に読み、索引を新しくする。読んだ数を返す。
 /// `sources` はライブラリに登録されているファイルのすべて。届かないファイル（切れた共有）は読まず、
 /// 索引からも消さない。索引から消すのは、`sources` に無くなったファイルだけ。
-/// `progress` は（読んだ数、全体）で呼ぶ。`stop` が真になったら次のファイルの前で止める。
+/// `progress` は（読んだ数、全体）で呼ぶ。`stop` が真になったら止める（読んでいる途中のファイルも
+/// 途中でやめ、そのファイルは何も書かずに次の機会に読み直す）。
 #[cfg(test)]
 pub(crate) fn refresh(
     connection: &mut Connection,
@@ -509,7 +510,11 @@ pub(crate) fn refresh_counted(
             break;
         }
         progress(read, total);
-        let result = unity_index::read_source(&source.path);
+        // 上限はファイル 1 つごと（zip の中のパッケージすべてで共有）。上限で打ち切ったものは「一部だけ」と
+        // して残すので、ファイルが変わるまで読み直さない。止められたときだけ何も書かない。
+        let Some(result) = unity_index::read_source(&source.path, &stop) else {
+            break;
+        };
         // unitypackage が 1 つも無い zip だけ、単体のファイルの目次を読む。
         let loose = match &result {
             Ok(packages) if packages.is_empty() && is_zip(&source.path) => {
@@ -1654,6 +1659,56 @@ mod tests {
         // 止められたら次のファイルの前で止める。
         let mut fresh = open_memory();
         assert_eq!(refresh(&mut fresh, &all, |_, _| {}, || true).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_zip_over_its_limits_is_kept_as_partial_and_not_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        // unitypackage が上限（256）より多い zip。上限は zip 1 つで 1 回分なので、後ろは読まない。
+        let crafted = dir.path().join("Crafted.zip");
+        crate::unity_index::tests::zip_of_packages(&crafted, 257, 1);
+        let sources = vec![Source {
+            booth_id: "900".into(),
+            path: crafted.clone(),
+        }];
+        // 読んでいる途中で止められたら、何も書かない（次の機会に読み直す）。
+        let mut connection = open_memory();
+        let calls = std::cell::Cell::new(0);
+        let read = refresh(
+            &mut connection,
+            &sources,
+            |_, _| {},
+            || {
+                calls.set(calls.get() + 1);
+                calls.get() > 1
+            },
+        )
+        .unwrap();
+        assert_eq!(read, 0);
+        let rows = |connection: &Connection| -> (i64, i64, i64) {
+            connection
+                .query_row(
+                    "SELECT count(*), coalesce(sum(complete), 0), (SELECT count(*) FROM package_guids) FROM packages",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap()
+        };
+        assert_eq!(rows(&connection).0, 0);
+        // 上限で打ち切ったものは「一部だけ読んだ」として残し、判定には使わない。
+        assert_eq!(
+            refresh(&mut connection, &sources, |_, _| {}, || false).unwrap(),
+            1
+        );
+        let (packages, complete, guids) = rows(&connection);
+        assert_eq!(packages, 256);
+        assert_eq!(complete, 0);
+        assert_eq!(guids, 512);
+        // ファイルが変わるまで、起動のたびに読み直さない。
+        assert_eq!(
+            refresh(&mut connection, &sources, |_, _| {}, || false).unwrap(),
+            0
+        );
     }
 
     /// 段階 3: 商品 400（アバター本体）と、それを指す商品 500（衣装。同じ商品の共通パッケージも指す）。

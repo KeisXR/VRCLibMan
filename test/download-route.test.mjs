@@ -35,10 +35,10 @@ test("routing stays off until the setting is on, and only booth assets with an i
 });
 
 test("a finished staged file can be registered and other downloads cannot", () => {
-  assert.equal(completionNotice({ filename: "C:\\Users\\kei\\Downloads\\notes.json", state: "complete" }), null);
+  assert.equal(completionNotice({ filename: "C:\\Users\\you\\Downloads\\notes.json", state: "complete" }), null);
   assert.deepEqual(
     completionNotice({
-      filename: "C:\\Users\\kei\\Downloads\\VRCLibMan\\424242\\body.unitypackage",
+      filename: "C:\\Users\\you\\Downloads\\VRCLibMan\\424242\\body.unitypackage",
       url: "https://booth.pm/downloads/424242/file",
       referrer: "https://booth.pm/ja/items/424242",
       fileSize: 12,
@@ -46,7 +46,7 @@ test("a finished staged file can be registered and other downloads cannot", () =
     {
       boothId: "424242",
       filename: "body.unitypackage",
-      path: "C:\\Users\\kei\\Downloads\\VRCLibMan\\424242\\body.unitypackage",
+      path: "C:\\Users\\you\\Downloads\\VRCLibMan\\424242\\body.unitypackage",
       size: 12,
       variation: "",
     },
@@ -134,7 +134,7 @@ test("another site cannot choose the product a file is filed under", () => {
 });
 
 test("a finished file keeps the product of the folder it was staged in", () => {
-  const staged = "C:\\Users\\kei\\Downloads\\VRCLibMan\\424244\\body.unitypackage";
+  const staged = "C:\\Users\\you\\Downloads\\VRCLibMan\\424244\\body.unitypackage";
   const base = { filename: staged, url: "https://booth.pm/downloadables/1004", finalUrl: signed(1004, "body.unitypackage"), fileSize: 12 };
   for (const referrer of ["https://accounts.booth.pm/", "https://booth.pm/", "", "https://attacker.example.test/items/5058077"]) {
     assert.equal(completionNotice({ ...base, referrer }).boothId, "424244", referrer);
@@ -144,7 +144,41 @@ test("a finished file keeps the product of the folder it was staged in", () => {
     "424244",
   );
   assert.equal(
-    completionNotice({ ...base, filename: "/home/kei/Downloads/VRCLibMan/424244/body.unitypackage" }).path,
-    "/home/kei/Downloads/VRCLibMan/424244/body.unitypackage",
+    completionNotice({ ...base, filename: "/home/you/Downloads/VRCLibMan/424244/body.unitypackage" }).path,
+    "/home/you/Downloads/VRCLibMan/424244/body.unitypackage",
+  );
+});
+
+test("a finished file is reported only when it started at BOOTH, as routing requires", () => {
+  const staged = "/home/kei/Downloads/VRCLibMan/424244/body.unitypackage";
+  for (const item of [
+    { filename: staged, url: "https://evil.example.test/items/424244/body.unitypackage", referrer: "https://booth.pm/ja/items/424244" },
+    { filename: staged, url: "http://booth.pm/downloadables/1004" },
+    { filename: staged, url: "https://booth.pm.evil.test/downloadables/1004" },
+    { filename: staged, url: "", finalUrl: "https://booth.pm/downloadables/1004" },
+    { filename: staged },
+  ]) {
+    assert.equal(completionNotice(item), null, JSON.stringify(item));
+  }
+});
+
+test("the product ID comes only from the folder the extension staged the file in", () => {
+  const url = "https://booth.pm/downloadables/1004";
+  // A product-looking path elsewhere on disk, or in the BOOTH addresses, is not the staged folder.
+  for (const filename of [
+    "/home/kei/items/5058077/body.unitypackage",
+    "/home/kei/VRCLibMan/body.unitypackage",
+    "/home/kei/VRCLibMan/5058077/nested/body.unitypackage",
+    "/home/kei/Downloads/body.unitypackage",
+  ]) {
+    assert.equal(
+      completionNotice({ filename, url, finalUrl: "https://files.example.test/items/5058077/body.unitypackage", referrer: "https://booth.pm/ja/items/5058077" }),
+      null,
+      filename,
+    );
+  }
+  assert.equal(
+    completionNotice({ filename: "/home/kei/items/999999/Downloads/VRCLibMan/424244/body.unitypackage", url, referrer: "https://booth.pm/ja/items/5058077" }).boothId,
+    "424244",
   );
 });

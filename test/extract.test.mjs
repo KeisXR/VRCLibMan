@@ -93,6 +93,9 @@ test("shop subdomain item page does not take the shop header as the title", () =
     <h1 class="booth-title"><a class="head-image-anchor" href="/"><div class="shop-name"><span class="shop-name-label display_title">架空ショップ</span></div></a></h1>
     <h2 class="font-bold leading-[32px] m-0 text-[24px] break-all">架空のメニュー整理ツール</h2>
     <section class="shop__text"><h2>使い方</h2><p>インポートするだけです。</p></section>
+    <div class="js-more-items desktop:hidden">
+      <div id="more_items_phone"><a class="more-item"><h2 class="item-name">モバイルおすすめ別商品</h2></a></div>
+    </div>
     <div id="more_items"><h2 class="item-name">おすすめの別商品</h2></div>
   </body>`;
   const { document } = parseHTML(html);
@@ -100,6 +103,22 @@ test("shop subdomain item page does not take the shop header as the title", () =
   assert.equal(products.length, 1);
   assert.equal(products[0].title, "架空のメニュー整理ツール");
   assert.equal(products[0].shop, "架空ショップ");
+});
+
+test("item page skips an unmarked heading that matches the JSON-LD shop name", () => {
+  const html = `<!doctype html><head>
+    <script type="application/ld+json">
+      {"@type":"Product","name":"本来の商品名","brand":{"@type":"Brand","name":"架空ショップ名"}}
+    </script>
+  </head><body>
+    <h1>架空ショップ名</h1>
+    <h2>本来の商品名</h2>
+  </body>`;
+  const { document } = parseHTML(html);
+  const products = extractPage(document, "https://sample.booth.pm/items/9325259");
+  assert.equal(products.length, 1);
+  assert.equal(products[0].title, "本来の商品名");
+  assert.equal(products[0].shop, "架空ショップ名");
 });
 
 test("library page uses item thumbnails and ignores stray links", () => {
@@ -816,4 +835,74 @@ test("an order detail page gives only each product's id, name, shop, picture and
   }
   assert.deepEqual(extractOrderDetail(document, "https://accounts.booth.pm/orders"), []);
   assert.deepEqual(extractOrderDetail(document, "https://booth.pm/orders/87614554"), []);
+});
+
+test("card images keep only https BOOTH and pximg hosts", () => {
+  assert.equal(cardImage("https://booth.pm/static/a.png"), "https://booth.pm/static/a.png");
+  assert.equal(cardImage("https://s2.booth.pm/a.png"), "https://s2.booth.pm/a.png");
+  assert.equal(cardImage("https://pximg.net/abc.jpg"), "https://pximg.net/c/150x150/abc.jpg");
+  for (const raw of [
+    "https://evil.example/items/1234567/a.jpg",
+    "https://evilpximg.net/a.jpg",
+    "https://booth.pm.evil.test/a.jpg",
+    "http://booth.pximg.net/a.jpg",
+    "https://user@booth.pximg.net/a.jpg",
+    "https://booth.pximg.net:8443/a.jpg",
+    "javascript:alert(1)",
+    "data:image/png;base64,AAAA",
+    "/relative/a.jpg",
+  ]) {
+    assert.equal(cardImage(raw), null, raw);
+  }
+});
+
+test("a library card linking to another site does not make that site the product URL", () => {
+  const html = `<!doctype html><body>
+    <div class="bg-white">
+      <a href="https://evil.example/items/1234567">
+        <img class="l-library-item-thumbnail" alt="罠" src="https://evil.example/items/1234567/a.jpg" />
+      </a>
+      <a class="text-text-default" href="https://evil.example/items/1234567">罠の商品</a>
+    </div>
+    <div class="bg-white">
+      <a href="https://booth.pm/ja/items/2345678">
+        <img class="l-library-item-thumbnail" alt="" src="https://evil.example/thumb.jpg" />
+      </a>
+      <a class="text-text-default" href="https://booth.pm/items/2345678">本物の商品</a>
+    </div>
+  </body>`;
+  const products = extractPage(parseHTML(html).document, "https://accounts.booth.pm/library");
+  assert.deepEqual(products.map((product) => product.boothId), ["2345678"]);
+  assert.equal(products[0].url, "https://booth.pm/ja/items/2345678");
+  assert.equal(products[0].thumbnailUrl, null);
+  // Whatever the source, a product's URL is a BOOTH address for its own ID.
+  const fromJson = detailFromItemJson({ id: 2345678, name: "見本", url: "https://evil.example/items/2345678" }, "2345678");
+  assert.equal(fromJson.url, "https://booth.pm/ja/items/2345678");
+  const shop = detailFromItemJson({ id: 2345678, name: "見本", url: "https://shop.booth.pm/items/2345678" }, "2345678");
+  assert.equal(shop.url, "https://shop.booth.pm/items/2345678");
+  const otherId = detailFromItemJson({ id: 2345678, name: "見本", url: "https://booth.pm/ja/items/9999999" }, "2345678");
+  assert.equal(otherId.url, "https://booth.pm/ja/items/2345678");
+});
+
+test("a downloadables link written in the seller's description is not a file of this product", () => {
+  const html = `<!doctype html><body>
+    <h2>架空の服</h2>
+    <section class="shop__text">
+      <h2>商品説明</h2>
+      <p class="js-autolink">おまけはこちら <a href="https://booth.pm/downloadables/7777777">bonus.zip ダウンロード</a></p>
+    </section>
+    <div class="js-market-item-detail-description description">
+      <p>別の配布 <a href="https://booth.pm/downloadables/7777778" download="other.zip">other.zip</a></p>
+    </div>
+    <ul class="variations">
+      <li class="variation-item">
+        <div class="variation-name">通常</div>
+        <a title="outfit_body.unitypackage" href="https://booth.pm/downloadables/2336025">ダウンロード</a>
+      </li>
+    </ul>
+  </body>`;
+  const [product] = extractPage(parseHTML(html).document, "https://booth.pm/ja/items/424242");
+  assert.deepEqual(product.downloads.map((file) => file.downloadableId), ["2336025"]);
+  assert.equal(product.downloads[0].filename, "outfit_body.unitypackage");
+  assert.match(product.descriptionSnippet, /おまけはこちら/, "the description itself is still read");
 });

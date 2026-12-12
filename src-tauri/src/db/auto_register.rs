@@ -237,8 +237,17 @@ pub(crate) fn product_genre_suggestion(
             && let Some((category, genre)) = crate::classifier::coarse_tool_override(
                 &product.title,
                 &product.description_snippet,
+                &meta.tags,
             )
         {
+            settlement.category = category;
+            settlement.genre = Some(genre);
+        } else if let Some((category, genre)) = crate::classifier::specific_category_override(
+            settlement.category,
+            &product.title,
+            &product.description_snippet,
+            &meta.tags,
+        ) {
             settlement.category = category;
             settlement.genre = Some(genre);
         }

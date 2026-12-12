@@ -174,11 +174,22 @@ pub(crate) fn apply_booth_settlement(
         return Ok(false);
     };
     // 201 / 215 are a coarse tool bucket. Placement and avatar-gimmick text
-    // move the row. A specific category such as outfit still ignores the title.
+    // move the row. Specific categories (209/217) yield only to unambiguous non-clothing titles.
     if crate::booth_category::is_coarse_tool(meta.id, &meta.name)
-        && let Some((category, genre)) =
-            crate::classifier::coarse_tool_override(&existing.title, &existing.description_snippet)
+        && let Some((category, genre)) = crate::classifier::coarse_tool_override(
+            &existing.title,
+            &existing.description_snippet,
+            &meta.tags,
+        )
     {
+        settlement.category = category;
+        settlement.genre = Some(genre);
+    } else if let Some((category, genre)) = crate::classifier::specific_category_override(
+        settlement.category,
+        &existing.title,
+        &existing.description_snippet,
+        &meta.tags,
+    ) {
         settlement.category = category;
         settlement.genre = Some(genre);
     }
@@ -248,8 +259,11 @@ pub(super) fn store_booth_detail_unlogged(
         DetailOutcome::RetryLater => Ok(true),
         DetailOutcome::Again => Ok(false),
         DetailOutcome::Adult => {
-            let _ = merge_flag(connection, booth_id, "is_adult", Some(true))?;
-            let _ = stamp_booth_detail(connection, booth_id)?;
+            // 年齢制限の印と、前に残した本文の消去を 1 つの書き込みにする（`merge_flag`）。
+            let tx = connection.transaction().sql()?;
+            let _ = merge_flag(&tx, booth_id, "is_adult", Some(true))?;
+            let _ = stamp_booth_detail(&tx, booth_id)?;
+            tx.commit().sql()?;
             Ok(false)
         }
         DetailOutcome::AgeGate => {
@@ -271,7 +285,12 @@ pub(super) fn store_booth_detail_unlogged(
             Ok(false)
         }
         DetailOutcome::Public(item) => {
-            let booth_category = if item.category_id.is_some() || !item.category_name.is_empty() {
+            // 年齢制限の商品は、拡張からの取り込み（`import_data`）と同じく説明・カテゴリ・タグを残さない。
+            // 前に全年齢として残した分は、`merge_flag` が年齢制限の印と同じ書き込みの中で消す。
+            let adult = item.is_adult == Some(true);
+            let booth_category = if adult {
+                None
+            } else if item.category_id.is_some() || !item.category_name.is_empty() {
                 Some(crate::model::BoothCategoryInput {
                     id: item.category_id,
                     name: item.category_name.clone(),
@@ -284,7 +303,11 @@ pub(super) fn store_booth_detail_unlogged(
                 booth_id: booth_id.to_string(),
                 title: String::new(),
                 shop: item.shop.clone(),
-                description_snippet: item.description.clone(),
+                description_snippet: if adult {
+                    String::new()
+                } else {
+                    item.description.clone()
+                },
                 url: String::new(),
                 thumbnail_url: None,
                 variations: Vec::new(),
@@ -294,9 +317,11 @@ pub(super) fn store_booth_detail_unlogged(
                 unpublished: None,
                 received_gift: None,
                 booth_category,
-                booth_tags: Some(item.tags.clone()),
+                booth_tags: (!adult).then(|| item.tags.clone()),
             };
-            upsert(connection, &incoming)?;
+            let tx = connection.transaction().sql()?;
+            upsert(&tx, &incoming)?;
+            tx.commit().sql()?;
             Ok(false)
         }
     }
@@ -325,4 +350,62 @@ pub(crate) fn classification_status(
         classifier_version: crate::classifier::CLASSIFIER_VERSION,
         stale_count: stale_count as u32,
     })
+}
+
+#[cfg(test)]
+mod adult_detail_tests {
+    use super::*;
+
+    fn body(
+        connection: &Connection,
+        booth_id: &str,
+    ) -> (String, Option<String>, Option<String>, i64) {
+        connection
+            .query_row(
+                "SELECT description_snippet, booth_category_name, booth_tags, IFNULL(is_adult, 0)
+                 FROM products WHERE booth_id = ?1",
+                [booth_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap()
+    }
+
+    const ALL_AGES: &str = r#"{
+        "products": [{
+            "boothId": "7709101",
+            "title": "サンプル衣装",
+            "description": "全年齢のときの説明",
+            "category": {"id": 209, "name": "3D衣装", "parent": {"name": "3Dモデル"}},
+            "tags": ["VRChat"]
+        }]
+    }"#;
+
+    #[test]
+    fn detail_that_says_adult_clears_the_stored_body_text() {
+        use crate::booth_detail::{DetailOutcome, PublicItem};
+        let mut connection = open_memory().unwrap();
+        import_export_json(&mut connection, ALL_AGES).unwrap();
+        move_product_genre(&mut connection, "7709101", "asset", "gimmick").unwrap();
+        assert!(!store_booth_detail(&mut connection, "7709101", &DetailOutcome::Adult).unwrap());
+        assert_eq!(body(&connection, "7709101"), (String::new(), None, None, 1));
+        let kept = require_product(&connection, "7709101").unwrap();
+        assert!(kept.category_locked && kept.genre_locked);
+        assert_eq!(kept.genre.as_deref(), Some("gimmick"));
+
+        // 公開情報が年齢制限と言うときも、説明・カテゴリ・タグを残さない。
+        let other = ALL_AGES.replace("7709101", "7709102");
+        import_export_json(&mut connection, &other).unwrap();
+        let item = PublicItem {
+            description: "年齢制限の本文".into(),
+            shop: "ショップ".into(),
+            category_id: Some(209),
+            category_name: "3D衣装".into(),
+            category_parent: "3Dモデル".into(),
+            tags: vec!["R-18".into()],
+            is_free: None,
+            is_adult: Some(true),
+        };
+        store_booth_detail(&mut connection, "7709102", &DetailOutcome::Public(item)).unwrap();
+        assert_eq!(body(&connection, "7709102"), (String::new(), None, None, 1));
+    }
 }

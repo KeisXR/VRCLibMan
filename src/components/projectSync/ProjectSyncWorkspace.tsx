@@ -705,7 +705,7 @@ export function ProjectSyncWorkspace({ focus, focusRequest = 0 }: { focus: strin
           </div>
         </header>
         <p className="meta project-sync-unity-note" id="project-sync-unity-note">
-          既存の「Unityで開く」（プロジェクトの画面など）は、開く前に同期しません。同期してから開くときは、この一覧の「同期してから Unity を開く」を使ってください。
+          プロジェクト画面の「開く」は、開く前に同期しません。同期してから開くときは、この一覧の「同期してから Unity を開く」を使ってください。
         </p>
         {closeStopsSync(snap, rows) && (
           <div className="project-sync-close-note" id="project-sync-close-note">

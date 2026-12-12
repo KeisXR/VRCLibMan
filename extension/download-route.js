@@ -68,11 +68,19 @@
     return { filename: `VRCLibMan/${id}/${name}`, conflictAction: "uniquify" };
   }
 
+  // The folder this extension staged the file in: <downloads>/VRCLibMan/<product ID>/<file>.
+  // Only the last two folders count, so a product ID elsewhere in a local path is never read.
+  function stagedId(full) {
+    const match = String(full || "").match(/(?:^|[\\/])VRCLibMan[\\/](\d{4,12})[\\/][^\\/]+$/i);
+    return match ? match[1] : "";
+  }
+
+  // A finished file is reported only when it started at BOOTH, the same rule routing uses.
+  // A file from elsewhere saved into a folder named like ours is not a BOOTH file.
   function completionNotice(item) {
-    if (!item) return null;
+    if (!item || !isBoothAsset(item)) return null;
     const full = String(item.filename || "");
-    if (!/(^|[\\/])VRCLibMan([\\/]|$)/i.test(full)) return null;
-    const id = boothIdFrom(item);
+    const id = stagedId(full);
     const name = safeDownloadName(full);
     if (!id || !name) return null;
     const size = Number(item.fileSize);

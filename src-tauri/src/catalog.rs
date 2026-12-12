@@ -421,9 +421,15 @@ fn trim_edges(text: &str) -> String {
 
 fn strip_version(text: &str) -> String {
     let mut end = text.len();
-    let lower = text.to_lowercase();
-    if let Some(index) = lower.rfind("gen") {
-        let tail = &lower[index + 3..];
+    // Search `text` itself: a byte index found in `text.to_lowercase()` does not line up with
+    // `text` when lowercasing changes a char's length (İ, ẞ). Only ASCII letters lowercase to
+    // g/e/n, so an ASCII case-insensitive search finds the same last "gen".
+    let bytes = text.as_bytes();
+    let last_gen = (0..bytes.len().saturating_sub(2))
+        .rev()
+        .find(|&index| bytes[index..index + 3].eq_ignore_ascii_case(b"gen"));
+    if let Some(index) = last_gen {
+        let tail = &text[index + 3..];
         if tail.chars().next().is_some_and(|ch| ch.is_ascii_digit()) {
             end = index;
         }
@@ -471,6 +477,21 @@ fn clip(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_strip_survives_chars_that_grow_when_lowercased() {
+        // İ and ẞ lowercase to a different byte length; the old code sliced `text` with an
+        // index found in `text.to_lowercase()` and panicked.
+        assert_eq!(strip_version("İİİİİgen2"), "İİİİİ");
+        assert_eq!(strip_version("ẞあgen2"), "ẞあ");
+        assert_eq!(strip_version("İİİİİGEN2.1"), "İİİİİ");
+        assert_eq!(strip_version("ẞあgenx"), "ẞあgenx");
+        assert_eq!(strip_version("Nanase Noir-Gen2.2"), "Nanase Noir");
+        assert_eq!(strip_version("Gen2 Genesis"), "Gen2 Genesis");
+        assert_eq!(strip_version("ge"), "ge");
+        assert_eq!(strip_version(""), "");
+        let _ = split_bilingual_name("İİİİİgen2 / ẞあgen2");
+    }
 
     #[test]
     fn bilingual_titles_split_into_a_japanese_display_name() {

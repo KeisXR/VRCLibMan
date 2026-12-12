@@ -6,7 +6,7 @@ use crate::model::UNAVAILABLE_DESCRIPTION;
 use reqwest::StatusCode;
 use reqwest::header::{ACCEPT, CONTENT_TYPE, LOCATION, USER_AGENT};
 use serde_json::Value;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use url::Url;
 
 pub const BODY_LIMIT: usize = 1_000_000;
@@ -205,11 +205,58 @@ fn public_request(client: &reqwest::Client, url: Url) -> reqwest::RequestBuilder
         .header(USER_AGENT, "VRCLibMan")
 }
 
+/// Every public `items/{id}.json` read in the app (the walk's detail fill, the asset update check,
+/// the free file list, gift prices) takes this one turn, so two features never send overlapping
+/// streams to BOOTH. A turn starts only `PUBLIC_GAP` after the previous one ended.
+static PUBLIC_GATE: tokio::sync::Mutex<Option<Instant>> = tokio::sync::Mutex::const_new(None);
+
+/// The shortest time between two public item reads, whoever asks. The setting's page interval is
+/// at most one second and the detail fill never goes faster than `DETAIL_DELAY`, so this is the
+/// configured spacing for item JSON (`library_walk::detail_pause`).
+pub const PUBLIC_GAP: Duration = library_walk::DETAIL_DELAY;
+
+/// How long to wait before the next turn may start.
+fn gate_wait(last_end: Option<Instant>, now: Instant, gap: Duration) -> Duration {
+    match last_end {
+        Some(end) => (end + gap).saturating_duration_since(now),
+        None => Duration::ZERO,
+    }
+}
+
+/// One turn at the public item gate. The end of the turn is recorded when it is dropped, after the
+/// response body has been read (or the request failed). No database lock is held while waiting.
+pub(crate) struct PublicTurn {
+    guard: tokio::sync::MutexGuard<'static, Option<Instant>>,
+}
+
+impl Drop for PublicTurn {
+    fn drop(&mut self) {
+        *self.guard = Some(Instant::now());
+    }
+}
+
+async fn take_turn(
+    gate: &'static tokio::sync::Mutex<Option<Instant>>,
+    gap: Duration,
+) -> PublicTurn {
+    let guard = gate.lock().await;
+    let wait = gate_wait(*guard, Instant::now(), gap);
+    if !wait.is_zero() {
+        tokio::time::sleep(wait).await;
+    }
+    PublicTurn { guard }
+}
+
+pub(crate) async fn public_turn() -> PublicTurn {
+    take_turn(&PUBLIC_GATE, PUBLIC_GAP).await
+}
+
 pub(crate) async fn fetch_item_document(
     booth_id: &str,
 ) -> Result<(Option<u16>, ItemDocument), String> {
     let mut current = item_json_url(booth_id)?;
     let client = public_client()?;
+    let _turn = public_turn().await;
     let mut last_status = None;
     for _ in 0..3 {
         if age_gate_url(&current) || !is_item_json_url(&current) {
@@ -248,10 +295,9 @@ pub(crate) async fn fetch_item_document(
             .unwrap_or("")
             .to_string();
         let final_url = response.url().to_string();
-        let body = response
-            .text()
-            .await
-            .map_err(|_| "商品情報を確認できません".to_string())?;
+        let Some(body) = read_capped_body(response, BODY_LIMIT).await? else {
+            return Ok((last_status, ItemDocument::Again));
+        };
         return Ok((
             last_status,
             ItemDocument::Body {
@@ -263,6 +309,32 @@ pub(crate) async fn fetch_item_document(
         ));
     }
     Ok((last_status, ItemDocument::Again))
+}
+
+/// The body as text, read chunk by chunk and abandoned as soon as it passes `limit` bytes
+/// (or when `Content-Length` already says it will). `None` for a body that is too large.
+async fn read_capped_body(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Option<String>, String> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit as u64)
+    {
+        return Ok(None);
+    }
+    let mut bytes: Vec<u8> = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "商品情報を確認できません".to_string())?
+    {
+        if bytes.len() + chunk.len() > limit {
+            return Ok(None);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
 }
 
 pub async fn fetch_public_item(booth_id: &str) -> Result<FetchReport, String> {
@@ -284,13 +356,15 @@ pub async fn fetch_public_item(booth_id: &str) -> Result<FetchReport, String> {
 }
 
 /// Last four digits only. The line never includes the title, description, tags, or shop.
+/// Counted in characters, so an id that is not ASCII digits can never split a character (a panic
+/// aborts a release build).
 pub fn id_tail(booth_id: &str) -> &str {
-    let len = booth_id.len();
-    if len <= 4 {
-        booth_id
-    } else {
-        &booth_id[len - 4..]
-    }
+    let start = booth_id
+        .char_indices()
+        .rev()
+        .nth(3)
+        .map_or(0, |(index, _)| index);
+    &booth_id[start..]
 }
 
 pub fn detail_log_line(
@@ -521,6 +595,110 @@ mod tests {
             detail_log_line("12", None, &DetailOutcome::Again, 3000),
             "商品情報 12 HTTP- 失敗 間隔3000ms"
         );
+    }
+
+    #[test]
+    fn id_tail_counts_characters_and_never_splits_one() {
+        assert_eq!(id_tail("42424299"), "4299");
+        assert_eq!(id_tail("12"), "12");
+        assert_eq!(id_tail(""), "");
+        assert_eq!(id_tail("1234"), "1234");
+        // Not a real id, but a log line must not abort the app.
+        assert_eq!(id_tail("商品番号１２３４５"), "２３４５");
+        assert_eq!(id_tail("aé"), "aé");
+        assert_eq!(id_tail("xxé€𝄞1"), "é€𝄞1");
+    }
+
+    #[test]
+    fn the_public_gate_spaces_turns_from_the_end_of_the_last_one() {
+        let now = Instant::now();
+        let gap = Duration::from_secs(3);
+        assert_eq!(gate_wait(None, now, gap), Duration::ZERO);
+        assert_eq!(gate_wait(Some(now), now, gap), gap);
+        let long_ago = now - Duration::from_secs(10);
+        assert_eq!(gate_wait(Some(long_ago), now, gap), Duration::ZERO);
+        assert_eq!(PUBLIC_GAP, library_walk::DETAIL_DELAY);
+    }
+
+    /// Two features asking at once take turns: the second starts only after the first ended
+    /// and the gap passed, and the two never overlap.
+    #[test]
+    fn concurrent_public_reads_never_overlap() {
+        static GATE: tokio::sync::Mutex<Option<Instant>> = tokio::sync::Mutex::const_new(None);
+        static INSIDE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let gap = Duration::from_millis(150);
+        let spans = tauri::async_runtime::block_on(async move {
+            let one = move || async move {
+                let turn = take_turn(&GATE, gap).await;
+                let start = Instant::now();
+                assert_eq!(INSIDE.fetch_add(1, std::sync::atomic::Ordering::SeqCst), 0);
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                INSIDE.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                let end = Instant::now();
+                drop(turn);
+                (start, end)
+            };
+            let a = tauri::async_runtime::spawn(one());
+            let b = tauri::async_runtime::spawn(one());
+            vec![a.await.unwrap(), b.await.unwrap()]
+        });
+        let mut spans = spans;
+        spans.sort();
+        assert!(spans[1].0 >= spans[0].1 + gap, "{spans:?}");
+    }
+
+    #[test]
+    fn the_fetcher_gives_up_on_a_body_past_the_limit_without_reading_it_all() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let served = std::thread::spawn(move || {
+            // With Content-Length larger than the limit.
+            let request = server.recv().unwrap();
+            let _ = request.respond(tiny_http::Response::from_data(vec![b' '; 4096]));
+            // Without Content-Length (chunked), larger than the limit.
+            let request = server.recv().unwrap();
+            let body = std::io::Cursor::new(vec![b' '; 4096]);
+            let _ = request.respond(tiny_http::Response::new(
+                tiny_http::StatusCode(200),
+                Vec::new(),
+                body,
+                None,
+                None,
+            ));
+            // A small body within the limit.
+            let request = server.recv().unwrap();
+            let _ = request.respond(tiny_http::Response::from_string("{\"id\":1}"));
+        });
+        let url = Url::parse(&format!("http://127.0.0.1:{port}/ja/items/1234.json")).unwrap();
+        tauri::async_runtime::block_on(async {
+            let client = public_client().unwrap();
+            for _ in 0..2 {
+                let response = public_request(&client, url.clone()).send().await.unwrap();
+                assert_eq!(read_capped_body(response, 1024).await.unwrap(), None);
+            }
+            let response = public_request(&client, url.clone()).send().await.unwrap();
+            assert_eq!(
+                read_capped_body(response, 1024).await.unwrap().as_deref(),
+                Some("{\"id\":1}")
+            );
+        });
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn every_public_item_read_takes_the_shared_turn_and_reads_a_capped_body() {
+        let source = include_str!("booth_detail.rs");
+        let production = &source[..source.find("#[cfg(test)]").unwrap()];
+        let start = production
+            .find("pub(crate) async fn fetch_item_document")
+            .unwrap();
+        let body = &production[start..];
+        let body = &body[..body.find("\npub ").unwrap_or(body.len())];
+        assert!(body.find("public_turn().await").unwrap() < body.find(".send()").unwrap());
+        assert!(body.contains("read_capped_body("));
+        assert!(!body.contains(".text()"));
+        // The only place a public request is sent.
+        assert_eq!(production.matches("public_request(&client").count(), 1);
     }
 
     /// What a real server receives. The first answer sets a cookie and redirects; the client

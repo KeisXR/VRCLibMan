@@ -169,6 +169,19 @@ fn has_world_prop(lower: &str) -> bool {
         "スイッチ",
         "asmr",
         "affinity",
+        "プレゼントボックス",
+        "ストリングライト",
+        "クリスマスディナー",
+        "christmas dinner",
+        "クリスマスツリー",
+        "christmas tree",
+        "クリスマスリース",
+        "ラ・フィユ・リース",
+        "クリスマスキャンドル",
+        "christmas candle",
+        "クッション",
+        "環境音",
+        "効果音",
     ];
     WORDS.iter().any(|word| lower.contains(word))
 }
@@ -256,7 +269,8 @@ pub fn editor_tool_lead(description: &str) -> bool {
         || head.contains("editor extension")
 }
 
-pub fn clothing_title(title: &str) -> bool {
+/// 衣装そのものを指す明確な衣類語（Fullpack のような汎用バンドル語は含めない）。
+pub fn pure_clothing_title(title: &str) -> bool {
     let lower = nfkc(title).to_lowercase();
     const WORDS: &[&str] = &[
         "衣装",
@@ -264,18 +278,43 @@ pub fn clothing_title(title: &str) -> bool {
         "部屋着",
         "ルームウェア",
         "パーカー",
+        "フーディ",
+        "フーディー",
+        "ジャケット",
+        "コート",
         "スカート",
         "シャツ",
         "ドレス",
         "ワンピース",
-        "techwear",
-        "tech wear",
+        "ニット",
+        "セーター",
+        "カーディガン",
         "ずぼん",
         "ズボン",
-        "fullpack",
-        "full pack",
+        "デニム",
+        "水着",
+        "制服",
+        "メイド服",
+        "パジャマ",
+        "浴衣",
+        "着物",
+        "コーデ",
+        "techwear",
+        "tech wear",
+        "hoodie",
+        "jacket",
+        "coat",
+        "outfit",
+        "dress",
     ];
     WORDS.iter().any(|word| lower.contains(word))
+        || crate::normalize::contains_ascii_word(&lower, "casual")
+        || crate::normalize::contains_ascii_word(&lower, "wear")
+}
+
+pub fn clothing_title(title: &str) -> bool {
+    let lower = nfkc(title).to_lowercase();
+    pure_clothing_title(&lower) || lower.contains("fullpack") || lower.contains("full pack")
 }
 
 pub fn shoe_title(title: &str) -> bool {
@@ -311,6 +350,9 @@ pub fn outfit_description(description: &str) -> bool {
     if head.contains("衣装です") || head.contains("想定の衣装") || head.contains("用の衣装")
     {
         return true;
+    }
+    if head.contains("テクスチャ") || head.contains("texture") || head.contains("メイク") {
+        return false;
     }
     let colors = head.contains("カラバリ") || head.contains("カラーバリエーション");
     let spec = head.contains("ポリゴン") || head.contains("マテリアル");
@@ -481,6 +523,13 @@ pub fn category_for_listed_product(title: &str, description: &str) -> Category {
     if explicit_world_use(&nfkc(description).to_lowercase()) {
         return Category::World;
     }
+    // 説明先頭に「アイテクスチャです」「髪型データです」等と明記されていれば、
+    // カラバリ＋マテリアル等の弱い衣装判定より先に拾う。
+    let lead: String = description.chars().take(80).collect();
+    let from_lead = classify_text(&lead, false);
+    if from_lead != Category::Other {
+        return from_lead;
+    }
     if outfit_description(description) {
         return Category::Outfit;
     }
@@ -489,8 +538,7 @@ pub fn category_for_listed_product(title: &str, description: &str) -> Category {
     if folded.contains("オリジナル3dモデル") {
         return Category::Avatar;
     }
-    let short: String = description.chars().take(40).collect();
-    classify_text(&short, false)
+    Category::Other
 }
 
 pub fn title_avatar_hints(title: &str, avatars: &[Avatar]) -> Vec<String> {
@@ -685,12 +733,23 @@ fn is_name_separator(ch: char) -> bool {
         )
 }
 
+/// The longest name the backward scan of `versioned_known_names` looks at. The result is the
+/// name plus at least `ver` and a digit, and a result longer than 40 chars is a blocked label
+/// that `names_for_extraction` drops anyway, so a longer run cannot add a name.
+const MAX_VERSIONED_BASE_CHARS: usize = 40 - "ver1".len();
+
 pub fn versioned_known_names(title: &str, avatars: &[Avatar]) -> Vec<String> {
     let mut names = Vec::new();
-    let pattern = Regex::new(r"(?i)ver\.?\s*\d+(?:\.\d+)*").expect("version pattern");
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    let pattern =
+        PATTERN.get_or_init(|| Regex::new(r"(?i)ver\.?\s*\d+(?:\.\d+)*").expect("version pattern"));
     let chars: Vec<(usize, char)> = title.char_indices().collect();
+    // Built on the first base that needs it; a description repeating `ver1` thousands of times
+    // checks each distinct base once against forms folded once.
+    let mut matcher: Option<crate::resolve::KnownNameMatcher> = None;
+    let mut checked: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
     for found in pattern.find_iter(title) {
-        let Some(ver_index) = chars.iter().position(|(index, _)| *index == found.start()) else {
+        let Ok(ver_index) = chars.binary_search_by_key(&found.start(), |(index, _)| *index) else {
             continue;
         };
         let mut cursor = ver_index;
@@ -698,16 +757,32 @@ pub fn versioned_known_names(title: &str, avatars: &[Avatar]) -> Vec<String> {
             cursor -= 1;
         }
         let name_end = cursor;
-        while cursor > 0 && !is_name_separator(chars[cursor - 1].1) {
+        while cursor > 0
+            && name_end - cursor <= MAX_VERSIONED_BASE_CHARS
+            && !is_name_separator(chars[cursor - 1].1)
+        {
             cursor -= 1;
         }
-        if name_end == 0 || cursor >= name_end {
+        if name_end == 0 || cursor >= name_end || name_end - cursor > MAX_VERSIONED_BASE_CHARS {
             continue;
         }
         let base = title[chars[cursor].0..chars[name_end].0]
             .trim()
             .trim_matches('_');
-        if base.chars().count() < 2 || known_names_in(base, avatars).is_empty() {
+        if base.chars().count() < 2 {
+            continue;
+        }
+        let known = match checked.get(base) {
+            Some(known) => *known,
+            None => {
+                let known = matcher
+                    .get_or_insert_with(|| crate::resolve::KnownNameMatcher::new(avatars))
+                    .any_in(base);
+                checked.insert(base.to_string(), known);
+                known
+            }
+        };
+        if !known {
             continue;
         }
         let full = title[chars[cursor].0..found.end()]
@@ -774,6 +849,60 @@ pub fn names_for_extraction(
     names
 }
 
+/// Known avatars named in BOOTH tags when the title, description, and files named none.
+/// When `dedication_only` is true, only explicit `〜対応` / `〜専用` / `〜用` tags are read.
+pub fn avatar_names_in_tags(
+    tags: &[String],
+    avatars: &[Avatar],
+    dedication_only: bool,
+) -> Vec<String> {
+    let mut dedicated = Vec::new();
+    let mut bare = Vec::new();
+    for tag in tags {
+        let trimmed = tag.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let stem = trimmed
+            .strip_suffix("専用")
+            .or_else(|| trimmed.strip_suffix("対応"))
+            .or_else(|| trimmed.strip_suffix("用"));
+        if let Some(stem) = stem {
+            let candidate = stem.trim();
+            if candidate.chars().count() >= 2 {
+                dedicated.push(candidate);
+            }
+        } else if !dedication_only && trimmed.chars().count() >= 2 {
+            bare.push(trimmed);
+        }
+    }
+    if dedicated.is_empty() && bare.is_empty() {
+        return Vec::new();
+    }
+    let index = crate::resolve::NameIndex::new(avatars);
+    let resolve_list = |list: &[&str]| {
+        let mut names = Vec::new();
+        for &candidate in list {
+            let Some(avatar) = index.resolve(avatars, candidate, |_| true) else {
+                continue;
+            };
+            if !names
+                .iter()
+                .any(|existing: &String| existing == &avatar.display_name)
+            {
+                names.push(avatar.display_name.clone());
+            }
+        }
+        names
+    };
+    // 「〜対応」「〜専用」「〜用」タグで 1 件以上解決できた場合は、一般名詞と被りやすい裸タグは使わない。
+    let from_dedicated = resolve_list(&dedicated);
+    if !from_dedicated.is_empty() || dedication_only {
+        return from_dedicated;
+    }
+    resolve_list(&bare)
+}
+
 /// Known avatars named in download file names and variation names, such as
 /// `Outfit_Manuka_ver2.zip` or `ショコラ・ライム対応`. A piece counts only when it resolves
 /// to exactly one avatar, so an alias shared by two avatars (`mao`) adds nothing. Version
@@ -781,9 +910,12 @@ pub fn names_for_extraction(
 /// catalog aliases include `V2`, `v3`, and `Re`. Unknown names never become avatars here.
 pub fn avatar_names_in_files(labels: &[String], avatars: &[Avatar]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
+    // One index for every piece of every label; `resolve_name` would rebuild it per piece.
+    let mut index: Option<crate::resolve::NameIndex> = None;
     for label in labels {
         for piece in file_label_pieces(label) {
-            let Some(avatar) = crate::resolve::resolve_name(&piece, avatars) else {
+            let index = index.get_or_insert_with(|| crate::resolve::NameIndex::new(avatars));
+            let Some(avatar) = index.resolve(avatars, &piece, |_| true) else {
                 continue;
             };
             if !names.iter().any(|name| name == &avatar.display_name) {
@@ -967,6 +1099,7 @@ fn is_next_heading(line: &str) -> bool {
         "モデル情報",
         "ポリゴン",
         "仕様",
+        "使用商品",
     ];
     HEADS.iter().any(|head| folded.contains(head))
 }
@@ -1328,15 +1461,36 @@ fn classify_text(text: &str, allow_broad: bool) -> Category {
     let lower = nfkc(text).to_lowercase();
     let has = |words: &[&str]| words.iter().any(|word| lower.contains(word));
     let word = |token: &str| crate::normalize::contains_ascii_word(&lower, token);
-    if has(&[
-        "テクスチャ",
-        "texture",
+    // 「Multi-texture MA-1 Jacket」のように衣装名に複数テクスチャの修飾語が入る場合は
+    // テクスチャ商品とみなさない。
+    let tex_lower = lower
+        .replace("multi-texture", "")
+        .replace("multitexture", "")
+        .replace("マルチテクスチャ", "");
+    let tex_has = |words: &[&str]| words.iter().any(|word| tex_lower.contains(word));
+    let specific_texture = tex_has(&[
+        "アイテクスチャ",
         "eyetexture",
         "eye texture",
         "瞳",
+        "メイク",
+        "makeup",
+        "メイクアップ",
+        "ボディテクスチャ",
+        "bodytexture",
+        "body texture",
+        "ボディブラシ",
+        "bodyblush",
+        "body blush",
+        "肌テクスチャ",
+        "skin texture",
         "ニップル",
         "nipple",
-    ]) {
+    ]);
+    if specific_texture {
+        return Category::Texture;
+    }
+    if tex_has(&["テクスチャ", "texture"]) && !pure_clothing_title(&lower) {
         return Category::Texture;
     }
     if has_hair_product(&lower) {
@@ -1354,6 +1508,22 @@ fn classify_text(text: &str, allow_broad: bool) -> Category {
         "チョーカー",
         "ヘイロー",
         "halo",
+        "ヘアピン",
+        "ヘアクリップ",
+        "hairpin",
+        "hair clip",
+        "hairclip",
+        "指輪",
+        "おみみ",
+        "おミミ",
+        "シッポ",
+        "しっぽ",
+        "尻尾",
+        "けもみみ",
+        "ケモミミ",
+        "猫耳",
+        "うさ耳",
+        "きつね耳",
     ]) {
         return Category::Accessory;
     }
@@ -1399,23 +1569,7 @@ fn classify_text(text: &str, allow_broad: bool) -> Category {
     if has(&["シェーダー", "shader"]) {
         return Category::Gimmick;
     }
-    if has(&[
-        "衣装",
-        "服",
-        "部屋着",
-        "ルームウェア",
-        "パーカー",
-        "スカート",
-        "シャツ",
-        "ドレス",
-        "ワンピース",
-        "techwear",
-        "tech wear",
-        "ずぼん",
-        "ズボン",
-        "fullpack",
-        "full pack",
-    ]) {
+    if clothing_title(&lower) {
         return Category::Outfit;
     }
     if has(&["キット"]) {
@@ -1427,14 +1581,26 @@ fn classify_text(text: &str, allow_broad: bool) -> Category {
     Category::Other
 }
 
-/// 「髪色」 is a color edit, not a hair product. 「前髪」 still counts.
-fn has_hair_product(lower: &str) -> bool {
-    let stripped = lower.replace("髪の色", "").replace("髪色", "");
+/// 「髪色」 is a color edit, not a hair product. 「ヘアピン」「ヘアクリップ」 are accessories.
+pub fn has_hair_product(lower: &str) -> bool {
+    let stripped = lower
+        .replace("髪の色", "")
+        .replace("髪色", "")
+        .replace("ヘアピン", "")
+        .replace("ヘアクリップ", "")
+        .replace("ヘアアクセ", "")
+        .replace("hairpin", "")
+        .replace("hair pin", "")
+        .replace("hairclip", "")
+        .replace("hair clip", "");
     [
         "ヘア",
         "髪",
         "ウィッグ",
         "ポニーテール",
+        "ツインテール",
+        "ついんてーる",
+        "twintail",
         "お団子",
         "前髪",
         "みつあみ",
@@ -1882,6 +2048,167 @@ Avatar
         let from_description =
             names_for_extraction("部屋着", "対応アバター\nクルミ ver1.2\n", &[], &avatars);
         assert!(from_description.iter().any(|name| name == "クルミ ver1.2"));
+    }
+
+    /// `versioned_known_names` before it bounded the backward scan and cached each base.
+    fn versioned_known_names_reference(title: &str, avatars: &[Avatar]) -> Vec<String> {
+        let mut names = Vec::new();
+        let pattern = Regex::new(r"(?i)ver\.?\s*\d+(?:\.\d+)*").unwrap();
+        let chars: Vec<(usize, char)> = title.char_indices().collect();
+        for found in pattern.find_iter(title) {
+            let Some(ver_index) = chars.iter().position(|(index, _)| *index == found.start())
+            else {
+                continue;
+            };
+            let mut cursor = ver_index;
+            while cursor > 0 && (chars[cursor - 1].1.is_whitespace() || chars[cursor - 1].1 == '_')
+            {
+                cursor -= 1;
+            }
+            let name_end = cursor;
+            while cursor > 0 && !is_name_separator(chars[cursor - 1].1) {
+                cursor -= 1;
+            }
+            if name_end == 0 || cursor >= name_end {
+                continue;
+            }
+            let base = title[chars[cursor].0..chars[name_end].0]
+                .trim()
+                .trim_matches('_');
+            if base.chars().count() < 2 || known_names_in(base, avatars).is_empty() {
+                continue;
+            }
+            let full = title[chars[cursor].0..found.end()]
+                .trim()
+                .trim_matches('_')
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !full.is_empty() && !names.iter().any(|existing: &String| existing == &full) {
+                names.push(full);
+            }
+        }
+        names
+    }
+
+    fn large_dictionary() -> Vec<Avatar> {
+        let mut avatars = sample_avatars();
+        avatars.push(avatar("kurumi", "クルミ"));
+        avatars.push(Avatar {
+            aliases: vec!["Manuka".into()],
+            ..avatar("manuka", "マヌカ")
+        });
+        for index in 0..1000 {
+            avatars.push(Avatar {
+                aliases: vec![format!("Avatar{index}x"), format!("アバ{index}タ")],
+                ..avatar(&format!("filler{index}"), &format!("フィラー{index}号"))
+            });
+        }
+        avatars
+    }
+
+    #[test]
+    fn versioned_names_match_the_unbounded_scan_on_ordinary_text() {
+        let avatars = large_dictionary();
+        let long_run = format!("{}クルミver1.0", "あ".repeat(40));
+        for text in [
+            "クルミ ver1.2 対応のワンピース",
+            "対応アバター\nクルミ ver1.2\nライム_ver1.00\nプラム ver.1.01\n",
+            "このアバターはクルミver1.2に対応しています",
+            "Manuka_ver2 / マヌカ Ver 3.1 / 見知らぬ子 ver1.2",
+            "【クルミver1.2対応】【ライム ver2】Avatar12x ver3",
+            "ver1.0.0 初版\nver1.0.1 修正\nクルミver1.0.2 に対応",
+            "Kurumiver1ver2 クルミver1ver2 ライムver1 ver2",
+            "   ver1   クルミ    ver1",
+            long_run.as_str(),
+            "İİİİクルミ ver1 ẞクルミver2",
+        ] {
+            // Names over 40 chars are blocked labels that `names_for_extraction` drops; only
+            // those may differ.
+            let short = |names: Vec<String>| -> Vec<String> {
+                names
+                    .into_iter()
+                    .filter(|name| name.chars().count() <= 40)
+                    .collect()
+            };
+            let bounded = versioned_known_names(text, &avatars);
+            let reference = versioned_known_names_reference(text, &avatars);
+            assert!(
+                bounded.iter().all(|name| reference.contains(name)),
+                "{text}"
+            );
+            assert_eq!(short(bounded), short(reference), "{text}");
+        }
+    }
+
+    #[test]
+    fn repeated_version_marks_in_a_description_stay_fast() {
+        let avatars = large_dictionary();
+        let mut distinct = String::new();
+        let mut index = 0;
+        while distinct.chars().count() < 8000 {
+            distinct.push_str(&format!("b{index} ver1 "));
+            index += 1;
+        }
+        let inputs = [
+            "ver1".repeat(2000),
+            "ab ver1 ".repeat(1000),
+            "クルミver1".repeat(800),
+            "クルミ ver1 ".repeat(800),
+            format!("{}ver1", "あ".repeat(7996)),
+            distinct,
+        ];
+        let started = std::time::Instant::now();
+        for text in &inputs {
+            let _ = versioned_known_names(text, &avatars);
+            let _ = names_for_extraction("", text, &[], &avatars);
+        }
+        // The unbounded scan took minutes on these in a debug build.
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            versioned_known_names(&"クルミ ver1 ".repeat(800), &avatars),
+            vec!["クルミ ver1".to_string()]
+        );
+    }
+
+    #[test]
+    fn file_names_resolve_with_one_index_like_resolve_name() {
+        let avatars = large_dictionary();
+        let labels: Vec<String> = (0..200)
+            .map(|index| {
+                format!(
+                    "Outfit_Manuka_ver2_Avatar{}x_ライム_ショコラ対応_{}.zip",
+                    index * 7,
+                    "piece_".repeat(25)
+                )
+            })
+            .collect();
+        let started = std::time::Instant::now();
+        let names = avatar_names_in_files(&labels, &avatars);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(names.iter().any(|name| name == "マヌカ"));
+        // The same answer as one `resolve_name` per piece (checked on a few labels, since
+        // that is the slow path this replaced).
+        let few = &labels[..5];
+        let mut expected: Vec<String> = Vec::new();
+        for label in few {
+            for piece in file_label_pieces(label) {
+                if let Some(avatar) = crate::resolve::resolve_name(&piece, &avatars)
+                    && !expected.contains(&avatar.display_name)
+                {
+                    expected.push(avatar.display_name.clone());
+                }
+            }
+        }
+        assert_eq!(avatar_names_in_files(few, &avatars), expected);
     }
 
     #[test]

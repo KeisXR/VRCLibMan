@@ -248,25 +248,8 @@ test("tab keys, the dialog Tab loop and conflict confirmation", async () => {
   });
 });
 
-test("setup steps report not done, running and done from the library itself", async () => {
-  await withModules(["/src/pages/SetupWizard.tsx", "/src/components/BoothImportSettings.tsx", "/src/components/RemoteSyncReport.tsx"], ({ guideStatus, guideNextLabel, compactGuide }, { extensionReceiveText }, { remoteSyncSummary }) => {
-    const stats = (extra) => ({ products: 0, ownedAvatars: 0, unextracted: 0, unlinkedFiles: 0, registeredFiles: 0, ...extra });
-    const idle = { jobs: {}, seq: 0 };
-    const running = (job) => ({ jobs: { [job]: { job, current: 1, total: 3, message: "分類中 1 / 3", state: "running", background: false, seq: 1, endedAt: null } }, seq: 1 });
-    assert.equal(guideStatus("library", stats({}), idle, null).state, "todo");
-    assert.equal(guideNextLabel(guideStatus("library", stats({}), idle, null)), "あとで行う");
-    assert.equal(guideStatus("library", stats({ products: 3 }), idle, null).state, "done");
-    assert.equal(guideNextLabel(guideStatus("library", stats({ products: 3 }), idle, null)), "次へ");
-    assert.equal(guideStatus("classify", stats({ products: 3, unextracted: 2 }), idle, null).text, "未分類の商品が 2 件あります。");
-    assert.equal(guideStatus("classify", stats({ products: 3, unextracted: 2 }), running("extract"), null).state, "running");
-    assert.equal(guideNextLabel(guideStatus("classify", stats({ products: 3 }), running("extract"), null)), "次へ（処理は続きます）");
-    assert.equal(guideStatus("classify", stats({ products: 3 }), idle, null).state, "done");
-    assert.match(guideStatus("classify", stats({}), idle, null).text, /商品がまだない/);
-    assert.equal(guideStatus("files", stats({ registeredFiles: 2 }), idle, null).state, "done");
-    assert.equal(guideStatus("manual", stats({}), idle, null), null, "the optional step has no status");
-    assert.equal(compactGuide(920, 640), true, "the minimum window size uses the slim guide");
-    assert.equal(compactGuide(1440, 900), false);
-
+test("extension receive status and remote sync summary reflect real state", async () => {
+  await withModules(["/src/components/BoothImportSettings.tsx", "/src/components/RemoteSyncReport.tsx"], ({ extensionReceiveText }, { remoteSyncSummary }) => {
     const link = { token: "ABCD-EFGH", port: 17321, listening: true, error: null };
     const integration = (extra) => ({ mode: "extension", paired: false, expectedExtensionVersion: "1", extensionVersion: null, extensionLastSeenAt: null, extensionImport: null, browserImport: null, ...extra });
     assert.equal(extensionReceiveText(link, integration({})).received, false, "an open receiver is not a received extension");

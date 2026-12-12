@@ -293,6 +293,7 @@ export interface ImportReceipt {
 export interface IntegrationStatus {
   mode: BoothImportMode;
   paired: boolean;
+  libraryComplete?: boolean;
   expectedExtensionVersion: string;
   extensionVersion: string | null;
   extensionLastSeenAt: string | null;
@@ -477,6 +478,14 @@ export interface LibraryWalkReport {
   unchanged: number;
   /** 最後まで読めたので、続けて未分類の分類を始めた。 */
   classifying: boolean;
+  /** 既知商品で打ち切る差分確認として実行したか。 */
+  incremental?: boolean;
+  /** 既知商品に当たって途中で停止したか。 */
+  stoppedEarly?: boolean;
+  /** 差分確認後にスキャンしたファイル件数。 */
+  scannedFiles?: number;
+  /** 差分確認後のスキャンで結び付いた件数。 */
+  linkedFiles?: number;
 }
 
 export type PurchaseGroupKind = "avatar" | "generic" | "world" | "unclassified" | "multiple" | "unset";

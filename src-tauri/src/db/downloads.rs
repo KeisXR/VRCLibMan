@@ -355,6 +355,11 @@ pub(crate) fn prepare_download(
     let Some(filename) = actual_name else {
         return Err("ファイル名を読めません".into());
     };
+    // Every path that places a staged file comes through here: the extension's own filter is
+    // not relied on. Anything else stays in the downloads folder for the person to look at.
+    if !crate::library_files::is_packaged_asset(&filename) {
+        return Err(crate::library_files::NOT_AN_ASSET_MESSAGE.into());
+    }
     if let Some(claimed) = crate::library_files::safe_filename(&notice.filename)
         && filename != claimed
     {
@@ -1209,5 +1214,65 @@ pub(super) fn booth_id_from_url(url: &str) -> Option<String> {
         Some(id)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct ClearDownloads;
+    impl Drop for ClearDownloads {
+        fn drop(&mut self) {
+            crate::library_files::set_test_downloads(None);
+        }
+    }
+
+    #[test]
+    fn only_asset_files_leave_the_staging_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let root =
+            crate::library_files::without_verbatim_prefix(&root.path().canonicalize().unwrap());
+        let downloads = root.join("Downloads");
+        let library = root.join("library");
+        let staging = downloads.join("VRCLibMan").join("818181");
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::create_dir_all(&library).unwrap();
+        let _clear = ClearDownloads;
+        crate::library_files::set_test_downloads(Some(downloads.clone()));
+        let mut connection = open_memory().unwrap();
+        update_settings(
+            &connection,
+            &crate::model::SettingsPatch {
+                library_folder: Some(library.display().to_string()),
+                route_downloads: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        for name in ["run.exe", "page.html", "notes.txt", "body.zip.lnk", "noext"] {
+            let staged = staging.join(name);
+            std::fs::write(&staged, b"MZ not an asset").unwrap();
+            let err = route_staged_download(&mut connection, &staged).unwrap_err();
+            assert!(err.contains("アセットのファイルだけ"), "{name}: {err}");
+            assert!(staged.exists(), "{name} stays where it was");
+            assert!(!library.join("818181").join(name).exists(), "{name}");
+        }
+        assert!(product_by_id(&connection, "818181").unwrap().is_none());
+        // The direct move refuses the same files.
+        let err = crate::library_files::place_into_library(
+            &staging.join("run.exe"),
+            Some(&library),
+            "818181",
+        )
+        .unwrap_err();
+        assert!(err.contains("アセットのファイルだけ"), "{err}");
+
+        let package = staging.join("body.unitypackage");
+        std::fs::write(&package, b"package").unwrap();
+        route_staged_download(&mut connection, &package).unwrap();
+        assert!(!package.exists());
+        assert!(library.join("818181").join("body.unitypackage").is_file());
     }
 }

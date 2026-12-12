@@ -1,3 +1,4 @@
+import { ownString } from "../lookup";
 import { useEffect, useState } from "react";
 import { api, isTauri, onUnityIndexChanged, openBoothLink } from "../api";
 import { isZipPath, parentOf } from "../fileBrowser";
@@ -160,7 +161,7 @@ function PreviewVisual({
 
 function genreLabel(genre: string | null): string {
   if (!genre) return "未設定";
-  return GENRE_LABEL[genre] ?? genre;
+  return ownString(GENRE_LABEL, genre) ?? genre;
 }
 
 function preferredFilesTabPath(item: ItemView): { path: string; isZip: boolean } | null {
