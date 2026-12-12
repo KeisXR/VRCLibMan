@@ -9,11 +9,15 @@ use url::Url;
 
 pub const ORDERS_PAGE: &str = "https://accounts.booth.pm/orders";
 const MAX_PAGE: u32 = 200;
+const MAX_CONSECUTIVE_DETAIL_SKIPS: usize = 3;
 const MAX_NAME_CHARS: usize = 1000;
 const MAX_YEN: i64 = 100_000_000;
 pub const LOGIN_NOTICE: &str = "ログインの期限が切れているか、購入履歴のページではありません。内蔵ブラウザでログインしてから、もう一度読み込んでください";
 pub const DETAIL_UNREADABLE: &str =
     "注文の詳細を読めませんでした。BOOTH のページの形が変わった可能性があります";
+pub const LIST_UNREADABLE: &str =
+    "購入履歴の一覧を読めませんでした。時間を空けてもう一度お試しください";
+pub const TRUNCATED_NOTICE: &str = "購入履歴が 200 ページを超えていたため、201 ページ目以降の注文は読み込めていません。読み込めた分だけを記録しました";
 
 pub fn is_order_id(id: &str) -> bool {
     (4..=12).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_digit())
@@ -153,17 +157,60 @@ pub struct OrderDetail {
     pub items: Vec<DetailItem>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ListSnapshot {
+    #[serde(default)]
     pub href: String,
+    #[serde(skip)]
     pub orders: Vec<ListOrder>,
+    #[serde(default)]
     pub last_page: u32,
+    /// ページ送りが 200 ページを超えていた（`orderList` の `truncated`）。
+    #[serde(default)]
+    pub truncated: bool,
+    /// 注文一覧の入れ物がページにあった（`orderList` の `hasContainer`）。無いときはエラーページなどで、
+    /// 注文が 0 件でも「最後まで読んだ」とはしない。
+    #[serde(default = "default_true")]
+    pub has_container: bool,
 }
 
-#[derive(Clone, Debug, Default)]
+fn default_true() -> bool {
+    true
+}
+
+impl Default for ListSnapshot {
+    fn default() -> Self {
+        Self {
+            href: String::new(),
+            orders: Vec::new(),
+            last_page: 1,
+            truncated: false,
+            has_container: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DetailSnapshot {
+    #[serde(default)]
     pub href: String,
+    #[serde(skip)]
     pub detail: Option<OrderDetail>,
+    /// 注文詳細の入れ物（または結果）がページにあった。429 / 503 やメンテナンス画面と区別する。
+    #[serde(default = "default_true")]
+    pub has_container: bool,
+}
+
+impl Default for DetailSnapshot {
+    fn default() -> Self {
+        Self {
+            href: String::new(),
+            detail: None,
+            has_container: true,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -356,6 +403,8 @@ pub struct PurchaseWalkReport {
     pub added: u32,
     pub removed: u32,
     pub details: u32,
+    /// 読めなかったので飛ばした注文の詳細。次の読み込みでもう一度読む。
+    pub skipped_details: u32,
     pub cancelled: bool,
     pub notice: String,
 }
@@ -369,7 +418,10 @@ pub struct PurchaseWalk {
     added: u32,
     removed: u32,
     details: u32,
+    skipped_details: usize,
+    consecutive_skips: usize,
     list_complete: bool,
+    truncated: bool,
     stop: Option<WalkStop>,
     error: String,
 }
@@ -387,7 +439,10 @@ impl PurchaseWalk {
             added: 0,
             removed: 0,
             details: 0,
+            skipped_details: 0,
+            consecutive_skips: 0,
             list_complete: false,
+            truncated: false,
             stop: None,
             error: String::new(),
         }
@@ -471,17 +526,22 @@ impl PurchaseWalk {
         let Phase::List { page, last_page } = self.phase.clone() else {
             return;
         };
+        if snapshot.orders.is_empty() && !snapshot.has_container {
+            // 一覧の入れ物が無いページ（エラーや作りの違うページ）。0 件の一覧と取り違えて完了印を付けない。
+            self.fail(LIST_UNREADABLE);
+            return;
+        }
         self.reads += 1;
         self.pages += 1;
         self.added += applied.added;
         self.removed += applied.removed;
-        let last_page = if page == 1 {
-            snapshot.last_page.clamp(1, MAX_PAGE)
-        } else {
-            last_page
-        };
+        if snapshot.truncated || snapshot.last_page > MAX_PAGE {
+            self.truncated = true;
+        }
+        let last_page = last_page.max(snapshot.last_page.clamp(1, MAX_PAGE));
         if snapshot.orders.is_empty() || page >= last_page {
-            self.list_complete = true;
+            // 200 ページの上限で読み残したときは、最後まで読んだ印を付けない。
+            self.list_complete = !(self.truncated && page >= MAX_PAGE);
             self.phase = Phase::NeedDetails;
         } else if self.known_complete && !applied.news {
             // 前回までに最後まで読んでいて、このページに新しい注文が無い。古いページは読み直さない。
@@ -505,8 +565,28 @@ impl PurchaseWalk {
         };
         self.reads += 1;
         self.details += 1;
+        self.consecutive_skips = 0;
         if applied.removed {
             self.removed += 1;
+        }
+        *index += 1;
+        if *index >= queue.len() {
+            self.phase = Phase::Done;
+        }
+    }
+
+    /// 今の注文の詳細を読めなかったので飛ばし、残りの注文へ進む。読めなかった注文は詳細が未取得のまま残る。
+    /// 連続して何度も読めないときは 429 / 503 や BOOTH の形が変わった可能性があるため止める。
+    pub fn skip_detail(&mut self) {
+        let Phase::Details { queue, index } = &mut self.phase else {
+            return;
+        };
+        self.reads += 1;
+        self.skipped_details += 1;
+        self.consecutive_skips += 1;
+        if self.consecutive_skips >= MAX_CONSECUTIVE_DETAIL_SKIPS {
+            self.fail(DETAIL_UNREADABLE);
+            return;
         }
         *index += 1;
         if *index >= queue.len() {
@@ -540,27 +620,52 @@ impl PurchaseWalk {
 
     pub fn report(&self, age_message: &str) -> PurchaseWalkReport {
         let stop = self.stop.clone().unwrap_or(WalkStop::Finished);
+        let mut notice = match stop {
+            WalkStop::Login => LOGIN_NOTICE.to_string(),
+            WalkStop::AgeGate => age_message.to_string(),
+            WalkStop::Failed => self.error.clone(),
+            WalkStop::Cancelled | WalkStop::Finished => String::new(),
+        };
+        if stop != WalkStop::Cancelled {
+            let mut extra = Vec::new();
+            if self.truncated {
+                extra.push(TRUNCATED_NOTICE.to_string());
+            }
+            if self.skipped_details > 0 {
+                extra.push(skipped_notice(self.skipped_details));
+            }
+            for line in extra {
+                if !notice.is_empty() {
+                    notice.push('\n');
+                }
+                notice.push_str(&line);
+            }
+        }
         PurchaseWalkReport {
             pages: self.pages,
             added: self.added,
             removed: self.removed,
             details: self.details,
+            skipped_details: self.skipped_details as u32,
             cancelled: stop == WalkStop::Cancelled,
-            notice: match stop {
-                WalkStop::Login => LOGIN_NOTICE.to_string(),
-                WalkStop::AgeGate => age_message.to_string(),
-                WalkStop::Failed => self.error.clone(),
-                WalkStop::Cancelled | WalkStop::Finished => String::new(),
-            },
+            notice,
         }
     }
 }
 
+fn skipped_notice(count: usize) -> String {
+    format!("{count} 件の注文の詳細を読めなかったので飛ばしました。次の読み込みでもう一度読みます")
+}
+
 pub fn summary_line(report: &PurchaseWalkReport) -> String {
-    format!(
+    let mut line = format!(
         "購入履歴 {} ページ、新しい注文 {} 件、詳細 {} 件",
         report.pages, report.added, report.details
-    )
+    );
+    if report.skipped_details > 0 {
+        line.push_str(&format!("、読めなかった詳細 {} 件", report.skipped_details));
+    }
+    line
 }
 
 #[cfg(test)]
@@ -584,6 +689,7 @@ mod tests {
                 .map(|id| order(id, OrderState::Confirmed))
                 .collect(),
             last_page,
+            ..ListSnapshot::default()
         }
     }
 
@@ -591,6 +697,7 @@ mod tests {
         DetailSnapshot {
             href: order_detail_url(id).unwrap().to_string(),
             detail: None,
+            ..DetailSnapshot::default()
         }
     }
 
@@ -759,6 +866,7 @@ mod tests {
                 href: "https://accounts.booth.pm/users/sign_in".into(),
                 orders: Vec::new(),
                 last_page: 1,
+                ..ListSnapshot::default()
             },
             ListApplied::default(),
         );
@@ -775,6 +883,7 @@ mod tests {
             &DetailSnapshot {
                 href: "https://accounts.booth.pm/age_verification".into(),
                 detail: None,
+                ..DetailSnapshot::default()
             },
             DetailApplied::default(),
         );
@@ -782,6 +891,158 @@ mod tests {
             walk.report("年齢確認は自動で通過しません").notice,
             "年齢確認は自動で通過しません"
         );
+    }
+
+    #[test]
+    fn an_empty_page_without_the_order_list_is_not_a_complete_history() {
+        let mut walk = PurchaseWalk::new(false);
+        walk.plan().unwrap();
+        walk.accept_list(
+            &ListSnapshot {
+                has_container: false,
+                ..list(1, 1, &[])
+            },
+            ListApplied::default(),
+        );
+        assert!(walk.stopped());
+        assert!(!walk.list_complete());
+        assert_eq!(walk.report("").notice, LIST_UNREADABLE);
+
+        // 入れ物があって注文が 0 件なら、本当に空の購入履歴として最後まで読んだことにする。
+        let mut walk = PurchaseWalk::new(false);
+        walk.plan().unwrap();
+        walk.accept_list(&list(1, 1, &[]), ListApplied::default());
+        assert!(walk.list_complete());
+        assert!(walk.needs_detail_queue());
+
+        let parsed: ListSnapshot = serde_json::from_value(serde_json::json!({
+            "href": ORDERS_PAGE, "lastPage": 2
+        }))
+        .unwrap();
+        assert!(parsed.has_container);
+        assert!(!parsed.truncated);
+    }
+
+    #[test]
+    fn the_last_page_grows_and_two_hundred_pages_is_not_complete() {
+        let mut walk = PurchaseWalk::new(false);
+        walk.plan().unwrap();
+        walk.accept_list(&list(1, 2, &["1001"]), ListApplied::default());
+        walk.plan().unwrap();
+        walk.accept_list(&list(2, 3, &["1002"]), ListApplied::default());
+        let planned = walk.plan().unwrap();
+        assert!(matches!(
+            planned.read,
+            PlannedRead::List {
+                page: 3,
+                last_page: 3,
+                ..
+            }
+        ));
+
+        let mut walk = PurchaseWalk::new(false);
+        for page in 1..=MAX_PAGE {
+            walk.plan().unwrap();
+            let id = format!("{}", 10000 + page);
+            walk.accept_list(
+                &ListSnapshot {
+                    truncated: true,
+                    ..list(page, MAX_PAGE, &[id.as_str()])
+                },
+                ListApplied::default(),
+            );
+        }
+        assert!(walk.needs_detail_queue());
+        assert!(!walk.list_complete());
+        walk.start_details(Vec::new());
+        assert!(walk.plan().is_none());
+        let report = walk.report("");
+        assert_eq!(report.pages, MAX_PAGE);
+        assert!(report.notice.contains(TRUNCATED_NOTICE));
+    }
+
+    #[test]
+    fn an_unreadable_detail_is_skipped_and_the_rest_are_read() {
+        let mut walk = PurchaseWalk::new(false);
+        walk.plan().unwrap();
+        walk.accept_list(
+            &list(1, 1, &["1001", "1002", "1003"]),
+            ListApplied::default(),
+        );
+        walk.start_details(vec!["1001".into(), "1002".into(), "1003".into()]);
+        walk.plan().unwrap();
+        walk.skip_detail();
+        let planned = walk.plan().unwrap();
+        assert!(
+            matches!(&planned.read, PlannedRead::Detail { order_id, index: 2, .. } if order_id == "1002")
+        );
+        assert!(planned.pause);
+        walk.accept_detail(&detail("1002"), DetailApplied::default());
+        walk.plan().unwrap();
+        walk.skip_detail();
+        assert!(walk.plan().is_none());
+        let report = walk.report("");
+        assert!(!report.cancelled);
+        assert_eq!((report.details, report.skipped_details), (1, 2));
+        assert!(report.notice.contains("2 件の注文の詳細を読めなかった"));
+        assert!(summary_line(&report).contains("読めなかった詳細 2 件"));
+        assert!(walk.list_complete());
+    }
+
+    #[test]
+    fn consecutive_unreadable_details_stop_the_walk_and_success_resets_the_streak() {
+        // 3 件続けて詳細を読めないときは 429 / 503 や形式変更とみなして止め、残りは読まない。
+        let mut walk = PurchaseWalk::new(false);
+        walk.plan().unwrap();
+        walk.accept_list(&list(1, 1, &["1001"]), ListApplied::default());
+        walk.start_details(vec![
+            "1001".into(),
+            "1002".into(),
+            "1003".into(),
+            "1004".into(),
+        ]);
+        for _ in 0..3 {
+            walk.plan().unwrap();
+            walk.skip_detail();
+        }
+        assert!(walk.stopped());
+        assert!(walk.plan().is_none());
+        let report = walk.report("");
+        assert_eq!(report.skipped_details, 3);
+        assert!(report.notice.contains(DETAIL_UNREADABLE));
+
+        // 途中で 1 件でも読めたら連続回数は戻る（2 連続失敗 + 1 成功 + 2 連続失敗は完了する）。
+        let mut walk = PurchaseWalk::new(false);
+        walk.plan().unwrap();
+        walk.accept_list(&list(1, 1, &["1001"]), ListApplied::default());
+        walk.start_details(vec![
+            "1001".into(),
+            "1002".into(),
+            "1003".into(),
+            "1004".into(),
+            "1005".into(),
+        ]);
+        for _ in 0..2 {
+            walk.plan().unwrap();
+            walk.skip_detail();
+        }
+        walk.plan().unwrap();
+        walk.accept_detail(&detail("1003"), DetailApplied::default());
+        for _ in 0..2 {
+            walk.plan().unwrap();
+            walk.skip_detail();
+        }
+        assert!(walk.plan().is_none());
+        let report = walk.report("");
+        assert_eq!((report.details, report.skipped_details), (1, 4));
+        assert!(!report.notice.contains(DETAIL_UNREADABLE));
+
+        assert!(DetailSnapshot::default().has_container);
+        let parsed: DetailSnapshot = serde_json::from_value(serde_json::json!({
+            "href": "https://accounts.booth.pm/orders/1001"
+        }))
+        .unwrap();
+        assert!(parsed.has_container);
     }
 
     #[test]

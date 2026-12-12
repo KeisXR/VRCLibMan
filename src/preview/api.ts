@@ -124,7 +124,7 @@ const PREVIEW_GENRE: Record<string, string> = {
 
 /** Rust の `commands::PURCHASED_FILES_NOT_FOUND` と同じ文言。 */
 const PURCHASED_FILES_NOT_FOUND =
-  "BOOTH のライブラリの新しい購入の中に、この商品は見つかりませんでした。支払いが済んでいない注文か、ギフトとして贈った注文かもしれません。前に買った商品は、インポート画面の「すべて再取得」で読み込めます";
+  "BOOTH のライブラリの新しい購入（3 ページ目まで）の中に、この商品は見つかりませんでした。支払いが済んでいない注文か、ギフトとして贈った注文かもしれません。前に買った商品は、インポート画面の「すべて再取得」で読み込めます";
 
 function product(partial: Partial<Product> & Pick<Product, "boothId" | "title" | "category">): Product {
   return {

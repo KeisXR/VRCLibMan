@@ -35,7 +35,7 @@ function worker(initial={}, previousItems=[], options={}) {
   // The fake listener: a real VRCLibMan by default. options.hello: 404 | 'wrong'; options.pair: 404.
   let appKey=options.appKey||KEY;const all=[];
   const app=options.app||{};
-  const changes=event();const messages=event();const filenames=event();const alarms=event();const startup=event();const installed=event();
+  const changes=event();const erased=event();const messages=event();const filenames=event();const alarms=event();const startup=event();const installed=event();
   const area=(store)=>({async get(defaults){const base=typeof defaults==='string'?{[defaults]:undefined}:defaults;return {...base,...structuredClone(store)};},async set(values){Object.assign(store,structuredClone(values));}});
   const chrome={runtime:{id:EXT,onMessage:messages,onStartup:startup,onInstalled:installed,getManifest:()=>({version:'0.8.3'}),getURL:p=>`chrome-extension://${EXT}/${p}`,reload(){reloads.push(true);},
       async getContexts(){return offscreen?[{contextType:'OFFSCREEN_DOCUMENT'}]:[];},
@@ -49,9 +49,9 @@ function worker(initial={}, previousItems=[], options={}) {
     storage:{local:area(data),session:area(session)},
     alarms:{onAlarm:alarms,create(){}},
     scripting:{async executeScript(){return [{result:[product]}];}},
-    tabs:{async get(){return {id:1,url:options.tabUrl||'https://booth.pm/ja/items/123456'};},async sendMessage(){return {products:options.products||[product]};},
+    tabs:{async get(){return {id:1,url:options.tabUrl||'https://booth.pm/ja/items/123456'};},async sendMessage(tabId,message){if(options.tabReply&&message.type!=='extract-page')return options.tabReply(message);return {products:options.products||[product]};},
       async create(options){opened.push(options);if(app.wakeStartsApp)online=true;return {id:99};},async remove(id){removed.push(id);}},
-    downloads:{onChanged:changes,onDeterminingFilename:filenames,
+    downloads:{onChanged:changes,onErased:erased,onDeterminingFilename:filenames,
       async search(q){return items.filter(row=>q.id!=null?row.id===q.id:row.url===q.url);},
       async download(options){if(options.url.startsWith('blob:')){savedFiles.push(options);return 900;}const id=items.length+1;const item={id,url:options.url,filename:`/Downloads/${options.filename}`,state:'in_progress',mime:'application/zip',fileSize:42};items.push(item);return id;}}
   };
@@ -74,7 +74,7 @@ function worker(initial={}, previousItems=[], options={}) {
       return {ok:status===200,status,async json(){return reply;}};}});
   context.importScripts=(...paths)=>{for(const p of paths)vm.runInContext(readFileSync(new URL(`../extension/${p}`,import.meta.url),'utf8'),context);};
   vm.runInContext(readFileSync(new URL('../extension/background.js',import.meta.url),'utf8'),context);
-  return {data,session,items,sent,all,opened,removed,offscreenMessages,savedFiles,reloads,context,chrome,
+  return {data,session,items,erased,sent,all,opened,removed,offscreenMessages,savedFiles,reloads,context,chrome,
     offline(){online=false;},online(){online=true;},status(value){httpStatus=value;},reject(value){rejectId=value;},setAppKey(value){appKey=value;},
     async idle(){await vm.runInContext('serial',context);await vm.runInContext('jobSerial',context);},
     async message(message,sender=popup){return new Promise(resolve=>{const result=messages.listeners[0](message,sender,resolve);if(result!==true)resolve(undefined);});},
@@ -534,6 +534,130 @@ test('the side panel library is answered to the extension\'s own pages only, nev
   const unpaired=worker(UNPAIRED);
   assert.match((await unpaired.message({type:'library-avatars'})).error,/接続を設定/);
   assert.equal(unpaired.sent.some(row=>row.path.startsWith('/library/')),false);
+});
+
+test('an app that refuses a delivery (4xx) is not retried every minute; the side panel can resend or dismiss it',async()=>{
+  const entries=['bad','good'].map(id=>({id,token:CID,notice:{notificationId:id,filename:`${id}.zip`}}));
+  const w=worker({pendingDeliveries:entries,downloadLog:[{id:'bad',state:'pending'}]});w.reject('bad');await w.retry();
+  assert.deepEqual(w.data.pendingDeliveries.map(row=>row.id),['bad']);
+  assert.match(w.data.pendingDeliveries[0].permanentError,/400/);
+  const count=local(w).length;
+  await w.retry();
+  assert.equal(local(w).length,count,'the alarm leaves a refused delivery alone');
+  // 本人の「再送」は送る。直れば消える。
+  w.reject('');
+  assert.equal((await w.message({type:'retry-delivery',id:'bad'})).ok,true);
+  assert.equal(w.data.pendingDeliveries.length,0);
+  // 認証や回数制限の失敗は、自動の送り直しを続ける。
+  for(const status of [401,408,429,500]){
+    const t=worker({pendingDeliveries:[{id:'x',token:CID,notice:{notificationId:'x'}}]});t.status(status);await t.retry();
+    assert.equal(t.data.pendingDeliveries[0].permanentError,undefined,String(status));
+  }
+  const d=worker({pendingDeliveries:[{id:'bad',token:CID,permanentError:'x',notice:{notificationId:'bad'}}],downloadLog:[{id:'bad',state:'pending'}]});
+  assert.equal((await d.message({type:'dismiss-delivery',id:'bad'})).ok,true);
+  assert.equal(d.data.pendingDeliveries.length,0);
+  assert.equal(local(d).length,0,'dismissing sends nothing');
+  assert.equal(d.data.downloadLog[0].state,'error');
+  assert.equal(await d.message({type:'dismiss-delivery',id:'bad'},page()),undefined,'BOOTH pages cannot dismiss');
+});
+
+test('stale download records are cleaned: unbound after 5 minutes, gone or finished downloads, and erased ones',async()=>{
+  const old=new Date(Date.now()-6*60*1000).toISOString();
+  const fresh=new Date().toISOString();
+  const intent=(id,extra)=>({id,token:CID,product:{boothId:'123456'},file:{downloadableId:id,filename:`${id}.zip`},url:`https://booth.pm/downloadables/${id}`,...extra});
+  const w=worker({downloadIntents:[
+    intent('100001',{startedAt:old}),
+    intent('100002',{startedAt:fresh}),
+    intent('100003',{startedAt:fresh,downloadId:9}),
+    intent('100004',{startedAt:fresh,downloadId:1}),
+    intent('100005',{startedAt:fresh,downloadId:2}),
+  ]},[{id:1,url:'https://booth.pm/downloadables/100004',state:'in_progress'},{id:2,url:'https://booth.pm/downloadables/100005',state:'interrupted',canResume:true}]);
+  await w.retry();
+  assert.deepEqual(w.data.downloadIntents.map(row=>row.id),['100002','100004','100005'],'an unbound old record and a download missing from the browser go; running and resumable ones stay');
+  w.erased.listeners[0](1);await w.idle();
+  assert.deepEqual(w.data.downloadIntents.map(row=>row.id),['100002','100005']);
+  // 片付けたあとは、同じファイルをまた取得できる。
+  const again=worker({downloadIntents:[intent('555555',{startedAt:old})]});
+  assert.equal((await again.message({type:'start-download',tabId:1,downloadableId:'555555'})).ok,true);
+});
+
+test('「この購入を登録」 sends the open checkout page once by hand, even with automatic registration off',async()=>{
+  const reply={href:'https://checkout.booth.pm/orders/90000003/',orderId:'90000003',products:[{boothId:'123456',title:'見本の衣装',shop:'見本の店'}]};
+  const w=worker({autoPurchase:false},[],{tabUrl:'https://checkout.booth.pm/orders/90000003/',tabReply:(m)=>m.type==='manual-checkout'?reply:undefined,app:{'/purchases/checkout':()=>({registered:1})}});
+  const result=await w.message({type:'manual-checkout',tabId:1});
+  assert.equal(result.ok,true);
+  const posted=w.sent.find(row=>row.path==='/purchases/checkout').body;
+  assert.equal(posted.orderId,'90000003');
+  assert.deepEqual(posted.products.map(row=>row.boothId),['123456']);
+  assert.equal(w.data.importHistory[0].kind,'manual-checkout');
+  assert.deepEqual(w.data.checkoutSeen,['90000003']);
+  const other=worker({},[],{tabUrl:'https://booth.pm/ja/items/123456',tabReply:()=>reply});
+  assert.match((await other.message({type:'manual-checkout',tabId:1})).error,/購入完了ページ/);
+  const mismatch=worker({},[],{tabUrl:'https://checkout.booth.pm/orders/90000004',tabReply:()=>reply});
+  assert.ok((await mismatch.message({type:'manual-checkout',tabId:1})).error);
+  assert.equal(mismatch.sent.filter(row=>row.path==='/purchases/checkout').length,0);
+  assert.equal(await w.message({type:'manual-checkout',tabId:1},page()),undefined,'only our own pages may ask');
+});
+
+test('「この注文だけを送る」 sends the open order detail and the downloadable products on it, never for a sent gift',async()=>{
+  const href='https://accounts.booth.pm/orders/90000003';
+  const withFiles={boothId:'123456',title:'見本の衣装',downloads:[{filename:'a.zip',downloadableId:'555555',variation:''}]};
+  const noFiles={boothId:'234567',title:'見本の小物',downloads:[]};
+  const item={boothId:'123456',name:'見本の衣装',shop:'見本の店',priceYen:500,boostYen:null,quantity:1};
+  const detail={orderId:'90000003',state:'confirmed',orderedAt:'2026-01-02T03:04:05+09:00',totalYen:500,gift:false,items:[item]};
+  // 自動で送るときと同じ形の確かめを通る。ページから余計な値が届いても送らない。
+  const w=worker({},[],{tabUrl:href,products:[withFiles,noFiles],tabReply:()=>({href,detail:{...detail,address:'見本の住所'}}),app:{'/import':(body)=>({inserted:body.products.length,updated:0})}});
+  const result=await w.message({type:'manual-order-detail',tabId:1});
+  assert.equal(result.ok,true);
+  assert.deepEqual(w.sent.find(row=>row.path==='/purchases/detail').body,{href,detail});
+  assert.deepEqual(w.sent.find(row=>row.path==='/import').body.products.map(row=>row.boothId),['123456']);
+  assert.equal(w.data.importHistory[0].kind,'manual-order-detail');
+  const gift=worker({},[],{tabUrl:href,products:[withFiles],tabReply:()=>({href,detail:{...detail,gift:true}})});
+  assert.equal((await gift.message({type:'manual-order-detail',tabId:1})).ok,true);
+  assert.equal(gift.sent.some(row=>row.path==='/import'),false);
+  const wrong=worker({},[],{tabUrl:href,tabReply:()=>({href,detail:{orderId:'90000009'}})});
+  assert.ok((await wrong.message({type:'manual-order-detail',tabId:1})).error);
+  assert.equal(wrong.sent.some(row=>row.path==='/purchases/detail'),false);
+});
+
+test('「最初から読み直す」 starts a full purchase-history walk and records it as such',async()=>{
+  const w=worker({},[],{app:{'/purchases/state':()=>({complete:true})}});
+  const started=await w.message({type:'job-start',kind:'purchases-full'});
+  assert.equal(started.ok,true);
+  const walk=w.offscreenMessages.find(m=>m.type==='walk');
+  assert.equal(walk.job.kind,'purchases-full');
+  assert.equal(walk.job.token,undefined,'the hidden document never gets the key or the code');
+  assert.equal(walk.job.app,true);
+  // 走っている読み直しの送信は、通常の購入履歴の読み込みと同じく代わりに送る。
+  assert.equal((await w.message({type:'walk-app',id:started.id,path:'/purchases/pending'},offscreenPage)).ok,true);
+  await w.message({type:'walk-result',id:started.id,kind:'purchases-full',purchases:{pages:4,added:1,details:0,notice:''}},offscreenPage);
+  assert.equal(w.session.job.state,'done');
+  assert.equal(w.data.importHistory[0].kind,'purchases-full');
+});
+
+test('a library walk clamped at 200 pages tells why in the result line',async()=>{
+  const w=worker();
+  const started=await w.message({type:'job-start',kind:'library'});
+  await w.message({type:'walk-result',id:started.id,kind:'library',products:[{boothId:'9003'}],pages:200,complete:false,notice:'一覧が 200 ページを超えていたため、200 ページ目までで止めました'},offscreenPage);
+  assert.equal(w.sent.find(row=>row.path==='/import').body.complete,undefined);
+  assert.match(w.session.job.line,/200 ページ/);
+});
+
+test('reconcile with multiple finished intents flushes them in a single pass and manual-order-detail serializes with deliveries',async()=>{
+  const w=worker({
+    downloadIntents:[
+      {id:'i1',token:CID,downloadId:1,url:'https://booth.pm/downloadables/111111',startedAt:'2026-01-01T00:00:00Z',product:{boothId:'123456',title:'品1'},file:{downloadableId:'111111',filename:'a.zip',variation:'通常'}},
+      {id:'i2',token:CID,downloadId:2,url:'https://booth.pm/downloadables/222222',startedAt:'2026-01-01T00:00:00Z',product:{boothId:'234567',title:'品2'},file:{downloadableId:'222222',filename:'b.zip',variation:'限定'}},
+    ],
+  },[
+    {id:1,url:'https://booth.pm/downloadables/111111',filename:'/Downloads/VRCLibMan/123456/a.zip',state:'complete',mime:'application/zip',fileSize:10},
+    {id:2,url:'https://booth.pm/downloadables/222222',filename:'/Downloads/VRCLibMan/234567/b.zip',state:'complete',mime:'application/zip',fileSize:20},
+  ]);
+  await w.retry();
+  assert.equal(w.data.downloadIntents.length,0);
+  const finished=w.sent.filter(row=>row.path==='/download-finished');
+  assert.equal(finished.length,2);
+  assert.deepEqual(finished.map(row=>row.body.variation),['通常','限定']);
 });
 
 // ---- 接続鍵と、受信口が本物かの確かめ（/pair・/extension/hello） ----

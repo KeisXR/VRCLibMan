@@ -11,8 +11,11 @@ const {
   detailFromItemJson,
   mergeDetail,
   libraryLastPage,
+  libraryLastPageInfo,
   libraryPageUrl,
   dedupeProducts,
+  mergeProduct,
+  extractOrderDetail,
   takeUntilKnown,
   isLibraryUrl,
   quietHtml,
@@ -606,6 +609,232 @@ test("category and tags stay on public items and are dropped for adult json", ()
   assert.equal(page[0].category.name, "3D衣装");
   assert.equal(page[0].category.parent.name, "3Dモデル");
   assert.deepEqual(page[0].tags, ["ダミー"]);
+});
+
+test("version numbers and sizes are not file extensions", () => {
+  const html = `<!doctype html><body>
+    <div class="mb-16 bg-white">
+      <a href="https://booth.pm/ja/items/424242"><img class="l-library-item-thumbnail" alt="" src="https://booth.pximg.net/c/72x72/a.jpg" /></a>
+      <a class="text-text-default" href="https://booth.pm/items/424242">架空の服</a>
+      <div class="mt-16">
+        <div class="flex items-center justify-between">
+          <div>
+            <div class="flex min-w-0">
+              <div class="truncate"><span>avatar_v1.2</span></div>
+              <div class="shrink-0">.unitypackage</div>
+            </div>
+            <div>12.4MB</div>
+            <div>v1.0</div>
+          </div>
+          <a href="https://booth.pm/downloadables/2336031">ダウンロード</a>
+        </div>
+        <div class="flex items-center justify-between">
+          <div><span>1.0GB</span><span>34.2KB</span><span>body_v2.0.zip</span></div>
+          <a href="https://booth.pm/downloadables/2336032">ダウンロード</a>
+        </div>
+      </div>
+    </div>
+  </body>`;
+  const products = extractPage(parseHTML(html).document, "https://accounts.booth.pm/library");
+  assert.deepEqual(products[0].downloads, [
+    { filename: "avatar_v1.2.unitypackage", sizeBytes: null, variation: "", downloadableId: "2336031" },
+    { filename: "body_v2.0.zip", sizeBytes: null, variation: "", downloadableId: "2336032" },
+  ]);
+  assert.deepEqual(products[0].variations, [], "a filename stem, a size or a version is never a variation");
+});
+
+test("a free download link that holds the filename in a child element keeps it", () => {
+  const html = `<!doctype html><body>
+    <h2>架空のシェーダー</h2>
+    <ul class="variations">
+      <li class="variation-item">
+        <div class="variation-name">通常版 / Normal</div>
+        <div class="variation-price">¥ 0</div>
+        <a href="https://booth.pm/downloadables/2336040">無料ダウンロード<span>Xiexes-Unity-Shaders-3.5.1.zip</span> (34.2 MB)</a>
+      </li>
+      <li class="variation-item">
+        <div class="variation-name">PC/Quest</div>
+        <div class="variation-price">¥ 0</div>
+        <a href="https://booth.pm/downloadables/2336041">無料ダウンロード<span>quest_pack.zip</span></a>
+      </li>
+    </ul>
+  </body>`;
+  const products = extractPage(parseHTML(html).document, "https://booth.pm/ja/items/424243");
+  assert.deepEqual(products[0].downloads, [
+    { filename: "Xiexes-Unity-Shaders-3.5.1.zip", sizeBytes: null, variation: "通常版 / Normal", downloadableId: "2336040" },
+    { filename: "quest_pack.zip", sizeBytes: null, variation: "PC/Quest", downloadableId: "2336041" },
+  ]);
+  assert.deepEqual(products[0].variations.map((row) => row.name), ["通常版 / Normal", "PC/Quest"]);
+});
+
+test("a filename stem before its extension is not taken as the variation", () => {
+  const html = `<!doctype html><body>
+    <div class="bg-white">
+      <img class="l-library-item-thumbnail" alt="" src="https://booth.pximg.net/c/72x72/a.jpg" />
+      <a href="/ja/items/424244">架空の髪</a>
+      <div class="flex items-center justify-between">
+        <div class="flex min-w-0">
+          <div class="truncate"><span>avatar_body</span></div>
+          <div class="shrink-0">.unitypackage</div>
+        </div>
+        <a href="https://booth.pm/downloadables/2336050">ダウンロード</a>
+      </div>
+    </div>
+  </body>`;
+  const products = extractPage(parseHTML(html).document, "https://accounts.booth.pm/library");
+  assert.deepEqual(products[0].downloads, [
+    { filename: "avatar_body.unitypackage", sizeBytes: null, variation: "", downloadableId: "2336050" },
+  ]);
+  assert.deepEqual(products[0].variations, []);
+});
+
+// 今の BOOTH の購入ライブラリのカードの形（ダウンロードは data-href の div）。商品名・ショップ名・ファイル名は架空のもの。
+const LIVE_LIBRARY_HTML = `<!doctype html><body><main><div class="container">
+  <div class="mb-16 bg-white p-16 desktop:rounded-8 desktop:py-24 desktop:px-40">
+    <div class="flex gap-16 desktop:gap-24">
+      <a target="_blank" href="https://booth.pm/ja/items/5000001"><img class="l-library-item-thumbnail" alt="架空の衣装" src="https://booth.pximg.net/c/72x72_a2_g5/abc/i/5000001/thumb.jpg" /></a>
+      <div class="flex-1 min-w-0">
+        <a target="_blank" href="https://booth.pm/ja/items/5000001"><div class="text-text-default font-bold typography-16 break-all">架空の衣装【3アバター対応】</div></a>
+        <a target="_blank" href="https://sample.booth.pm/"><div class="text-text-gray600 typography-14 break-all">架空工房</div></a>
+      </div>
+    </div>
+    <div class="mt-16 desktop:mt-24">
+      <div class="typography-14 font-bold">通常版 / Normal</div>
+      <div class="mt-8 flex items-center justify-between gap-8">
+        <div class="min-w-0 flex-1"><div class="typography-14 !break-all">outfit_full_v1.2.zip</div></div>
+        <div class="js-download-button flex items-center" data-href="https://booth.pm/downloadables/6000001"><button type="button" class="btn">ダウンロード</button></div>
+      </div>
+    </div>
+  </div>
+  <div class="mb-16 bg-white p-16">
+    <div class="flex gap-16">
+      <a target="_blank" href="https://booth.pm/ja/items/5000002"><img class="l-library-item-thumbnail" alt="架空の髪" src="https://booth.pximg.net/c/72x72_a2_g5/abc/i/5000002/thumb.jpg" /></a>
+      <div class="flex-1 min-w-0">
+        <a target="_blank" href="https://booth.pm/ja/items/5000002"><div class="text-text-default font-bold">架空の髪</div></a>
+        <a target="_blank" href="https://sample2.booth.pm/"><div class="text-text-gray600">架空の髪屋</div></a>
+      </div>
+    </div>
+    <div class="mt-16">
+      <div class="typography-14 font-bold">PC/Quest</div>
+      <div class="mt-8 flex items-center justify-between gap-8">
+        <div class="min-w-0 flex-1"><div class="typography-14">hair_pc.unitypackage</div></div>
+        <div class="js-download-button" data-href="https://booth.pm/downloadables/6000002"><button type="button">ダウンロード</button></div>
+      </div>
+      <div class="mt-8 flex items-center justify-between gap-8">
+        <div class="min-w-0 flex-1"><div class="typography-14">hair_quest.unitypackage</div></div>
+        <div class="js-download-button" data-href="https://booth.pm/downloadables/6000003"><button type="button">ダウンロード</button></div>
+      </div>
+    </div>
+  </div>
+  <div class="mb-16 bg-white p-16">
+    <div class="flex gap-16">
+      <a target="_blank" href="https://booth.pm/ja/items/5000001"><img class="l-library-item-thumbnail" alt="架空の衣装" src="https://booth.pximg.net/c/72x72_a2_g5/abc/i/5000001/thumb.jpg" /></a>
+      <div class="flex-1 min-w-0"><a href="https://booth.pm/ja/items/5000001"><div class="text-text-default">架空の衣装【3アバター対応】</div></a></div>
+    </div>
+    <div class="mt-16">
+      <div class="typography-14 font-bold">Quest版</div>
+      <div class="mt-8 flex items-center justify-between gap-8">
+        <div class="min-w-0 flex-1"><div class="typography-14">outfit_quest.zip</div></div>
+        <div class="js-download-button" data-href="https://booth.pm/downloadables/6000004"><button type="button">ダウンロード</button></div>
+      </div>
+    </div>
+  </div>
+</div></main></body>`;
+
+test("live library cards with data-href download buttons keep ids, names and variations, and merge a repeated product", () => {
+  const products = extractPage(parseHTML(LIVE_LIBRARY_HTML).document, "https://accounts.booth.pm/library");
+  assert.deepEqual(products.map((row) => row.boothId), ["5000001", "5000002"], "the repeated card is merged, not dropped");
+  const [outfit, hair] = products;
+  assert.equal(outfit.title, "架空の衣装【3アバター対応】");
+  assert.equal(outfit.shop, "架空工房");
+  assert.deepEqual(outfit.downloads, [
+    { filename: "outfit_full_v1.2.zip", sizeBytes: null, variation: "通常版 / Normal", downloadableId: "6000001" },
+    { filename: "outfit_quest.zip", sizeBytes: null, variation: "Quest版", downloadableId: "6000004" },
+  ]);
+  assert.deepEqual(outfit.variations, [{ name: "通常版 / Normal", owned: true }, { name: "Quest版", owned: true }]);
+  assert.deepEqual(hair.downloads.map((row) => [row.downloadableId, row.filename]), [
+    ["6000002", "hair_pc.unitypackage"],
+    ["6000003", "hair_quest.unitypackage"],
+  ]);
+});
+
+test("merging the same product keeps the first list's gift mark and fills only what is missing", () => {
+  const bought = { boothId: "1001", title: "先", shop: "", variations: [{ name: "通常", owned: false }], downloads: [{ filename: "1", sizeBytes: null, variation: "", downloadableId: "1" }] };
+  const gift = { boothId: "1001", title: "後", shop: "工房", receivedGift: true, isFree: false, variations: [{ name: "通常", owned: true }, { name: "Quest", owned: true }], downloads: [{ filename: "a.zip", sizeBytes: 5, variation: "通常", downloadableId: "1" }] };
+  const merged = dedupeProducts([bought, gift]);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].title, "先");
+  assert.equal(merged[0].shop, "工房");
+  assert.equal(merged[0].isFree, false);
+  assert.equal(merged[0].receivedGift, undefined, "a purchase read first never becomes a received gift");
+  assert.deepEqual(merged[0].variations, [{ name: "通常", owned: true }, { name: "Quest", owned: true }]);
+  assert.deepEqual(merged[0].downloads, [{ filename: "a.zip", sizeBytes: 5, variation: "通常", downloadableId: "1" }]);
+  const giftFirst = mergeProduct({ boothId: "1002", title: "x", receivedGift: true, downloads: [], variations: [] }, { boothId: "1002", title: "x", downloads: [], variations: [] });
+  assert.equal(giftFirst.receivedGift, true);
+  const adult = mergeProduct({ boothId: "1003", title: "x", descriptionSnippet: "本文", tags: ["a"], downloads: [], variations: [] }, { boothId: "1003", title: "x", isAdult: true });
+  assert.equal(adult.isAdult, true);
+  assert.equal(adult.descriptionSnippet, "");
+  assert.equal(adult.tags, undefined);
+});
+
+test("library pages past 200 are clamped to 200 and reported as truncated", () => {
+  const html = `<!doctype html><body><a href="?page=2">2</a><a href="?page=5">5</a><a href="?page=210">210</a></body>`;
+  const { document } = parseHTML(html);
+  assert.equal(libraryLastPage(document, "https://accounts.booth.pm/library"), 200);
+  assert.deepEqual(libraryLastPageInfo(document, "https://accounts.booth.pm/library"), { lastPage: 200, truncated: true });
+  const short = parseHTML(`<!doctype html><body><a href="?page=2">2</a><a href="?page=0">0</a></body>`).document;
+  assert.deepEqual(libraryLastPageInfo(short, "https://accounts.booth.pm/library"), { lastPage: 2, truncated: false });
+});
+
+test("without library thumbnails, a card never grows into the whole list", () => {
+  const html = `<!doctype html><body><div id="page"><ul>
+    <li><img src="https://booth.pximg.net/c/72x72/a.jpg" alt="服A" /><a href="/ja/items/7000001">服A</a>
+      <div><div>a_body.zip</div><a href="https://booth.pm/downloadables/8000001">ダウンロード</a></div></li>
+    <li><img src="https://booth.pximg.net/c/72x72/b.jpg" alt="服B" /><a href="/ja/items/7000002">服B</a>
+      <div><div>b_body.zip</div><a href="https://booth.pm/downloadables/8000002">ダウンロード</a></div></li>
+  </ul></div></body>`;
+  const products = extractPage(parseHTML(html).document, "https://accounts.booth.pm/library/free_downloads");
+  assert.deepEqual(products.map((row) => [row.boothId, row.downloads.map((file) => file.downloadableId)]), [
+    ["7000001", ["8000001"]],
+    ["7000002", ["8000002"]],
+  ]);
+});
+
+test("an order detail page gives only each product's id, name, shop, picture and files", () => {
+  const sheet = (id, name, file, downloadable) => `<div class="sheet sheet--p400"><div class="flex"><div class="u-mr-500"><a href="https://sample.booth.pm/items/${id}"><img src="https://booth.pximg.net/c/72x72/${id}.jpg"></a></div>
+    <div class="flex-[1]"><div class="text-14"><b><a class="nav" href="https://sample.booth.pm/items/${id}">${name}</a></b></div>
+      <div class="u-tpg-caption1">¥ 2,000</div>
+      <div class="u-tpg-caption1"><span class="particulars-heading">BOOST</span>¥ 300</div>
+      <div class="u-tpg-caption1">数量: 1</div></div></div>
+    <div class="list"><div class="legacy-list-item"><div class="legacy-list-item__center"><div><b>${file}</b></div>
+      <div class="js-download-button" data-href="https://booth.pm/downloadables/${downloadable}" data-test="downloadable"><button>ダウンロード</button></div></div></div></div></div>`;
+  const html = `<html><body><div class="manage-page-body"><div class="container static-width">
+    <div class="sheet"><div class="l-row text-14">
+      <div>注文番号</div><div>87614554</div>
+      <div>お支払方法</div><div>見本の支払方法</div>
+      <div>お支払金額</div><div>¥ 2,300</div>
+      <div>お届け先</div><div>見本県見本市 1-2-3 見本 太郎 090-0000-0000</div>
+      <div>ギフト用URL</div><div><input value="https://booth.pm/gifts/secret-token-123"></div>
+    </div></div>
+    <div class="l-order-detail-by-shop"><div class="l-order-detail-sheet-group-header"><b><a class="nav" title="見本ショップ" href="https://sample.booth.pm/">見本ショップ</a></b></div>
+      <div class="sheet-group"><div class="sheet sheet--p400"><b>ダウンロード商品</b><a href="https://sample.booth.pm/conversations/new">ショップにメッセージを送る</a></div>
+      ${sheet("1234567", "見本の衣装 (フルセット)", "outfit_v1.0.zip", "7654321")}
+      ${sheet("1234568", "見本の髪", "hair.unitypackage", "7654322")}</div></div>
+  </div></div></body></html>`;
+  const { document } = parseHTML(html);
+  for (const href of ["https://accounts.booth.pm/orders/87614554", "https://accounts.booth.pm/orders/87614554/"]) {
+    const products = extractPage(document, href);
+    assert.deepEqual(products, [
+      { boothId: "1234567", title: "見本の衣装 (フルセット)", shop: "見本ショップ", descriptionSnippet: "", url: "https://booth.pm/ja/items/1234567", thumbnailUrl: "https://booth.pximg.net/c/150x150/1234567.jpg", variations: [], downloads: [{ filename: "outfit_v1.0.zip", sizeBytes: null, variation: "", downloadableId: "7654321" }] },
+      { boothId: "1234568", title: "見本の髪", shop: "見本ショップ", descriptionSnippet: "", url: "https://booth.pm/ja/items/1234568", thumbnailUrl: "https://booth.pximg.net/c/150x150/1234568.jpg", variations: [], downloads: [{ filename: "hair.unitypackage", sizeBytes: null, variation: "", downloadableId: "7654322" }] },
+    ], href);
+    const encoded = JSON.stringify(products);
+    for (const secret of ["見本の支払方法", "2,300", "2,000", "300", "secret-token", "見本 太郎", "090-0000", "見本県"]) {
+      assert.equal(encoded.includes(secret), false, secret);
+    }
+  }
+  assert.deepEqual(extractOrderDetail(document, "https://accounts.booth.pm/orders"), []);
+  assert.deepEqual(extractOrderDetail(document, "https://booth.pm/orders/87614554"), []);
 });
 
 test("card images keep only https BOOTH and pximg hosts", () => {

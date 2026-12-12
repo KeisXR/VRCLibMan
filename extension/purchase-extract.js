@@ -60,19 +60,37 @@
     return "confirmed";
   }
 
-  function pageNumber(url) {
+  // 200 ページより先は読まないので 200 に丸める。壊れた番号は 1 ページ目として数える。
+  function rawPageNumber(url) {
     const page = Number(url.searchParams.get("page") || "1");
-    return Number.isInteger(page) && page >= 1 && page <= MAX_PAGE ? page : 1;
+    return Number.isInteger(page) && page >= 1 ? page : 1;
   }
 
-  function lastPage(document, href) {
+  function pageNumber(url) {
+    return Math.min(MAX_PAGE, rawPageNumber(url));
+  }
+
+  function pageInfo(document, href) {
     let last = 1;
+    let truncated = false;
     for (const link of document.querySelectorAll("a[href]")) {
       const url = parseUrl(link.getAttribute("href") || "", href);
       if (!url || url.origin !== ORIGIN || url.pathname.replace(/\/+$/, "") !== "/orders") continue;
+      if (rawPageNumber(url) > MAX_PAGE) truncated = true;
       last = Math.max(last, pageNumber(url));
     }
-    return last;
+    return { lastPage: last, truncated };
+  }
+
+  function lastPage(document, href) {
+    return pageInfo(document, href).lastPage;
+  }
+
+  // 購入履歴のページの枠があるか。ログイン画面やエラーのページ、中身の無い HTML では false。
+  function ordersContainer(document, orders) {
+    if (orders.length > 0) return true;
+    if (document.querySelector(".manage-page-body, .l-orders-index, .orders-empty, [class*='empty-orders'], [class*='orders-empty']")) return true;
+    return false;
   }
 
   function orderIdFromPath(pathname) {
@@ -98,7 +116,7 @@
   /** 購入履歴の一覧 1 ページ。注文ごとのリンクと状態の印があるものだけを読む。 */
   function orderList(document, href) {
     const page = ordersUrl(href);
-    if (!page || page.pathname.replace(/\/+$/, "") !== "/orders") return { orders: [], lastPage: 1 };
+    if (!page || page.pathname.replace(/\/+$/, "") !== "/orders") return { orders: [], lastPage: 1, truncated: false, hasContainer: false };
     const orders = [];
     const seen = new Set();
     for (const link of document.querySelectorAll("a[href]")) {
@@ -113,7 +131,8 @@
       const title = clean(titleNode ? titleNode.textContent : "").slice(0, MAX_NAME);
       orders.push({ orderId, state: orderState(badge), orderedAt: orderedAtIn(link), title });
     }
-    return { orders, lastPage: lastPage(document, href) };
+    const info = pageInfo(document, href);
+    return { orders, lastPage: info.lastPage, truncated: info.truncated, hasContainer: ordersContainer(document, orders) };
   }
 
   function fieldValue(scope, labels) {

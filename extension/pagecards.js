@@ -38,7 +38,7 @@
   function lastImport(view, kinds) {
     const entry = (view.stored.importHistory || []).find((row) => kinds.includes(row.kind));
     if (!entry) return null;
-    const counts = entry.kind === "purchases"
+    const counts = entry.kind === "purchases" || entry.kind === "purchases-full"
       ? `新しい注文 ${entry.added ?? 0} 件`
       : `追加 ${entry.inserted ?? 0} 件`;
     return h("p", { class: "note num", text: `最後の取り込み：${shared.formatTime(entry.at)}（${counts}）` });
@@ -231,6 +231,14 @@
     );
   }
 
+  // 開いているページだけで済む操作（この注文だけを送る、この購入を登録）。画面ごとの act.manual があればそれで送る。
+  async function manualAction(act, type, tabId) {
+    if (act.manual) return act.manual(type);
+    const result = await act.send({ type, tabId });
+    act.say(result?.ok ? result.text || "送りました" : result?.error || "送れませんでした", result?.ok ? "good" : "warn");
+    return result;
+  }
+
   function libraryCard(view, act, extra) {
     return h("section", { class: "card" },
       h("span", { class: "label", text: "開いているページ" }),
@@ -242,17 +250,40 @@
         h("button", { class: "btn secondary grow", type: "button", text: "すべて読み込む", disabled: view.busy, on: { click: () => act.startJob("library") } }),
         h("button", { class: "btn secondary grow", type: "button", text: "購入履歴を読み込む", disabled: view.busy, on: { click: () => act.startJob("purchases") } }),
       ),
+      // 一覧を巡らず、いま見えているページの商品だけを送る。
+      h("button", { class: "btn secondary block", type: "button", text: "このページだけを送る", disabled: view.busy, on: { click: () => act.startJob("page") } }),
       act.message(),
     );
   }
 
+  // 購入履歴の一覧と注文の詳細。注文の詳細では、その注文だけを送る操作も出す。
   function ordersCard(view, act) {
+    const detail = view.kind === "order-detail";
     return h("section", { class: "card" },
       h("span", { class: "label", text: "開いているページ" }),
-      h("span", { class: "title", text: "購入履歴" }),
-      lastImport(view, ["purchases"]),
-      h("button", { class: "btn primary block", type: "button", text: "購入履歴を読み込む", disabled: view.busy, on: { click: () => act.startJob("purchases") } }),
-      h("button", { class: "btn secondary block", type: "button", text: "購入ライブラリを開く", on: { click: () => act.openUrl(shared.LIBRARY_URL) } }),
+      h("span", { class: "title", text: detail ? "注文の詳細" : "購入履歴" }),
+      lastImport(view, ["purchases", "purchases-full", "manual-order-detail"]),
+      detail
+        ? h("button", { class: "btn primary block", type: "button", text: "この注文だけを送る", disabled: view.busy, on: { click: () => manualAction(act, "manual-order-detail", view.tab?.id) } })
+        : null,
+      h("button", { class: `btn ${detail ? "secondary" : "primary"} block`, type: "button", text: "購入履歴を読み込む", disabled: view.busy, on: { click: () => act.startJob("purchases") } }),
+      h("div", { class: "row" },
+        h("button", { class: "btn secondary grow", type: "button", text: "最初から読み直す", title: "前回最後まで読んだかどうかに関わらず、購入履歴を最後のページまで読み直します", disabled: view.busy, on: { click: () => act.startJob("purchases-full") } }),
+        h("button", { class: "btn secondary grow", type: "button", text: "購入ライブラリを開く", on: { click: () => act.openUrl(shared.LIBRARY_URL) } }),
+      ),
+      act.message(),
+    );
+  }
+
+  // 購入完了ページ。自動の登録がオフのときや、自動で送れなかったときに本人が押す。
+  function checkoutCard(view, act) {
+    return h("section", { class: "card" },
+      h("span", { class: "label", text: "開いているページ" }),
+      h("span", { class: "title", text: "購入完了ページ" }),
+      h("p", { class: "note", text: view.stored.autoPurchase !== false
+        ? "購入完了ページは自動で登録します。届いていないときは、ここから送れます。"
+        : "購入した商品を VRCLibMan に登録します。" }),
+      h("button", { class: "btn primary block", type: "button", text: "この購入を登録", disabled: view.busy, on: { click: () => manualAction(act, "manual-checkout", view.tab?.id) } }),
       act.message(),
     );
   }
@@ -289,6 +320,7 @@
     filesCard,
     libraryCard,
     ordersCard,
+    checkoutCard,
     otherCard,
   };
 })(globalThis);

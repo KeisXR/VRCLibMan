@@ -584,6 +584,215 @@ test("BOOTH page marks without their own background keep light-page colors in da
   }
 });
 
+test("page kinds separate the order list, an order detail and a checkout page", () => {
+  const context = createContext({ URL });
+  load(context, ["shared.js"]);
+  const shared = context.VrcLibManShared;
+  const cases = {
+    "https://accounts.booth.pm/orders": "orders",
+    "https://accounts.booth.pm/orders/": "orders",
+    "https://accounts.booth.pm/orders?page=3": "orders",
+    "https://accounts.booth.pm/orders/90000001": "order-detail",
+    "https://accounts.booth.pm/orders/90000001/": "order-detail",
+    "https://checkout.booth.pm/orders/90000001": "checkout",
+    "https://checkout.booth.pm/orders/90000001/": "checkout",
+    "https://checkout.booth.pm/cart": "booth",
+    "https://accounts.booth.pm/library/gifts": "library",
+    "https://booth.pm/ja/items/123456": "item",
+    "https://example.com/orders/90000001": "other",
+  };
+  for (const [href, kind] of Object.entries(cases)) assert.equal(shared.pageKind(href), kind, href);
+  assert.equal(shared.isOrdersKind("orders") && shared.isOrdersKind("order-detail") && !shared.isOrdersKind("checkout"), true);
+  assert.equal(shared.readsProducts("order-detail") && shared.readsProducts("library") && !shared.readsProducts("orders"), true);
+  for (const kind of ["purchases-full", "manual-checkout", "manual-order-detail"]) assert.ok(shared.HISTORY_LABELS[kind], kind);
+  assert.ok(shared.JOB_LABELS["purchases-full"]);
+});
+
+test("page cards offer this-page sending, a full re-read, one order and one checkout", async () => {
+  const { window } = parseHTML("<!doctype html><html><body></body></html>");
+  const context = createContext({ document: window.document, Node: window.Node, URL, Date, setTimeout });
+  load(context, ["shared.js", "companion.js", "ui.js", "pagecards.js"]);
+  const cards = context.VrcLibManPageCards;
+  const jobs = [];
+  const sent = [];
+  const said = [];
+  const act = {
+    startJob: (kind) => jobs.push(kind),
+    send: async (message) => { sent.push(message); return { ok: true, text: "送りました" }; },
+    say: (text, tone) => said.push([text, tone]),
+    openUrl() {},
+    message: () => null,
+  };
+  const base = { busy: false, stored: { importHistory: [] }, statuses: new Map(), products: [] };
+  const buttons = (node) => Object.fromEntries([...node.querySelectorAll("button")].map((button) => [button.textContent, button]));
+
+  const library = buttons(cards.libraryCard({ ...base, kind: "library", tab: { id: 1, url: "https://accounts.booth.pm/library" } }, act));
+  library["このページだけを送る"].dispatchEvent(new window.Event("click"));
+  assert.deepEqual(jobs, ["page"]);
+
+  const list = buttons(cards.ordersCard({ ...base, kind: "orders", tab: { id: 1 } }, act));
+  assert.equal(list["この注文だけを送る"], undefined, "the order list has no single-order button");
+  list["最初から読み直す"].dispatchEvent(new window.Event("click"));
+  assert.deepEqual(jobs, ["page", "purchases-full"]);
+
+  const detailCard = cards.ordersCard({ ...base, kind: "order-detail", tab: { id: 7 } }, act);
+  assert.equal(detailCard.querySelector(".title").textContent, "注文の詳細");
+  const detail = buttons(detailCard);
+  assert.ok(detail["購入履歴を読み込む"] && detail["最初から読み直す"], "an order detail keeps the purchase-history controls");
+  detail["この注文だけを送る"].dispatchEvent(new window.Event("click"));
+  await ticks();
+  assert.deepEqual({ ...sent.at(-1) }, { type: "manual-order-detail", tabId: 7 });
+  assert.deepEqual([...said.at(-1)], ["送りました", "good"]);
+
+  const checkout = buttons(cards.checkoutCard({ ...base, kind: "checkout", tab: { id: 8 } }, act));
+  checkout["この購入を登録"].dispatchEvent(new window.Event("click"));
+  await ticks();
+  assert.deepEqual({ ...sent.at(-1) }, { type: "manual-checkout", tabId: 8 });
+  // 画面の act.manual があれば、それに任せる。
+  const manual = [];
+  buttons(cards.checkoutCard({ ...base, kind: "checkout", tab: { id: 8 } }, { ...act, manual: (type) => manual.push(type) }))["この購入を登録"].dispatchEvent(new window.Event("click"));
+  assert.deepEqual([...manual], ["manual-checkout"]);
+});
+
+test("the popup on an order detail shows the order card and its files; on a checkout, the register button", async () => {
+  const product = { boothId: "123456", title: "見本", downloads: [{ downloadableId: "555555", filename: "a.zip", variation: "" }] };
+  async function popupAt(url) {
+    const { window } = parseHTML(readFileSync("extension/popup.html", "utf8"));
+    const local = { pairingToken: "ABCD-2345", routeDownloads: true, pendingDeliveries: [], importHistory: [], downloadIntents: [] };
+    const context = createContext({
+      document: window.document, Node: window.Node, window: { close() {} }, URL, Date, setTimeout,
+      chrome: {
+        runtime: {
+          getURL: (path) => `chrome-extension://test/${path}`,
+          openOptionsPage() {},
+          async sendMessage(message) {
+            if (message.type === "connection") return { hasToken: true, status: 200 };
+            if (message.type === "product-status") return { products: [] };
+            return { ok: true };
+          },
+        },
+        storage: {
+          onChanged: { addListener() {} },
+          local: { get: async (defaults) => ({ ...defaults, ...local }), set: async (values) => Object.assign(local, values) },
+          session: { get: async () => ({ job: null }) },
+        },
+        tabs: { query: async () => [{ id: 1, url, windowId: 1 }], sendMessage: async () => ({ products: [product] }), reload() {}, create() {} },
+      },
+    });
+    load(context, ["shared.js", "companion.js", "ui.js", "pagecards.js", "popup.js"]);
+    await ticks(20);
+    return window.document;
+  }
+  const detail = await popupAt("https://accounts.booth.pm/orders/90000001");
+  const labels = [...detail.querySelectorAll("#main button")].map((button) => button.textContent);
+  assert.ok(labels.includes("この注文だけを送る"));
+  assert.ok(labels.includes("最初から読み直す"));
+  assert.ok(detail.querySelector('[data-card="files"]'), "files found on the order detail can be fetched one by one");
+  const checkout = await popupAt("https://checkout.booth.pm/orders/90000001/");
+  assert.ok([...checkout.querySelectorAll("#main button")].some((button) => button.textContent === "この購入を登録"));
+});
+
+test("the side panel shows a refused delivery with its reason, and resends or dismisses one entry", async () => {
+  const { window } = parseHTML(readFileSync("extension/sidepanel.html", "utf8"));
+  window.HTMLElement.prototype.scrollIntoView = () => {};
+  const stored = {
+    pairingToken: "ABCD-2345", routeDownloads: false, downloadIntents: [], importHistory: [],
+    pendingDeliveries: [
+      { id: "bad", token: "ABCD2345", notice: { filename: "bad.zip" }, lastError: "アプリが受け付けませんでした（エラー 400）", permanentError: "アプリが受け付けませんでした（エラー 400）" },
+      { id: "wait", token: "ABCD2345", notice: { filename: "wait.zip" }, lastError: "アプリに接続できません" },
+    ],
+  };
+  const sent = [];
+  const context = createContext({
+    document: window.document, Node: window.Node, window, URL, Date, setTimeout, clearTimeout,
+    ResizeObserver: class { observe() {} disconnect() {} },
+    IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} },
+    chrome: {
+      runtime: {
+        getManifest: () => ({ version: "0.9.9" }),
+        getURL: (p) => `chrome-extension://test/${p}`,
+        openOptionsPage() {},
+        sendMessage: async (msg) => { sent.push(msg); return msg.type === "connection" ? { hasToken: true, status: 200 } : { ok: true }; },
+      },
+      storage: {
+        onChanged: { addListener() {} },
+        local: { get: async (d) => ({ ...d, ...stored }), set: async (v) => Object.assign(stored, v) },
+        session: { get: async () => ({ job: null, panelView: "log" }), remove: async () => {} },
+      },
+      tabs: { query: async () => [], onActivated: { addListener() {} }, onUpdated: { addListener() {} } },
+      downloads: { search: async () => [] },
+    },
+  });
+  load(context, ["shared.js", "companion.js", "ui.js", "pagecards.js", "library.js", "sidepanel.js"]);
+  await ticks(20);
+  const row = (id) => window.document.querySelector(`[data-delivery="${id}"]`);
+  assert.match(row("bad").textContent, /受け付けませんでした.*自動では送り直しません/);
+  assert.match(row("wait").textContent, /アプリに接続できません/);
+  row("bad").querySelector('[data-action="retry-delivery"]').dispatchEvent(new window.Event("click"));
+  row("wait").querySelector('[data-action="dismiss-delivery"]').dispatchEvent(new window.Event("click"));
+  await ticks();
+  assert.deepEqual(sent.filter((m) => m.type.endsWith("-delivery")).map((m) => [m.type, m.id]), [["retry-delivery", "bad"], ["dismiss-delivery", "wait"]]);
+});
+
+// content.js をページの見本で動かし、印を付けるカードとして数えた商品 ID を見る。
+async function contentAt(url, html) {
+  const { window } = parseHTML(`<!doctype html><html><body>${html}</body></html>`);
+  const sent = [];
+  const context = createContext({
+    document: window.document, window, URL, setTimeout, clearTimeout, Option: window.Option || class {},
+    location: new URL(url),
+    getComputedStyle: () => ({ display: "block", flexDirection: "row", gridTemplateColumns: "" }),
+    MutationObserver: class { observe() {} },
+    chrome: {
+      runtime: {
+        onMessage: { addListener() {} },
+        sendMessage: async (message) => {
+          sent.push(message);
+          if (message.type === "page-state") return { paired: true, routeDownloads: false, showBadges: true };
+          if (message.type === "product-status") return { products: message.ids.map((boothId) => ({ boothId, registered: true, avatars: [] })) };
+          return { ok: true };
+        },
+      },
+    },
+  });
+  context.globalThis = context;
+  context.addEventListener = () => {};
+  load(context, ["extract.js", "companion.js", "content.js"]);
+  await ticks(20);
+  const asked = sent.filter((m) => m.type === "product-status").flatMap((m) => m.ids);
+  return { asked, document: window.document };
+}
+
+test("on a shop item page the mark goes after the item title, not the shop name heading", async () => {
+  const { asked, document } = await contentAt("https://sample.booth.pm/items/424242", `
+    <h1 class="booth-title"><a class="shop-name" href="/">架空工房</a></h1>
+    <main><h2 class="item-name">架空の服</h2>
+    <div id="more_items"><div class="item-card"><a href="/items/999901"><img src="a.jpg">別</a></div></div></main>`);
+  assert.ok(asked.includes("424242"));
+  const mark = document.querySelector("h2.item-name").nextElementSibling;
+  assert.ok(mark && mark.hasAttribute("data-vrclibman"), "the mark follows the item title");
+  assert.equal(document.querySelector(".booth-title").nextElementSibling?.hasAttribute("data-vrclibman") ?? false, false);
+});
+
+test("shop top and wish list cards are each counted once, and a list holding many products is never one card", async () => {
+  const { asked, document } = await contentAt("https://sample.booth.pm/", `
+    <div class="container"><ul class="market-items">
+      <li><div class="item"><a href="https://sample.booth.pm/items/700001"><img src="a.jpg"></a><a href="https://sample.booth.pm/items/700001">服A</a></div></li>
+      <li><div class="item"><a href="https://sample.booth.pm/items/700002"><img src="b.jpg"></a><a href="https://sample.booth.pm/items/700002">服B</a></div></li>
+    </ul>
+    <div class="grid"><div class="relative"><div class="relative"><a href="https://booth.pm/ja/items/700003"><img src="c.jpg"></a></div><a href="https://booth.pm/ja/items/700003">服C</a></div>
+      <div class="relative"><div class="relative"><a href="https://booth.pm/ja/items/700004"><img src="d.jpg"></a></div><a href="https://booth.pm/ja/items/700004">服D</a></div></div>
+    <nav><a href="https://sample.booth.pm/items/700009"><img src="n.jpg"></a></nav></div>`);
+  assert.deepEqual([...new Set(asked)].sort(), ["700001", "700002", "700003", "700004"]);
+  const marked = [...document.querySelectorAll("[data-vrclibman]")].map((node) => node.parentElement);
+  assert.equal(marked.length, 4, "one mark per product card");
+  for (const card of marked) {
+    const ids = new Set([...card.querySelectorAll('a[href*="/items/"]')].map((a) => /items\/(\d+)/.exec(a.getAttribute("href"))[1]));
+    assert.equal(ids.size, 1);
+  }
+  assert.equal(document.querySelector(".grid").querySelector(":scope > [data-vrclibman]"), null);
+});
+
 test("the side panel sends the key for thumbnails only to a listener that proves it", async () => {
   const { webcrypto, createHmac } = await import("node:crypto");
   const KEY = "0123456789abcdef0123456789abcdef";

@@ -215,6 +215,9 @@ pub(crate) fn runs_when_opened(path: &Path) -> bool {
     RUNS_WHEN_OPENED.contains(&extension.as_str())
 }
 
+/// バリエーション名を整える。名前はデータベースと画面にだけ使い、パスには組み込まない
+/// （保存先は商品IDとファイル名だけで決まる）。BOOTH の版名には「通常版 / Normal」や
+/// 「PC/Quest」のように `/` を含むものがあるので通す。`\`・制御文字・`..` の区切りは拒む。
 pub(crate) fn clean_variation(value: &str) -> Option<String> {
     let name = value.split_whitespace().collect::<Vec<_>>().join(" ");
     if name.is_empty() || name.chars().count() > 80 {
@@ -222,8 +225,11 @@ pub(crate) fn clean_variation(value: &str) -> Option<String> {
     }
     if name
         .chars()
-        .any(|ch| matches!(ch, '/' | '\\' | '\0') || ch.is_control())
+        .any(|ch| matches!(ch, '\\' | '\0') || ch.is_control())
     {
+        return None;
+    }
+    if name.split('/').any(|segment| segment.trim() == "..") {
         return None;
     }
     Some(name)
@@ -1614,6 +1620,28 @@ mod tests {
     use super::*;
     use std::time::Instant;
 
+    /// `/` を含む BOOTH の版名は、そのまま残す（パスには使わない）。
+    #[test]
+    fn variation_names_may_contain_a_slash() {
+        assert_eq!(
+            clean_variation("通常版 / Normal").as_deref(),
+            Some("通常版 / Normal")
+        );
+        assert_eq!(clean_variation("PC/Quest").as_deref(), Some("PC/Quest"));
+        assert_eq!(
+            clean_variation("  PC/Quest   対応 ").as_deref(),
+            Some("PC/Quest 対応")
+        );
+        assert!(clean_variation(&"あ".repeat(81)).is_none());
+        assert!(clean_variation(&"あ".repeat(80)).is_some());
+        assert!(clean_variation("   ").is_none());
+        assert!(clean_variation("../通常").is_none());
+        assert!(clean_variation("通常 / .. / 版").is_none());
+        assert!(clean_variation("通常\\版").is_none());
+        assert!(clean_variation("通常\0版").is_none());
+        assert!(clean_variation("通常\u{001b}版").is_none());
+    }
+
     #[test]
     fn staged_candidates_skip_incomplete_downloads() {
         let root = tempfile::tempdir().unwrap();
@@ -1797,6 +1825,9 @@ mod tests {
         );
         assert!(safe_filename("../secret.unitypackage").is_none());
         assert!(clean_variation("../通常").is_none());
+        assert!(clean_variation("通常/..").is_none());
+        assert!(clean_variation("通常\\版").is_none());
+        assert!(clean_variation("通常\u{0007}版").is_none());
 
         let placed = place_staged_download(&good, &downloads, &library, "900001").unwrap();
         assert!(!good.exists());

@@ -193,19 +193,62 @@
   }
 
   // 商品カード。カードの中の商品リンクが 1 種類の ID だけを指すものを数える。
+  const CARD_SELECTOR = ".item-card, article, .bg-white, div.item";
+  const NOT_CARD = ".recent_viewed_items_wrapper, .container, nav, header, footer";
+
+  function idsIn(node) {
+    return new Set([...node.querySelectorAll('a[href*="/items/"]')].map(productIdOf).filter(Boolean));
+  }
+
+  // ショップのトップ（div.item）や欲しいものリスト（div.relative の入れ物）のように、決まった印の無いカード。
+  // リンクから上がり、商品 ID が 1 種類のままの一番外側の枠で、親が別の商品も並べているものをカードにする。
+  function looseCard(link) {
+    let best = null;
+    for (let node = link.parentElement, depth = 0; node && depth < 8; node = node.parentElement, depth += 1) {
+      if (node === document.body || node === document.documentElement) break;
+      if (node.matches(NOT_CARD) || node.matches("main, ul, ol")) break;
+      if (idsIn(node).size !== 1) break;
+      best = node;
+      const parent = node.parentElement;
+      if (parent && parent !== document.body && idsIn(parent).size > 1) break;
+    }
+    if (!best || !best.querySelector("img")) return null;
+    const parent = best.parentElement;
+    if (!parent || idsIn(parent).size <= 1) return null;
+    return best;
+  }
+
+  function itemPage() {
+    return /\/items\/\d{4,12}/.test(location.pathname) && !location.pathname.includes("/library");
+  }
+
+  // 商品ページの見出し。ショップのサブドメインでは先頭の h1（h1.booth-title）がショップ名なので使わない。
+  function itemHeading() {
+    for (const node of document.querySelectorAll("h1, h2")) {
+      if (node.closest(".booth-title, .item-card, #more_items, nav, footer")) continue;
+      if (node.matches(".shop-name") || node.querySelector(".shop-name")) continue;
+      if (!node.textContent.trim()) continue;
+      return node;
+    }
+    return null;
+  }
+
   function cards() {
     const rows = [];
+    const onItemPage = itemPage();
     for (const link of document.querySelectorAll('a[href*="/items/"]')) {
       const id = productIdOf(link);
       if (!id) continue;
-      const card = link.closest(".item-card, article, .bg-white");
-      if (!card || card === document.body || card === document.documentElement || rows.some((row) => row.card === card)) continue;
-      const ids = new Set([...card.querySelectorAll('a[href*="/items/"]')].map(productIdOf).filter(Boolean));
-      if (ids.size === 1) rows.push({ id, card, after: false });
+      if (link.closest("nav, footer")) continue;
+      let card = link.closest(CARD_SELECTOR);
+      if (card && (card.matches(NOT_CARD) || idsIn(card).size !== 1)) card = null;
+      if (!card && !onItemPage) card = looseCard(link);
+      if (!card || card === document.body || card === document.documentElement || rows.some((row) => row.card === card || row.card.contains(card) || card.contains(row.card))) continue;
+      rows.push({ id, card, after: false });
     }
-    if (extract.extractItem && /\/items\/\d{4,12}/.test(location.pathname) && !location.pathname.includes("/library")) {
+    if (extract.extractItem && onItemPage) {
       const id = /\/items\/(\d{4,12})/.exec(location.pathname)?.[1];
-      const heading = document.querySelector("h1, h2");
+      const heading = itemHeading();
       if (id && heading && !rows.some((row) => row.card === heading)) rows.push({ id, card: heading, after: true });
     }
     return rows;

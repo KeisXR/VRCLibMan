@@ -62,9 +62,43 @@ pub(crate) use schema::*;
 pub(crate) use settings::*;
 pub(crate) use unity_projects::*;
 
+/// The products the extension may treat as already in the library ("known"). A known id is
+/// skipped by the extension's import, so this leaves out the four kinds of row that are not
+/// a real library entry yet and must still be imported:
+/// (a) excluded products;
+/// (b) checkout stubs from automatic registration that have no file and no owned edition;
+/// (c) registration-only rows whose editions are all unowned and that have no file;
+/// (d) bare provisional rows from「無料の商品を追加」(title `商品 {id}`, no shop, no text, no file).
+/// A normal library product with no file rows (e.g. from `/library/free_downloads`) stays known.
 pub(crate) fn known_booth_ids(connection: &Connection) -> Result<Vec<String>, String> {
     let mut statement = connection
-        .prepare("SELECT booth_id FROM products ORDER BY imported_at DESC")
+        .prepare(
+            "SELECT p.booth_id FROM products p
+             WHERE NOT EXISTS (SELECT 1 FROM product_exclusions e WHERE e.booth_id = p.booth_id)
+               AND NOT (
+                   EXISTS (SELECT 1 FROM settings s
+                           WHERE s.key IN ('browser_auto_pending:' || p.booth_id,
+                                           'extension_import_pending:' || p.booth_id,
+                                           'browser_auto_seen:' || p.booth_id)
+                             AND s.value = '1')
+                   AND NOT EXISTS (SELECT 1 FROM product_files f WHERE f.booth_id = p.booth_id)
+                   AND NOT EXISTS (SELECT 1 FROM product_variations v
+                                   WHERE v.booth_id = p.booth_id AND v.owned = 1)
+               )
+               AND NOT (
+                   EXISTS (SELECT 1 FROM product_variations v WHERE v.booth_id = p.booth_id)
+                   AND NOT EXISTS (SELECT 1 FROM product_variations v
+                                   WHERE v.booth_id = p.booth_id AND v.owned = 1)
+                   AND NOT EXISTS (SELECT 1 FROM product_files f WHERE f.booth_id = p.booth_id)
+               )
+               AND NOT (
+                   p.title = '商品 ' || p.booth_id
+                   AND p.shop = ''
+                   AND p.description_snippet = ''
+                   AND NOT EXISTS (SELECT 1 FROM product_files f WHERE f.booth_id = p.booth_id)
+               )
+             ORDER BY p.imported_at DESC",
+        )
         .sql()?;
     let ids = statement
         .query_map([], |row| row.get(0))

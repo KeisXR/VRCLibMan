@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { createContext, runInContext } from 'node:vm';
 import test from 'node:test';
 import { parseHTML } from 'linkedom';
 const require = createRequire(import.meta.url);
@@ -33,4 +35,48 @@ test('download requires a unique exact downloadable id; names and recommendation
   assert.equal(chooseDownload([product], '666666'), null);
   assert.equal(chooseDownload([product, product], '555555'), null);
   assert.equal(chooseDownload([product], '../555555'), null);
+});
+
+// orders-page.js をページの見本で動かす。auto-register.js と purchase-extract.js は本物を読む。
+function ordersPage(url, document) {
+  const sent = [];
+  let listener;
+  const context = createContext({
+    URL, document, location: { href: url },
+    chrome: { runtime: { sendMessage: async (message) => { sent.push(message); }, onMessage: { addListener: (fn) => { listener = fn; } } } },
+  });
+  context.globalThis = context;
+  for (const file of ['auto-register.js', 'purchase-extract.js', 'orders-page.js']) runInContext(readFileSync(`extension/${file}`, 'utf8'), context, { filename: file });
+  const ask = (type) => { let reply; listener({ type }, {}, (value) => { reply = value; }); return reply; };
+  return { sent, ask };
+}
+
+test('a checkout URL ending in a slash is still read, and the popup can ask for it by hand', () => {
+  const url = 'https://checkout.booth.pm/orders/123456/';
+  const run = ordersPage(url, page(item('123456')));
+  assert.equal(run.sent.length, 1);
+  assert.equal(run.sent[0].type, 'checkout');
+  assert.equal(run.sent[0].orderId, '123456');
+  assert.deepEqual([...run.sent[0].products].map((p) => p.boothId), ['123456']);
+  const manual = run.ask('manual-checkout');
+  assert.equal(manual.href, url);
+  assert.equal(manual.orderId, '123456');
+  assert.deepEqual([...manual.products].map((p) => p.boothId), ['123456']);
+  assert.equal(run.ask('manual-order-detail'), undefined, 'a checkout page does not answer as an order detail');
+  // 購入完了でないページは、手で頼んでも商品を返さない。
+  assert.equal(ordersPage(url, page(item('123456'), { event: 'pending' })).ask('manual-checkout').products.length, 0);
+});
+
+test('an order detail page answers the single-order request with its own detail only', () => {
+  const html = `<html><body><div class="manage-page-body"><div class="sheet"><div><span class="badge order-state completed">発送完了</span></div>
+    <div class="l-row"><div>注文日時</div><div>2026/09/13 08:26:39</div><div>注文番号</div><div>87614554</div><div>お支払方法</div><div>見本の支払方法</div></div></div>
+    <div class="l-order-detail-by-shop"><div class="sheet"><a href="https://sample.booth.pm/items/1234567">見本の衣装</a><div>¥ 2,000</div></div></div></div></body></html>`;
+  const url = 'https://accounts.booth.pm/orders/87614554/';
+  const run = ordersPage(url, parseHTML(html).document);
+  const reply = run.ask('manual-order-detail');
+  assert.equal(reply.href, url);
+  assert.equal(reply.detail.orderId, '87614554');
+  assert.deepEqual([...reply.detail.items].map((row) => row.boothId), ['1234567']);
+  assert.equal(JSON.stringify(reply).includes('見本の支払方法'), false);
+  assert.equal(run.ask('manual-checkout'), undefined);
 });

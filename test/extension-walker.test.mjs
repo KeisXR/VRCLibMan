@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
+import { createContext, runInContext } from "node:vm";
 import { DOMParser } from "linkedom";
 
 const require = createRequire(import.meta.url);
-const { createWalker, LOGIN_NOTICE, DETAIL_UNREADABLE } = require("../extension/walker.js");
+const { createWalker, LOGIN_NOTICE, DETAIL_UNREADABLE, TRUNCATED_NOTICE, PURCHASES_TRUNCATED_NOTICE } = require("../extension/walker.js");
 const realExtract = require("../extension/extract.js");
 const policy = require("../extension/request-policy.js");
 const shared = require("../extension/shared.js");
@@ -15,7 +17,7 @@ const FREE = "https://accounts.booth.pm/library/free_downloads";
 const product = (boothId, description = "説明".repeat(150)) => ({ boothId, title: `架空の服 ${boothId}`, url: `https://booth.pm/ja/items/${boothId}`, shop: "架空の工房", descriptionSnippet: description });
 
 // BOOTH の応答の見本。pages[url] = { products, lastPage, status, landed, retryAfter }
-function harness({ pages = {}, items = {}, orders = {}, app = {}, cancelAfter = Infinity } = {}) {
+function harness({ pages = {}, items = {}, orders = {}, app = {}, cancelAfter = Infinity, extractOverrides = {} } = {}) {
   const requests = [];
   const appCalls = [];
   const progress = [];
@@ -34,6 +36,7 @@ function harness({ pages = {}, items = {}, orders = {}, app = {}, cancelAfter = 
   const extract = {
     ...realExtract,
     extractPage: (doc, href) => structuredClone(served.get(href)?.products || []),
+    ...extractOverrides,
   };
   const purchases = {
     orderList: (doc, href) => structuredClone(orders[href] || { orders: [], lastPage: 1 }),
@@ -249,7 +252,8 @@ test("a login page, a mismatched detail or a stopped app ends the purchase histo
     app: { "/purchases/list": { added: 1, news: true }, "/purchases/pending": { ids: ["90000003"] } },
   });
   const unreadable = await mismatch.walker.walkPurchases();
-  assert.equal(unreadable.notice, DETAIL_UNREADABLE);
+  assert.ok(unreadable.notice.startsWith(DETAIL_UNREADABLE));
+  assert.equal(unreadable.skippedDetails, 1);
   assert.equal(unreadable.listComplete, true);
   assert.deepEqual(mismatch.appCalls.at(-1), { path: "/purchases/finish", body: { listComplete: true } });
 
@@ -266,4 +270,211 @@ test("the order of a checkout is read once and only when the page matches", asyn
   assert.equal(await h.walker.readOrderDetail("../1"), null);
   assert.equal(h.requests.length, 1);
   assert.deepEqual(h.sleeps, []);
+});
+
+test("a library list longer than 200 pages is clamped, read up to page 200 and never reported complete", async () => {
+  const pages = {};
+  for (let page = 1; page <= 200; page += 1) pages[`${LIBRARY}?page=${page}`] = { products: page === 1 ? [product("9001")] : [] };
+  pages[`${GIFTS}?page=1`] = { products: [] };
+  pages[`${FREE}?page=1`] = { products: [] };
+  // ページ送りは 210 ページ目まで見せるが、200 で丸めて「その先がある」と返す。
+  const h = harness({
+    pages,
+    extractOverrides: {
+      libraryLastPageInfo: (doc, href) => (href.startsWith(`${LIBRARY}?`) ? { lastPage: 200, truncated: true } : { lastPage: 1, truncated: false }),
+      extractPage: (doc, href) => (href === `${LIBRARY}?page=1` ? [product("9001")] : href === `${LIBRARY}?page=2` ? [product("9002")] : []),
+    },
+  });
+  const walked = await h.walker.walkLibrary();
+  assert.equal(walked.complete, false, "a clamped list is not a complete file list");
+  assert.equal(walked.truncated, true);
+  assert.equal(walked.notice, TRUNCATED_NOTICE);
+  assert.deepEqual(walked.products.map((row) => row.boothId), ["9001", "9002"]);
+  // 3 ページ目が空なので、そこで止まる。200 ページを超えて読むことはない。
+  assert.ok(h.requests.every((row) => !/page=20[1-9]/.test(row.url)));
+});
+
+test("a sliding pager raises the last page on later pages too", async () => {
+  const h = harness({
+    pages: {
+      [`${LIBRARY}?page=1`]: { products: [product("9001")], lastPage: 2 },
+      [`${LIBRARY}?page=2`]: { products: [product("9002")], lastPage: 3 },
+      [`${LIBRARY}?page=3`]: { products: [product("9003")], lastPage: 3 },
+      [`${GIFTS}?page=1`]: { products: [] },
+      [`${FREE}?page=1`]: { products: [] },
+    },
+  });
+  const walked = await h.walker.walkLibrary();
+  assert.equal(walked.complete, true);
+  assert.deepEqual(walked.products.map((row) => row.boothId), ["9001", "9002", "9003"]);
+});
+
+test("the same product in two lists is merged, not dropped, and a later gift does not mark a purchase", async () => {
+  const bought = { ...product("9001"), downloads: [{ filename: "a.zip", sizeBytes: null, variation: "通常", downloadableId: "1" }], variations: [{ name: "通常", owned: true }] };
+  const gifted = { ...product("9001"), receivedGift: true, downloads: [{ filename: "b.zip", sizeBytes: null, variation: "Quest", downloadableId: "2" }], variations: [{ name: "Quest", owned: true }] };
+  const h = harness({
+    pages: {
+      [`${LIBRARY}?page=1`]: { products: [bought] },
+      [`${GIFTS}?page=1`]: { products: [gifted] },
+      [`${FREE}?page=1`]: { products: [] },
+    },
+  });
+  const walked = await h.walker.walkLibrary();
+  assert.equal(walked.products.length, 1);
+  assert.deepEqual(walked.products[0].downloads.map((row) => row.downloadableId), ["1", "2"]);
+  assert.deepEqual(walked.products[0].variations.map((row) => row.name), ["通常", "Quest"]);
+  assert.equal(walked.products[0].receivedGift, undefined);
+});
+
+test("reading the purchase history from the start ignores the earlier complete mark", async () => {
+  const orders = {
+    [ORDERS]: { orders: [order("90000003")], lastPage: 3 },
+    [`${ORDERS}?page=2`]: { orders: [order("90000002")] },
+    [`${ORDERS}?page=3`]: { orders: [order("90000001")] },
+  };
+  const app = { "/purchases/list": { added: 0, news: false }, "/purchases/pending": { ids: [] } };
+  const quick = harness({ orders, app });
+  assert.equal((await quick.walker.walkPurchases({ complete: true })).pages, 1, "an ordinary read stops at a page with nothing new");
+  const full = harness({ orders, app });
+  const result = await full.walker.walkPurchases({ complete: true, forceFull: true });
+  assert.equal(result.pages, 3);
+  assert.equal(result.listComplete, true);
+});
+
+test("a purchase history longer than 200 pages is clamped and only incomplete when stopped at 200", async () => {
+  const orders = {};
+  for (let page = 1; page <= 200; page += 1) {
+    const url = page === 1 ? ORDERS : `${ORDERS}?page=${page}`;
+    orders[url] = { orders: [order(String(90000000 + page))], lastPage: 200, truncated: true };
+  }
+  const h = harness({
+    orders,
+    app: { "/purchases/list": { added: 1, news: true }, "/purchases/pending": { ids: [] } },
+  });
+  const result = await h.walker.walkPurchases();
+  assert.equal(result.pages, 200);
+  assert.equal(result.truncated, true);
+  assert.equal(result.listComplete, false);
+  assert.match(result.notice, /200 ページ/);
+  assert.ok(result.notice.includes(PURCHASES_TRUNCATED_NOTICE));
+  assert.deepEqual(h.appCalls.at(-1), { path: "/purchases/finish", body: { listComplete: false } });
+
+  // 200 ページ超の履歴でも、既読分で止まれた差分読み込みなら listComplete は true を保つ。
+  const quick = harness({
+    orders: { [ORDERS]: { orders: [order("90000003")], lastPage: 200, truncated: true } },
+    app: { "/purchases/list": { added: 0, news: false }, "/purchases/pending": { ids: [] } },
+  });
+  const incremental = await quick.walker.walkPurchases({ complete: true });
+  assert.equal(incremental.pages, 1);
+  assert.equal(incremental.listComplete, true);
+});
+
+test("missing list container or 3 consecutive unreadable details stop the purchase walk", async () => {
+  const noContainer = harness({
+    orders: { [ORDERS]: { orders: [], lastPage: 1, hasContainer: false } },
+  });
+  const listStopped = await noContainer.walker.walkPurchases();
+  assert.match(listStopped.notice, /購入履歴の一覧を読めませんでした/);
+  assert.equal(listStopped.listComplete, false);
+  assert.equal(noContainer.appCalls.length, 0);
+
+  const threeSkips = harness({
+    orders: {
+      [ORDERS]: { orders: [order("90000001")] },
+      [`${ORDERS}/90000001`]: detail("90000009"),
+      [`${ORDERS}/90000002`]: { orderId: "" },
+      [`${ORDERS}/90000003`]: detail("90000008"),
+      [`${ORDERS}/90000004`]: detail("90000004"),
+    },
+    app: {
+      "/purchases/list": { added: 1, news: true },
+      "/purchases/pending": { ids: ["90000001", "90000002", "90000003", "90000004"] },
+      "/purchases/detail": { removed: false },
+    },
+  });
+  const stopped = await threeSkips.walker.walkPurchases();
+  assert.equal(stopped.details, 0);
+  assert.equal(stopped.skippedDetails, 3);
+  assert.ok(stopped.notice.startsWith(DETAIL_UNREADABLE));
+  assert.match(stopped.notice, /3 件続けて読めなかったため止めました/);
+  assert.equal(threeSkips.appCalls.filter((row) => row.path === "/purchases/detail").length, 0);
+});
+
+test("one unreadable order detail is skipped and the rest are still read", async () => {
+  const h = harness({
+    orders: {
+      [ORDERS]: { orders: [order("90000003")] },
+      [`${ORDERS}/90000001`]: detail("90000001"),
+      [`${ORDERS}/90000002`]: detail("90000009"),
+      [`${ORDERS}/90000003`]: detail("90000003"),
+    },
+    app: {
+      "/purchases/list": { added: 1, news: true },
+      "/purchases/pending": { ids: ["90000001", "90000002", "90000003"] },
+      "/purchases/detail": { removed: false },
+    },
+  });
+  const result = await h.walker.walkPurchases();
+  assert.equal(result.details, 2);
+  assert.equal(result.skippedDetails, 1);
+  assert.match(result.notice, /1 件/);
+  assert.deepEqual(h.appCalls.filter((row) => row.path === "/purchases/detail").map((row) => row.body.detail.orderId), ["90000001", "90000003"]);
+  // ログイン切れは 1 件だけの失敗ではないので、そこで止める。
+  const login = harness({
+    orders: {
+      [ORDERS]: { orders: [order("90000003")] },
+      [`${ORDERS}/90000001`]: { landed: "https://accounts.booth.pm/users/sign_in" },
+      [`${ORDERS}/90000003`]: detail("90000003"),
+    },
+    app: { "/purchases/list": { added: 1, news: true }, "/purchases/pending": { ids: ["90000001", "90000003"] } },
+  });
+  const stopped = await login.walker.walkPurchases();
+  assert.equal(stopped.notice, LOGIN_NOTICE);
+  assert.equal(stopped.details, 0);
+});
+
+// offscreen.js を見本の chrome で動かす。止まった一覧のあとに説明の補完で BOOTH へ読みに行かない。
+async function offscreenRun(walked) {
+  const reports = [];
+  let enriched = 0;
+  let listener;
+  const context = createContext({
+    URL,
+    Blob,
+    setTimeout,
+    DOMParser,
+    fetch: async () => { throw new Error("no network in this test"); },
+    chrome: {
+      runtime: {
+        id: "ext",
+        onMessage: { addListener: (fn) => { listener = fn; } },
+        sendMessage: async (message) => { reports.push(message); },
+      },
+    },
+  });
+  context.globalThis = context;
+  runInContext(readFileSync("extension/shared.js", "utf8"), context);
+  context.VrcLibManWalker = {
+    createWalker: () => ({
+      walkLibrary: async () => walked,
+      enrich: async () => { enriched += 1; },
+    }),
+  };
+  runInContext(readFileSync("extension/offscreen.js", "utf8"), context);
+  listener({ target: "offscreen", type: "walk", job: { id: "j", kind: "library" } }, { id: "ext" }, () => {});
+  for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+  return { reports, enriched };
+}
+
+test("after the walk stops on 429 / 503, a lost login or a network error, no description is fetched", async () => {
+  const stopped = await offscreenRun({ products: [product("9001", "短い")], pages: 1, complete: false, stopped: false, error: "BOOTH のアクセス制限が続いているため、ここまでで止めました" });
+  assert.equal(stopped.enriched, 0);
+  const result = stopped.reports.find((row) => row.type === "walk-result");
+  assert.match(result.error, /アクセス制限/);
+  assert.equal(result.products.length, 1, "what was read is still sent");
+  const fine = await offscreenRun({ products: [product("9001", "短い")], pages: 1, complete: true, stopped: false });
+  assert.equal(fine.enriched, 1);
+  const clamped = await offscreenRun({ products: [product("9001")], pages: 200, complete: false, stopped: false, notice: TRUNCATED_NOTICE });
+  assert.equal(clamped.enriched, 1, "a clamped list is not an error");
+  assert.equal(clamped.reports.find((row) => row.type === "walk-result").notice, TRUNCATED_NOTICE);
 });

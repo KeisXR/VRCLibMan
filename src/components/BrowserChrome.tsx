@@ -43,6 +43,35 @@ type BookmarkEdit = { originalUrl: string | null; title: string; url: string };
  * and the right panel (`panel`, which is embedded too). The pages themselves are native views
  * that the app places next to these controls.
  */
+
+/** 年齢確認のページか。Rust の `library_walk::is_age_gate` と同じく、`r18` は区切りに挟まれたときだけ見る。 */
+function isAgeGate(path: string, query: string): boolean {
+  const haystack = `${path}?${query}`;
+  if (/age_verification|age-verification|age_check/.test(haystack)) return true;
+  return /(^|[^a-z0-9])r-?18($|[^a-z0-9])/.test(haystack);
+}
+
+const NOT_ITEM_HOSTS = new Set(["accounts.booth.pm", "checkout.booth.pm", "manage.booth.pm"]);
+
+/** 「インポート」を押せるページ。Rust の `browser::page_for_import` と同じ範囲（ライブラリか商品ページ 1 件）。 */
+export function importablePage(href: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(href);
+  } catch {
+    return false;
+  }
+  const host = url.hostname.toLowerCase();
+  if (url.protocol !== "https:" || url.username || url.password || url.port) return false;
+  if (host !== "booth.pm" && !host.endsWith(".booth.pm")) return false;
+  const path = url.pathname.toLowerCase();
+  const query = url.search.replace(/^\?/, "").toLowerCase();
+  if (isAgeGate(path, query)) return false;
+  if (path.includes("/library")) return true;
+  if (NOT_ITEM_HOSTS.has(host)) return false;
+  return /^\/(?:(?:ja|en|ko|zh-cn|zh-tw)\/)?items\/\d{4,12}\/?$/.test(path);
+}
+
 export function BrowserChrome({
   embedded: embeddedProp = false,
   panel = false,
@@ -95,19 +124,7 @@ export function BrowserChrome({
     : active?.loading ? "読み込み中…"
       : !state.open ? "ブラウザを開くか、URLを入力してください" : "");
   const bookmarked = state.bookmarks.find((item) => item.url === active?.url);
-  const canImport = (() => {
-    if (!active) return false;
-    try {
-      const url = new URL(active.url);
-      return (
-        url.protocol === "https:" &&
-        (url.hostname === "booth.pm" || url.hostname.endsWith(".booth.pm")) &&
-        url.pathname.includes("/library")
-      );
-    } catch {
-      return false;
-    }
-  })();
+  const canImport = Boolean(active && importablePage(active.url));
 
   useEffect(() => {
     alive.current = true;
@@ -502,7 +519,7 @@ export function BrowserChrome({
             className="browser-import"
             type="button"
             disabled={disabled || !canImport}
-            title="BOOTHのライブラリをインポート"
+            title="このページをインポート（ライブラリ・商品ページ）"
             onClick={() => void importPage()}
           >
             インポート
@@ -627,7 +644,7 @@ export function BrowserChrome({
                     void importPage();
                   }}
                 >
-                  BOOTHのライブラリをインポート
+                  このページをインポート（ライブラリ・商品ページ）
                 </button>
                 {panel && (
                   <>

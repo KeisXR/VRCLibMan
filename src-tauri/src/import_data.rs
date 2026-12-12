@@ -42,10 +42,10 @@ pub fn parse_export(text: &str) -> Result<ParsedExport, String> {
             Ok(product) => {
                 if let Some(existing) = index.get(&product.booth_id).copied() {
                     warnings.push(format!(
-                        "商品ID {} が重複していたので、後の情報を使いました",
+                        "商品ID {} が重複していたので、情報をまとめました",
                         product.booth_id
                     ));
-                    products[existing] = product;
+                    merge_incoming_product(&mut products[existing], product);
                 } else {
                     index.insert(product.booth_id.clone(), products.len());
                     products.push(product);
@@ -67,6 +67,100 @@ pub fn parse_export(text: &str) -> Result<ParsedExport, String> {
         warnings,
         skipped,
     })
+}
+
+/// Folds a later entry for the same product into the first one instead of dropping the first.
+/// A full library export lists a product once per section or card (purchases, gifts, free
+/// downloads), and each entry can carry only part of its editions and files.
+fn merge_incoming_product(existing: &mut IncomingProduct, incoming: IncomingProduct) {
+    for variation in incoming.variations {
+        if let Some(row) = existing
+            .variations
+            .iter_mut()
+            .find(|row| row.name == variation.name)
+        {
+            row.owned |= variation.owned;
+        } else {
+            existing.variations.push(variation);
+        }
+    }
+    for download in incoming.downloads {
+        merge_download(&mut existing.downloads, download);
+    }
+    if existing.title.is_empty() {
+        existing.title = incoming.title;
+    }
+    if existing.shop.is_empty() {
+        existing.shop = incoming.shop;
+    }
+    if existing.url.is_empty() {
+        existing.url = incoming.url;
+    }
+    if existing.thumbnail_url.is_none() {
+        existing.thumbnail_url = incoming.thumbnail_url;
+    }
+    if existing.is_free.is_none() {
+        existing.is_free = incoming.is_free;
+    }
+    if existing.unpublished.is_none() {
+        existing.unpublished = incoming.unpublished;
+    }
+    // The purchase library is read first; a product that also appears there is not a gift.
+    // Only when every entry came from /library/gifts does the mark stay.
+    existing.received_gift = (existing.received_gift == Some(true)
+        && incoming.received_gift == Some(true))
+    .then_some(true);
+    if existing.is_adult == Some(true) || incoming.is_adult == Some(true) {
+        // Same rule as `parse_one`: an age-restricted product keeps no text, category, or tags.
+        existing.is_adult = Some(true);
+        existing.description_snippet = String::new();
+        existing.booth_category = None;
+        existing.booth_tags = None;
+        return;
+    }
+    if existing.is_adult.is_none() {
+        existing.is_adult = incoming.is_adult;
+    }
+    if incoming.description_snippet.chars().count() > existing.description_snippet.chars().count() {
+        existing.description_snippet = incoming.description_snippet;
+    }
+    if existing.booth_category.is_none() {
+        existing.booth_category = incoming.booth_category;
+    }
+    if existing.booth_tags.is_none() {
+        existing.booth_tags = incoming.booth_tags;
+    }
+}
+
+/// The same file once: the same download number, or the same edition and name.
+/// The merged row keeps the real name over a number-only placeholder, and fills the
+/// edition, the download number, and the size it was missing.
+fn merge_download(downloads: &mut Vec<IncomingDownload>, incoming: IncomingDownload) {
+    let same = downloads.iter_mut().find(|row| {
+        (!incoming.downloadable_id.is_empty() && row.downloadable_id == incoming.downloadable_id)
+            || (row.variation == incoming.variation && row.filename == incoming.filename)
+    });
+    let Some(row) = same else {
+        downloads.push(incoming);
+        return;
+    };
+    let placeholder = |download: &IncomingDownload| {
+        crate::library_files::filename_is_number(&download.filename)
+            || (!download.downloadable_id.is_empty()
+                && download.filename == download.downloadable_id)
+    };
+    if placeholder(row) && !placeholder(&incoming) {
+        row.filename = incoming.filename;
+    }
+    if row.variation.is_empty() {
+        row.variation = incoming.variation;
+    }
+    if row.downloadable_id.is_empty() {
+        row.downloadable_id = incoming.downloadable_id;
+    }
+    if row.size_bytes.is_none() {
+        row.size_bytes = incoming.size_bytes;
+    }
 }
 
 fn parse_one(value: &Value) -> Result<IncomingProduct, String> {
@@ -383,17 +477,149 @@ mod tests {
     }
 
     #[test]
-    fn last_duplicate_wins_and_bad_rows_are_skipped() {
+    fn duplicates_merge_into_the_first_and_bad_rows_are_skipped() {
         let json = r#"[
             {"boothId": "10001", "title": "先"},
-            {"boothId": "10001", "title": "後"},
+            {"boothId": "10001", "title": "後", "shop": "工房"},
             {"title": "IDなし"},
             {"boothId": "10002", "title": ""}
         ]"#;
         let parsed = parse_export(json).unwrap();
         assert_eq!(parsed.products.len(), 1);
-        assert_eq!(parsed.products[0].title, "後");
+        // The first non-empty value stays; a later entry only fills what was missing.
+        assert_eq!(parsed.products[0].title, "先");
+        assert_eq!(parsed.products[0].shop, "工房");
         assert_eq!(parsed.skipped, 2);
+        assert!(parsed.warnings.iter().any(|w| w.contains("まとめました")));
+    }
+
+    #[test]
+    fn duplicate_entries_merge_variations_and_downloads() {
+        let json = r#"[
+            {"boothId":"20001","title":"架空の服",
+             "variations":[{"name":"通常","owned":false},{"name":"PC/Quest","owned":true}],
+             "downloads":[
+                {"filename":"3100001","variation":"","downloadableId":"3100001"},
+                {"filename":"readme.zip","variation":"通常"}
+             ]},
+            {"boothId":"20001","title":"架空の服",
+             "variations":[{"name":"通常","owned":true},{"name":"特典","owned":false}],
+             "downloads":[
+                {"filename":"body.unitypackage","variation":"通常","downloadableId":"3100001","sizeBytes":42},
+                {"filename":"readme.zip","variation":"通常","downloadableId":"3100002","sizeBytes":7},
+                {"filename":"extra.zip","variation":"特典","downloadableId":"3100003"}
+             ]}
+        ]"#;
+        let parsed = parse_export(json).unwrap();
+        assert_eq!(parsed.products.len(), 1);
+        let product = &parsed.products[0];
+        let owned = |name: &str| {
+            product
+                .variations
+                .iter()
+                .find(|row| row.name == name)
+                .map(|row| row.owned)
+        };
+        assert_eq!(product.variations.len(), 3);
+        assert_eq!(owned("通常"), Some(true));
+        assert_eq!(owned("PC/Quest"), Some(true));
+        assert_eq!(owned("特典"), Some(false));
+        assert_eq!(product.downloads.len(), 3);
+        let by_id = |id: &str| {
+            product
+                .downloads
+                .iter()
+                .find(|row| row.downloadable_id == id)
+                .cloned()
+                .unwrap()
+        };
+        let body = by_id("3100001");
+        assert_eq!(body.filename, "body.unitypackage");
+        assert_eq!(body.variation, "通常");
+        assert_eq!(body.size_bytes, Some(42));
+        let readme = by_id("3100002");
+        assert_eq!(readme.filename, "readme.zip");
+        assert_eq!(readme.size_bytes, Some(7));
+        assert_eq!(by_id("3100003").filename, "extra.zip");
+    }
+
+    #[test]
+    fn duplicate_entries_fill_missing_metadata() {
+        let json = r#"[
+            {"boothId":"20002","title":"架空の服","description":"短い"},
+            {"boothId":"20002","title":"別名","shop":"工房","description":"こちらのほうが長い説明です",
+             "thumbnailUrl":"https://booth.pximg.net/a.jpg","isFree":true,"unpublished":true,
+             "category":{"id":209,"name":"3D衣装","parent":"3Dモデル"},"tags":["VRChat"]}
+        ]"#;
+        let product = parse_export(json).unwrap().products.remove(0);
+        assert_eq!(product.title, "架空の服");
+        assert_eq!(product.shop, "工房");
+        assert_eq!(product.description_snippet, "こちらのほうが長い説明です");
+        assert_eq!(
+            product.thumbnail_url.as_deref(),
+            Some("https://booth.pximg.net/a.jpg")
+        );
+        assert_eq!(product.is_free, Some(true));
+        assert_eq!(product.unpublished, Some(true));
+        assert_eq!(product.booth_category.as_ref().unwrap().id, Some(209));
+        assert_eq!(
+            product.booth_tags.as_deref(),
+            Some(["VRChat".to_string()].as_slice())
+        );
+
+        let adult = parse_export(
+            r#"[
+                {"boothId":"20003","title":"架空","description":"残してはいけない説明","category":{"id":209,"name":"3D衣装"},"tags":["ダミー"]},
+                {"boothId":"20003","title":"架空","isAdult":true}
+            ]"#,
+        )
+        .unwrap()
+        .products
+        .remove(0);
+        assert_eq!(adult.is_adult, Some(true));
+        assert!(adult.description_snippet.is_empty());
+        assert!(adult.booth_category.is_none());
+        assert!(adult.booth_tags.is_none());
+        let adult_first = parse_export(
+            r#"[
+                {"boothId":"20004","title":"架空","isAdult":true},
+                {"boothId":"20004","title":"架空","isAdult":false,"description":"残してはいけない説明","tags":["ダミー"]}
+            ]"#,
+        )
+        .unwrap()
+        .products
+        .remove(0);
+        assert_eq!(adult_first.is_adult, Some(true));
+        assert!(adult_first.description_snippet.is_empty());
+        assert!(adult_first.booth_tags.is_none());
+    }
+
+    #[test]
+    fn a_later_gift_entry_does_not_mark_a_purchased_product() {
+        let purchase_then_gift = parse_export(
+            r#"[
+                {"boothId":"20005","title":"架空の服"},
+                {"boothId":"20005","title":"架空の服","receivedGift":true}
+            ]"#,
+        )
+        .unwrap();
+        assert_eq!(purchase_then_gift.products[0].received_gift, None);
+        let gift_then_purchase = parse_export(
+            r#"[
+                {"boothId":"20006","title":"架空の服","receivedGift":true},
+                {"boothId":"20006","title":"架空の服"}
+            ]"#,
+        )
+        .unwrap();
+        assert_eq!(gift_then_purchase.products[0].received_gift, None);
+        let gifts_only = parse_export(
+            r#"[
+                {"boothId":"20007","title":"架空の服","receivedGift":true},
+                {"boothId":"20007","title":"架空の服","receivedGift":true}
+            ]"#,
+        )
+        .unwrap();
+        assert_eq!(gifts_only.products[0].received_gift, Some(true));
     }
 
     #[test]

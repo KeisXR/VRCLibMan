@@ -58,6 +58,9 @@ pub fn normalize_page_delay_ms(value: u64) -> u64 {
 }
 const MAX_PAGE: u32 = 200;
 
+/// 1 つの区分で 200 ページを超えて、読み残しが出たときの知らせ。
+pub const TRUNCATED_NOTICE: &str = "ライブラリが 200 ページを超えていたため、201 ページ目以降の商品は読み込めていません。読み込めた分だけを追加・更新し、ライブラリに無くなった商品の判定はしていません";
+
 pub const LIBRARY_PAGE: &str = "https://accounts.booth.pm/library";
 pub const GIFT_PAGE: &str = "https://accounts.booth.pm/library/gifts";
 pub const FREE_PAGE: &str = "https://accounts.booth.pm/library/free_downloads";
@@ -89,6 +92,8 @@ pub struct PageSnapshot {
     pub href: String,
     pub products: Vec<Value>,
     pub last_page: u32,
+    /// ページ送りが 200 ページを超えていた（拡張の `libraryLastPageInfo` の `truncated`）。
+    pub truncated: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -109,6 +114,8 @@ pub struct CollectedWalk {
     pub unnamed_files: u32,
     pub stop: WalkStop,
     pub error: String,
+    /// 200 ページの上限で読み残しがある。最後まで読めたことにはしない。
+    pub truncated: bool,
     pub stopped_early: bool,
 }
 
@@ -268,15 +275,34 @@ fn is_library_section_path(path: &str) -> bool {
 
 pub(crate) fn is_age_gate(path: &str, query: &str) -> bool {
     let haystack = format!("{path}?{query}");
-    [
-        "age_verification",
-        "age-verification",
-        "age_check",
-        "r18",
-        "r-18",
-    ]
-    .iter()
-    .any(|token| haystack.contains(token))
+    if ["age_verification", "age-verification", "age_check"]
+        .iter()
+        .any(|token| haystack.contains(token))
+    {
+        return true;
+    }
+    // `r18` / `r-18` は区切り文字に挟まれたときだけ年齢確認とみなす
+    // （`hair18` や `ver18`、`r180` のような英数字の一部は対象外）。
+    ["r18", "r-18"]
+        .iter()
+        .any(|token| contains_delimited(&haystack, token))
+}
+
+/// `token` が前後とも英数字以外（または端）に挟まれて現れるか。
+fn contains_delimited(haystack: &str, token: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let mut start = 0;
+    while let Some(offset) = haystack[start..].find(token) {
+        let at = start + offset;
+        let end = at + token.len();
+        let before_ok = at == 0 || !bytes[at - 1].is_ascii_alphanumeric();
+        let after_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if before_ok && after_ok {
+            return true;
+        }
+        start = at + 1;
+    }
+    false
 }
 
 /// 番号だけ、空、downloadable id と同じ名前は「名前なし」。
@@ -318,6 +344,134 @@ fn count_files(product: &Value) -> (u32, u32, u32) {
         }
     }
     (files, named, unnamed)
+}
+
+/// 空の値（`null`、空文字、空の配列）。後から来た同じ商品で埋めてよい。
+fn is_blank(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(text) => text.trim().is_empty(),
+        Value::Array(items) => items.is_empty(),
+        _ => false,
+    }
+}
+
+/// 配列の要素が同じものか。ダウンロードはファイル番号、バリエーションは名前で見る。
+fn same_entry(a: &Value, b: &Value, key: &str) -> bool {
+    let id = |value: &Value| {
+        value
+            .get(key)
+            .and_then(|item| match item {
+                Value::String(text) => Some(text.trim().to_string()),
+                Value::Number(number) => Some(number.to_string()),
+                _ => None,
+            })
+            .filter(|text| !text.is_empty())
+    };
+    match (id(a), id(b)) {
+        (Some(left), Some(right)) => left == right,
+        _ => a == b,
+    }
+}
+
+fn merge_entries(existing: &mut Value, incoming: &Value, key: &str) {
+    let Some(more) = incoming.as_array() else {
+        return;
+    };
+    if !existing.is_array() {
+        *existing = Value::Array(Vec::new());
+    }
+    let Some(list) = existing.as_array_mut() else {
+        return;
+    };
+    for item in more {
+        if !list.iter().any(|known| same_entry(known, item, key)) {
+            list.push(item.clone());
+        }
+    }
+}
+
+fn merge_variations(existing: &mut Value, incoming: &Value) {
+    let Some(more) = incoming.as_array() else {
+        return;
+    };
+    if !existing.is_array() {
+        *existing = Value::Array(Vec::new());
+    }
+    let Some(list) = existing.as_array_mut() else {
+        return;
+    };
+    for item in more {
+        if let Some(known) = list
+            .iter_mut()
+            .find(|known| same_entry(known, item, "name"))
+        {
+            if item.get("owned").and_then(Value::as_bool) == Some(true)
+                && let Some(object) = known.as_object_mut()
+            {
+                object.insert("owned".to_string(), Value::Bool(true));
+            }
+        } else {
+            list.push(item.clone());
+        }
+    }
+}
+
+/// 別のページ（または別の区分）にもう一度出た同じ商品を、先に読んだ側へまとめる。
+/// バリエーションとファイルは足し合わせ、先に読んだ側に無い情報だけを埋める。
+/// もらったギフトの印は先に読んだ側を残す（購入ライブラリにも出る商品は印を付けない）。
+/// R-18 の印はいずれかに付いていれば保ち、説明・カテゴリ・タグは残さない。
+fn merge_product(existing: &mut Value, incoming: &Value) {
+    let (Some(target), Some(source)) = (existing.as_object_mut(), incoming.as_object()) else {
+        return;
+    };
+    let adult = target.get("isAdult").and_then(Value::as_bool) == Some(true)
+        || source.get("isAdult").and_then(Value::as_bool) == Some(true);
+    for (key, value) in source {
+        match key.as_str() {
+            "receivedGift" => {}
+            "isAdult" => {
+                if adult {
+                    target.insert(key.clone(), Value::Bool(true));
+                } else if target.get(key).is_none_or(is_blank) && !is_blank(value) {
+                    target.insert(key.clone(), value.clone());
+                }
+            }
+            "isFree" => {
+                let existing_free = target.get(key).and_then(Value::as_bool);
+                let incoming_free = value.as_bool();
+                if existing_free != Some(false)
+                    && (existing_free.is_none() || incoming_free == Some(false))
+                    && !is_blank(value)
+                {
+                    target.insert(key.clone(), value.clone());
+                }
+            }
+            "variations" => {
+                merge_variations(target.entry(key.clone()).or_insert(Value::Null), value)
+            }
+            "downloads" => merge_entries(
+                target.entry(key.clone()).or_insert(Value::Null),
+                value,
+                "downloadableId",
+            ),
+            _ => {
+                let missing = target.get(key).is_none_or(is_blank);
+                if missing && !is_blank(value) {
+                    target.insert(key.clone(), value.clone());
+                }
+            }
+        }
+    }
+    if adult {
+        target.insert("isAdult".to_string(), Value::Bool(true));
+        target.insert(
+            "descriptionSnippet".to_string(),
+            Value::String(String::new()),
+        );
+        target.remove("category");
+        target.remove("tags");
+    }
 }
 
 fn booth_id_of(product: &Value) -> String {
@@ -386,7 +540,8 @@ pub struct WalkMachine {
     page: u32,
     last_page: u32,
     products: Vec<Value>,
-    seen: HashSet<String>,
+    /// 商品 ID から `products` の位置。2 回目以降はその位置の商品にまとめる。
+    seen: HashMap<String, usize>,
     known: Option<HashMap<String, HashSet<String>>>,
     stopped_early: bool,
     pages: u32,
@@ -395,6 +550,7 @@ pub struct WalkMachine {
     unnamed_files: u32,
     stop: Option<WalkStop>,
     error: String,
+    truncated: bool,
 }
 
 impl WalkMachine {
@@ -412,7 +568,7 @@ impl WalkMachine {
             page: 1,
             last_page: 1,
             products: Vec::new(),
-            seen: HashSet::new(),
+            seen: HashMap::new(),
             known,
             stopped_early: false,
             pages: 0,
@@ -421,6 +577,7 @@ impl WalkMachine {
             unnamed_files: 0,
             stop: None,
             error: String::new(),
+            truncated: false,
         }
     }
 
@@ -492,13 +649,24 @@ impl WalkMachine {
                 new_after_known = true;
             }
             let id = booth_id_of(&product);
-            if id.is_empty() || !self.seen.insert(id) {
+            if id.is_empty() {
+                continue;
+            }
+            if let Some(&at) = self.seen.get(&id) {
+                let existing = &mut self.products[at];
+                let before = count_files(existing);
+                merge_product(existing, &product);
+                let after = count_files(existing);
+                self.files = self.files - before.0 + after.0;
+                self.named_files = self.named_files - before.1 + after.1;
+                self.unnamed_files = self.unnamed_files - before.2 + after.2;
                 continue;
             }
             let (files, named, unnamed) = count_files(&product);
             self.files += files;
             self.named_files += named;
             self.unnamed_files += unnamed;
+            self.seen.insert(id, self.products.len());
             self.products.push(product);
         }
         self.pages += 1;
@@ -507,9 +675,11 @@ impl WalkMachine {
             self.advance_section();
             return;
         }
-        if self.page == 1 {
-            self.last_page = snapshot.last_page.clamp(1, MAX_PAGE);
+        if snapshot.truncated || snapshot.last_page > MAX_PAGE {
+            self.truncated = true;
         }
+        // 2 ページ目以降でページ送りが伸びたときも追う（読んでいる間に増えた分）。
+        self.last_page = self.last_page.max(snapshot.last_page.clamp(1, MAX_PAGE));
         if self.page >= self.last_page {
             self.advance_section();
         } else {
@@ -547,6 +717,7 @@ impl WalkMachine {
             unnamed_files: self.unnamed_files,
             stop: self.stop.clone().unwrap_or(WalkStop::Finished),
             error: self.error.clone(),
+            truncated: self.truncated,
             stopped_early: self.stopped_early,
         }
     }
@@ -619,6 +790,7 @@ mod tests {
             href: href.to_string(),
             products: products.as_array().cloned().unwrap_or_default(),
             last_page,
+            truncated: false,
         }
     }
 
@@ -1074,6 +1246,223 @@ mod tests {
             assert!(!line.contains("sample_body"));
             assert!(!line.contains('?'));
         }
+    }
+
+    #[test]
+    fn age_gate_tokens_need_a_boundary() {
+        assert!(is_age_gate("/age_verification", ""));
+        assert!(is_age_gate("/age-verification", ""));
+        assert!(is_age_gate("/library", "age_check=1"));
+        assert!(is_age_gate("/library", "r18=1"));
+        assert!(is_age_gate("/r18/", ""));
+        assert!(is_age_gate("/r-18/items", ""));
+        assert!(!is_age_gate("/items/hair18", ""));
+        assert!(!is_age_gate("/library", "q=ver18"));
+        assert!(!is_age_gate("/library", "q=color18"));
+        assert!(!is_age_gate("/r180", ""));
+    }
+
+    #[test]
+    fn a_product_seen_again_is_merged_into_the_first_one() {
+        let mut machine = WalkMachine::new();
+        machine.plan().unwrap();
+        machine.accept(snapshot(
+            LIBRARY_PAGE,
+            serde_json::json!([{
+                "boothId": "424242",
+                "title": "サンプル商品",
+                "shop": "",
+                "variations": [{"name": "通常", "owned": true}],
+                "downloads": [
+                    {"filename": "body.unitypackage", "downloadableId": "1001", "variation": "通常"}
+                ]
+            }]),
+            2,
+        ));
+        machine.plan().unwrap();
+        machine.accept(snapshot(
+            "https://accounts.booth.pm/library?page=2",
+            serde_json::json!([{
+                "boothId": "424242",
+                "title": "別の題",
+                "shop": "サンプル店",
+                "variations": [{"name": "通常", "owned": true}, {"name": "追加", "owned": true}],
+                "downloads": [
+                    {"filename": "body.unitypackage", "downloadableId": "1001", "variation": "通常"},
+                    {"filename": "1002", "downloadableId": "1002", "variation": "追加"}
+                ]
+            }]),
+            2,
+        ));
+        let collected = machine.collected();
+        assert_eq!(collected.product_count(), 1);
+        let product = &collected.products[0];
+        assert_eq!(product["title"], "サンプル商品");
+        assert_eq!(product["shop"], "サンプル店");
+        assert_eq!(product["variations"].as_array().unwrap().len(), 2);
+        assert_eq!(product["downloads"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            (
+                collected.files,
+                collected.named_files,
+                collected.unnamed_files
+            ),
+            (2, 1, 1)
+        );
+    }
+
+    #[test]
+    fn a_gift_page_does_not_mark_a_product_already_read_from_the_library() {
+        let mut machine = WalkMachine::new();
+        machine.plan().unwrap();
+        machine.accept(snapshot(
+            LIBRARY_PAGE,
+            serde_json::json!([{"boothId": "424242", "title": "購入品", "downloads": []}]),
+            1,
+        ));
+        machine.plan().unwrap();
+        machine.accept(snapshot(
+            GIFT_PAGE,
+            serde_json::json!([
+                {"boothId": "424242", "title": "購入品", "receivedGift": true,
+                 "downloads": [{"filename": "gift.zip", "downloadableId": "2001"}]},
+                {"boothId": "515151", "title": "もらった品", "receivedGift": true, "downloads": []}
+            ]),
+            1,
+        ));
+        machine.plan().unwrap();
+        machine.accept(snapshot(
+            FREE_PAGE,
+            serde_json::json!([{"boothId": "515151", "title": "もらった品", "isFree": true}]),
+            1,
+        ));
+        let collected = machine.collected();
+        assert_eq!(collected.product_count(), 2);
+        assert!(collected.products[0].get("receivedGift").is_none());
+        assert_eq!(
+            collected.products[0]["downloads"].as_array().unwrap().len(),
+            1
+        );
+        assert_eq!(collected.products[1]["receivedGift"], true);
+        assert_eq!(collected.products[1]["isFree"], true);
+        assert_eq!(collected.files, 1);
+    }
+
+    #[test]
+    fn merging_same_product_unions_adult_and_owned_variations_without_overwriting_paid_flag() {
+        let mut machine = WalkMachine::new();
+        machine.plan().unwrap();
+        machine.accept(snapshot(
+            LIBRARY_PAGE,
+            serde_json::json!([{
+                "boothId": "424242",
+                "title": "有料版と無料版",
+                "isAdult": false,
+                "isFree": false,
+                "descriptionSnippet": "残ってはいけない説明",
+                "category": "3Dキャラクター",
+                "tags": ["VRC"],
+                "variations": [{"name": "通常", "owned": false}],
+                "downloads": []
+            }]),
+            1,
+        ));
+        machine.plan().unwrap();
+        machine.accept(snapshot(GIFT_PAGE, serde_json::json!([]), 1));
+        machine.plan().unwrap();
+        machine.accept(snapshot(
+            FREE_PAGE,
+            serde_json::json!([{
+                "boothId": "424242",
+                "title": "有料版と無料版",
+                "isAdult": true,
+                "isFree": true,
+                "descriptionSnippet": "",
+                "variations": [{"name": "通常", "owned": true}, {"name": "試供品", "owned": false}],
+                "downloads": []
+            }]),
+            1,
+        ));
+        let collected = machine.collected();
+        assert_eq!(collected.product_count(), 1);
+        let merged = &collected.products[0];
+        assert_eq!(merged["isAdult"], true);
+        assert_eq!(merged["isFree"], false);
+        assert_eq!(merged["descriptionSnippet"], "");
+        assert!(merged.get("category").is_none());
+        assert!(merged.get("tags").is_none());
+        assert_eq!(merged["variations"][0]["owned"], true);
+        assert_eq!(merged["variations"][1]["name"], "試供品");
+    }
+
+    #[test]
+    fn the_last_page_can_grow_after_the_first_page() {
+        let cancel = AtomicBool::new(false);
+        let mut opened = Vec::new();
+        drive_library_walk(
+            |url| {
+                opened.push(url.to_string());
+                let href = url.as_str().split('?').next().unwrap_or("").to_string();
+                let last = if url.as_str().contains("/library?page=1") {
+                    2
+                } else if url.as_str().contains("/library?page=2") {
+                    3
+                } else {
+                    1
+                };
+                let id = format!("{}", 400000 + opened.len());
+                Ok(snapshot(
+                    &href,
+                    serde_json::json!([{"boothId": id, "title": "ダミー", "downloads": []}]),
+                    last,
+                ))
+            },
+            |_| {},
+            |_| {},
+            &cancel,
+        );
+        assert_eq!(
+            &opened[..3],
+            &[
+                "https://accounts.booth.pm/library?page=1".to_string(),
+                "https://accounts.booth.pm/library?page=2".to_string(),
+                "https://accounts.booth.pm/library?page=3".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn more_than_two_hundred_pages_is_not_a_complete_walk() {
+        let mut machine = WalkMachine::new();
+        let mut reads = 0;
+        while let Some(planned) = machine.plan() {
+            reads += 1;
+            let mut page = snapshot(
+                planned.url.as_str(),
+                serde_json::json!([{"boothId": format!("{}", 100000 + reads), "title": "ダミー"}]),
+                if planned.section == WalkSection::Library {
+                    200
+                } else {
+                    1
+                },
+            );
+            page.truncated = planned.section == WalkSection::Library;
+            machine.accept(page);
+        }
+        let collected = machine.collected();
+        assert_eq!(reads, 202);
+        assert_eq!(collected.stop, WalkStop::Finished);
+        assert!(collected.truncated);
+        assert!(TRUNCATED_NOTICE.contains("200 ページ"));
+
+        let mut machine = WalkMachine::new();
+        machine.plan().unwrap();
+        machine.accept(snapshot(LIBRARY_PAGE, serde_json::json!([]), 250));
+        assert!(machine.collected().truncated);
+        let mut machine = WalkMachine::new();
+        machine.plan().unwrap();
+        machine.accept(snapshot(LIBRARY_PAGE, serde_json::json!([]), 3));
+        assert!(!machine.collected().truncated);
     }
 
     fn extract_fixture(html: &str, href: &str) -> Value {
