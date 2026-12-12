@@ -90,6 +90,10 @@ jobs:
           - ubuntu-22.04
           - ubuntu-22.04-arm
     runs-on: ${{ matrix.platform }}
+    env:
+      # Trim debuginfo in CI dev/test builds so Linux caches stay small and
+      # do not evict main release caches under GitHub Actions' 10 GB quota.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v7
 
@@ -134,10 +138,12 @@ jobs:
           if (-not (Test-Path -LiteralPath $lld)) { throw "Rust LLD linker not found: $lld" }
           "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" >> $env:GITHUB_ENV
 
+      # Switch the cache key alongside CARGO_PROFILE_DEV_DEBUG so existing
+      # bloated full-debuginfo caches are not restored and re-saved.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: "./src-tauri -> target"
-          key: ${{ runner.arch }}
+          key: ${{ runner.arch }}-dbg-lt
 
       - name: test Rust library
         if: runner.os == 'Windows'

@@ -72,9 +72,8 @@ rm -rf "$native_root"
 
 ## Windows ビルドの高速化
 
-GitHub Actions の Windows x64 ジョブは、Rust ツールチェーンに同梱される LLD (`rust-lld.exe`) をリンクに使用します。
-Release の Windows ビルドだけはさらに `codegen-units = 16` と `lto = "thin"` を適用し、`Cargo.toml` の通常の Release プロファイルは変更しません。
-これにより macOS のビルド設定、NSIS と Tauri Updater の署名フローは従来どおりです。
+`src-tauri/Cargo.toml` の `[profile.release]` は全プラットフォーム共通で `codegen-units = 16` と `lto = "thin"` を使用します。
+GitHub Actions の Windows x64 ジョブ（CI・Release）では、これに加えて Rust ツールチェーンに同梱される LLD (`rust-lld.exe`) をリンクに使用します。ローカルの Windows ビルドでは既定のリンカーを維持しており、NSIS と Tauri Updater の署名フローは従来どおりです。
 
 Windows のローカルビルドでも LLD を試す場合は PowerShell で次のように指定できます（同梱バイナリがあることを確認してください）。
 
@@ -87,7 +86,7 @@ npm run tauri build
 
 この設定は現在の PowerShell セッションにだけ適用されます。元のリンカーに戻す場合は `Remove-Item Env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER` を実行してください。
 異なるリンカーやコンパイル設定は Cargo のキャッシュを一部再構築するため、初回ビルドでは速度差が見えにくい場合があります。
-変更前後の比較は同じ条件で複数回実行してください。Windows Release の高速化設定を試すには、Windows で `$env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '16'`、`$env:CARGO_PROFILE_RELEASE_LTO = 'thin'` を追加します。
+変更前後の比較は同じ条件で複数回実行してください。
 
 ## 開発実行と画面見本
 
@@ -130,7 +129,7 @@ cargo test --release --manifest-path src-tauri/Cargo.toml --lib navigation_timin
 - `NAV_BENCH_SIZES` で商品数（既定 `300,1000,2000`）を変えられます。`NAV_BENCH_PLAIN=1` を付けると、アセット更新の対象なしの組も測ります（既定は全商品を対象にした組だけ）。`NAV_BENCH_RUNS` は各計測の回数で、中央値を出します。
 - `NAV_BENCH_DUMP=<フォルダ>` を付けると、各コマンドの出力 JSON を書き出します。一時フォルダのパスは `<tmp>` に置き換わるので、変更の前後で書き出して突き合わせれば、表示する内容が変わっていないことを確かめられます。
 - 件数と商品の選択肢は SQL で読み、スナップショットから作った結果と一致することをこの計測の中でも確かめます。
-- 合成データで測った時間は、実際のライブラリや Windows の WebView2 での体感とは別です。Windows 配布版と同じ設定で測るときは `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` と `CARGO_PROFILE_RELEASE_LTO=thin` を付けます。
+- 合成データで測った時間は、実際のライブラリや Windows の WebView2 での体感とは別です。`[profile.release]` は全プラットフォーム共通で `codegen-units = 16`・`lto = "thin"` になっているため、上のコマンドそのまま配布版と同じ最適化設定で測れます。
 
 ## macOSのネイティブ配置テスト
 
