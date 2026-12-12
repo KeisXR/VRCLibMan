@@ -19,6 +19,7 @@ pub struct ImportReceipt {
 pub struct IntegrationStatus {
     pub mode: String,
     pub paired: bool,
+    pub library_complete: bool,
     pub expected_extension_version: String,
     pub extension_version: Option<String>,
     pub extension_last_seen_at: Option<String>,
@@ -55,15 +56,32 @@ pub fn status(connection: &Connection) -> Result<IntegrationStatus, String> {
     let receipt = |key| -> Result<Option<ImportReceipt>, String> {
         Ok(read(connection, key)?.and_then(|text| serde_json::from_str(&text).ok()))
     };
+    let extension_import = receipt("extension_import")?;
+    let browser_import = receipt("browser_import")?;
+    // 取り込み履歴は途中で止まった全取得や 1 件だけの取り込みでも残るため、最後まで
+    // 読み切ったときだけ立つ印で判断する。ここを誤って true にすると新着確認が既知の商品で
+    // 止まり、読めていない残りの商品を取りこぼす。
+    let library_complete = read(connection, "library_walk_complete")?.as_deref() == Some("1");
     Ok(IntegrationStatus {
         mode: mode.into(),
         paired: read(connection, "extension_origin")?.is_some_and(|value| !value.is_empty()),
+        library_complete,
         expected_extension_version: manifest["version"].as_str().unwrap_or_default().into(),
         extension_version: read(connection, "extension_version")?.filter(|value| !value.is_empty()),
         extension_last_seen_at: read(connection, "extension_last_seen_at")?,
-        extension_import: receipt("extension_import")?,
-        browser_import: receipt("browser_import")?,
+        extension_import,
+        browser_import,
     })
+}
+
+pub fn mark_library_complete(connection: &Connection) -> Result<(), String> {
+    write(connection, "library_walk_complete", "1")
+}
+
+/// 途中で止まった巡回の結果を取り込んだとき、次の新着確認が取り込んだ商品で止まって
+/// 読めなかった残りを取りこぼさないよう、次はすべて取り込むように戻す。
+pub fn clear_library_complete(connection: &Connection) -> Result<(), String> {
+    write(connection, "library_walk_complete", "0")
 }
 
 pub fn set_mode(connection: &mut Connection, mode: &str) -> Result<(), String> {
@@ -205,5 +223,36 @@ mod tests {
         record_extension_seen(&conn, Some("token/invalid")).unwrap();
         assert!(status(&conn).unwrap().extension_version.is_none());
         assert!(status(&conn).unwrap().extension_last_seen_at.is_some());
+    }
+
+    #[test]
+    fn library_complete_follows_only_the_finished_walk_marker() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            .unwrap();
+        assert!(!status(&conn).unwrap().library_complete);
+        mark_library_complete(&conn).unwrap();
+        assert!(status(&conn).unwrap().library_complete);
+        clear_library_complete(&conn).unwrap();
+        assert!(!status(&conn).unwrap().library_complete);
+
+        let conn2 = Connection::open_in_memory().unwrap();
+        conn2
+            .execute_batch("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            .unwrap();
+        let report = ImportReport {
+            inserted: 1,
+            updated: 0,
+            unchanged: 0,
+            skipped: 0,
+            variations: 0,
+            downloads: 0,
+            unnamed_downloads: 0,
+            warnings: vec![],
+        };
+        // 途中で止まった全取得や 1 件だけの取り込みでも履歴は残るので、履歴だけでは全取得済みにしない。
+        record_import(&conn2, "browser", &report).unwrap();
+        record_import(&conn2, "extension", &report).unwrap();
+        assert!(!status(&conn2).unwrap().library_complete);
     }
 }

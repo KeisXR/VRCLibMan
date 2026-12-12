@@ -1,3 +1,4 @@
+import { selectImportTarget } from "./importNav";
 import { scrollParent, selectSettingsTarget } from "./settingsNav";
 
 /**
@@ -107,6 +108,7 @@ function reveal(node: HTMLElement, alive: () => boolean) {
 export function jumpToAppLocation(href: string, target?: string, fallback?: string) {
   const ticket = ++generation;
   if (href === "#/settings") selectSettingsTarget(target ?? fallback);
+  if (href === "#/import") selectImportTarget(target ?? fallback);
   window.location.hash = href;
   if (!target && !fallback) return;
   // 利用者が自分でスクロール・操作したら、こちらからは動かさない。

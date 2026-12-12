@@ -737,3 +737,70 @@ mod adult_text_tests {
         );
     }
 }
+
+pub(crate) fn known_library_files(
+    connection: &Connection,
+) -> Result<HashMap<String, HashSet<String>>, String> {
+    let mut map: HashMap<String, HashSet<String>> = HashMap::new();
+    {
+        let mut statement = connection.prepare("SELECT booth_id FROM products").sql()?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .sql()?;
+        for booth_id in rows {
+            map.entry(booth_id.sql()?).or_default();
+        }
+    }
+    {
+        let mut statement = connection
+            .prepare("SELECT booth_id, downloadable_id, filename FROM product_files")
+            .sql()?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .sql()?;
+        for row in rows {
+            let (booth_id, downloadable_id, filename) = row.sql()?;
+            let entry = map.entry(booth_id).or_default();
+            if let Some(key) = crate::library_walk::download_identity_key_parts(
+                downloadable_id.as_deref(),
+                &filename,
+            ) {
+                entry.insert(key);
+            }
+        }
+    }
+    Ok(map)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn known_library_files_collects_products_and_download_keys() {
+        let mut connection = open_memory().unwrap();
+        import_export_json(
+            &mut connection,
+            r#"{"products": [
+                {"boothId": "7709100", "title": "商品A", "downloads": [
+                    {"filename": "a.zip", "downloadableId": "101"},
+                    {"filename": "b.zip"}
+                ]},
+                {"boothId": "7709101", "title": "商品B"}
+            ]}"#,
+        )
+        .unwrap();
+        let known = known_library_files(&connection).unwrap();
+        assert_eq!(
+            known.get("7709100").unwrap(),
+            &HashSet::from(["id:101".to_string(), "name:b.zip".to_string()])
+        );
+        assert!(known.get("7709101").unwrap().is_empty());
+    }
+}

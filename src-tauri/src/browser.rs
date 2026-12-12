@@ -1361,7 +1361,7 @@ pub async fn download_one_file(
     }
 }
 
-const WALK_CANCELLED: &str = "ライブラリ全取得を中止しました";
+const WALK_CANCELLED: &str = "ライブラリの取り込みを中止しました";
 pub const WALK_LOGIN_NOTICE: &str = "ログインの期限が切れているか、ライブラリのページではありません。内蔵ブラウザでログインしてから、もう一度実行してください";
 
 static WALK_CANCEL: AtomicBool = AtomicBool::new(false);
@@ -1454,6 +1454,14 @@ pub struct LibraryWalkReport {
     pub unchanged: u32,
     /// 最後まで読めたので、続けて未分類の分類を始めた（`auto_classify`）。
     pub classifying: bool,
+    /// 既知商品までで打ち切る新着確認モードで実行したか。
+    pub incremental: bool,
+    /// 既知かつファイル一覧が変わっていない商品に当たって途中で停止したか。
+    pub stopped_early: bool,
+    /// 新着確認のあとに続けてスキャンした手元ファイル件数。
+    pub scanned_files: u32,
+    /// 上のスキャンで新しく商品と結び付けた件数。
+    pub linked_files: u32,
 }
 
 fn walk_page_script() -> String {
@@ -2046,6 +2054,14 @@ async fn read_library_page(
 
 /// ライブラリ、ギフト、無料ダウンロードを 1 ページずつ読む。移動と eval は IPC の外で行う。ファイルは受け取らない。
 pub async fn import_library(app: AppHandle) -> Result<LibraryWalkReport, String> {
+    import_library_with_mode(app, false).await
+}
+
+/// `incremental` が true のとき、登録済み商品かつファイル一覧に増分がない商品に当たった時点で各一覧を打ち切る。
+pub async fn import_library_with_mode(
+    app: AppHandle,
+    incremental: bool,
+) -> Result<LibraryWalkReport, String> {
     browser_enabled(&app)?;
     if download_job_armed() {
         return Err(db::BROWSER_BUSY_MESSAGE.into());
@@ -2063,9 +2079,24 @@ pub async fn import_library(app: AppHandle) -> Result<LibraryWalkReport, String>
             .map_err(|_| "データベースをロックできません".to_string())?;
         Duration::from_millis(db::booth_page_interval_ms(&connection)?)
     };
+    let known = if incremental {
+        with_db(&app, |connection| db::known_library_files(connection)).await?
+    } else {
+        std::collections::HashMap::new()
+    };
+    let effective_incremental = incremental && !known.is_empty();
+    let mode_label = if effective_incremental {
+        "ライブラリの新着確認"
+    } else {
+        "ライブラリ全取得"
+    };
     WALK_CANCEL.store(false, Ordering::SeqCst);
-    browser_log(&app, "ライブラリ全取得を開始");
-    let mut machine = WalkMachine::new();
+    browser_log(&app, &format!("{mode_label}を開始"));
+    let mut machine = if effective_incremental {
+        WalkMachine::new_incremental(known)
+    } else {
+        WalkMachine::new()
+    };
     loop {
         if walk_cancel_requested() {
             machine.cancel();
@@ -2124,9 +2155,14 @@ pub async fn import_library(app: AppHandle) -> Result<LibraryWalkReport, String>
         updated: 0,
         unchanged: 0,
         classifying: false,
+        incremental: effective_incremental,
+        stopped_early: collected.stopped_early,
+        scanned_files: 0,
+        linked_files: 0,
     };
+    let authoritative = !effective_incremental && collected.stop == WalkStop::Finished;
+    let finished_walk_stop = collected.stop.clone();
     if !collected.products.is_empty() {
-        let authoritative = collected.stop == WalkStop::Finished;
         let json = export_json(serde_json::Value::Array(collected.products));
         let app_for_db = app.clone();
         let imported = tauri::async_runtime::spawn_blocking(move || {
@@ -2137,6 +2173,11 @@ pub async fn import_library(app: AppHandle) -> Result<LibraryWalkReport, String>
                 .map_err(|_| "データベースをロックできません".to_string())?;
             let report = db::import_export_json_with_mode(&mut connection, &json, authoritative)?;
             let _ = crate::integration::record_import(&connection, "browser", &report);
+            if authoritative {
+                let _ = crate::integration::mark_library_complete(&connection);
+            } else if finished_walk_stop != WalkStop::Finished {
+                let _ = crate::integration::clear_library_complete(&connection);
+            }
             Ok::<_, String>(report)
         })
         .await
@@ -2144,6 +2185,21 @@ pub async fn import_library(app: AppHandle) -> Result<LibraryWalkReport, String>
         report.inserted = imported.inserted;
         report.updated = imported.updated;
         report.unchanged = imported.unchanged;
+    } else if effective_incremental && collected.stop == WalkStop::Finished {
+        let _ = with_db(&app, |connection| {
+            let empty = crate::model::ImportReport {
+                inserted: 0,
+                updated: 0,
+                unchanged: 0,
+                skipped: 0,
+                variations: 0,
+                downloads: 0,
+                unnamed_downloads: 0,
+                warnings: Vec::new(),
+            };
+            crate::integration::record_import(connection, "browser", &empty)
+        })
+        .await;
     }
     let summary = final_counts_line(
         report.products,
@@ -2151,25 +2207,28 @@ pub async fn import_library(app: AppHandle) -> Result<LibraryWalkReport, String>
         report.named_files,
         report.unnamed_files,
     );
-    browser_log(&app, &format!("ライブラリ全取得 {summary}"));
+    browser_log(&app, &format!("{mode_label} {summary}"));
     if report.cancelled {
-        browser_log(&app, "ライブラリ全取得を中止しました");
+        browser_log(&app, &format!("{mode_label}を中止しました"));
     } else if report.notice == WALK_LOGIN_NOTICE {
-        browser_log(&app, "ログインが必要なので、ライブラリ全取得を止めました");
+        browser_log(
+            &app,
+            &format!("ログインが必要なので、{mode_label}を止めました"),
+        );
     } else if report.notice == db::BROWSER_AGE_MESSAGE {
         browser_log(
             &app,
-            "年齢確認は自動では通過しないので、ライブラリ全取得を止めました",
+            &format!("年齢確認は自動では通過しないので、{mode_label}を止めました"),
         );
     } else if !report.notice.is_empty() {
-        browser_log(&app, "ライブラリ全取得を止めました");
+        browser_log(&app, &format!("{mode_label}を止めました"));
     }
     let skip_detail = report.cancelled || report.notice == db::BROWSER_AGE_MESSAGE;
     if !skip_detail {
         match fill_public_details(&app, &progress).await? {
             DetailFill::Done => {}
             DetailFill::Cancelled => {
-                browser_log(&app, "ライブラリ全取得を中止しました");
+                browser_log(&app, &format!("{mode_label}を中止しました"));
                 report.cancelled = true;
             }
             DetailFill::Stopped => {
@@ -2548,7 +2607,7 @@ async fn order_then_library_pause(app: &AppHandle) -> Duration {
 pub(crate) const PURCHASED_FILE_PAGES: u32 = 3;
 
 pub(crate) const PURCHASED_FILES_UNSUPPORTED: &str =
-    "この OS では、インポートの「ライブラリ全取得」で購入したファイルを読み込んでください";
+    "この OS では、インポート画面から BOOTH のライブラリを取り込んでください";
 
 /// 購入した商品のファイル一覧を、隠した子 WebView で BOOTH のライブラリから読む。表示中のタブは動かさない。
 /// ライブラリを 1 ページ目から順に、探す商品がそろうか `max_pages` まで読み、並列にしない。
@@ -2900,7 +2959,7 @@ enum DetailFill {
     Stopped,
 }
 
-pub const DETAIL_STOPPED_NOTICE: &str = "BOOTH の公開情報の確認を途中で止めました。次の「ライブラリ全取得」で続きから確認します。今すぐ分類するときは「2. 分類」の「未分類を分類」を押してください";
+pub const DETAIL_STOPPED_NOTICE: &str = "BOOTH の公開情報の確認を途中で止めました。次回の取り込みで続きから確認します。今すぐ分類するときはインポート画面の「まとめて分類」を押してください";
 
 async fn fill_public_details(
     app: &AppHandle,

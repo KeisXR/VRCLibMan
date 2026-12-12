@@ -37,7 +37,7 @@ import { sidebarAvatarCurrent } from "./sidebarAvatars";
 import { useUnityOpen } from "./components/UnityOpenDialog";
 import { DownloadsProvider, useDownloadBoard } from "./useDownloads";
 import { AssetUpdatePrompt } from "./components/AssetUpdatePrompt";
-import type { LibraryStats } from "./types";
+import type { AssetUpdateStatus, LibraryStats } from "./types";
 import {
   EMPTY_PROGRESS,
   applyProgress,
@@ -110,6 +110,13 @@ interface ShellValue {
   setSearchQuery: (query: string) => void;
   /** True when the sidebar search input is currently visible (expanded sidebar). */
   sidebarSearchVisible?: boolean;
+  /** アセット更新の現在の状態と手動確認（サイドバーのボタンと共有する）。 */
+  assetUpdate?: {
+    status: AssetUpdateStatus | null;
+    running: boolean;
+    run: () => Promise<void>;
+    refresh: () => void;
+  };
 }
 
 const ShellContext = createContext<ShellValue | null>(null);
@@ -501,9 +508,18 @@ export default function App() {
   const layout = useAppLayout(browseKind !== null || avatarGenreId !== null || settingsColumn, rightPanel);
   const collapsed = layout.railCollapsed;
   const sidebarSearchVisible = !collapsed;
+  const assetUpdateValue = useMemo(
+    () => ({
+      status: assetUpdate.status,
+      running: assetUpdate.running,
+      run: assetUpdate.run,
+      refresh: assetUpdate.refresh,
+    }),
+    [assetUpdate.status, assetUpdate.running, assetUpdate.run, assetUpdate.refresh],
+  );
   const shell = useMemo<ShellValue>(
-    () => ({ revision, refresh, notify, fail, builtinBrowser, refreshAccount, workInProgress: working, progressBoard, searchQuery, setSearchQuery, sidebarSearchVisible }),
-    [revision, refresh, notify, fail, builtinBrowser, refreshAccount, working, progressBoard, searchQuery, sidebarSearchVisible],
+    () => ({ revision, refresh, notify, fail, builtinBrowser, refreshAccount, workInProgress: working, progressBoard, searchQuery, setSearchQuery, sidebarSearchVisible, assetUpdate: assetUpdateValue }),
+    [revision, refresh, notify, fail, builtinBrowser, refreshAccount, working, progressBoard, searchQuery, sidebarSearchVisible, assetUpdateValue],
   );
   const { setGenreCollapsed, genreCollapsedSaved } = layout;
   const toggleGenre = useCallback(() => setGenreCollapsed(!genreCollapsedSaved), [setGenreCollapsed, genreCollapsedSaved]);

@@ -3,7 +3,7 @@
 //! 既定は 1 秒、250ms は明示的な高速設定のみ。ファイルは取りに行かない。
 
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use url::Url;
@@ -109,6 +109,7 @@ pub struct CollectedWalk {
     pub unnamed_files: u32,
     pub stop: WalkStop,
     pub error: String,
+    pub stopped_early: bool,
 }
 
 impl CollectedWalk {
@@ -330,12 +331,64 @@ fn booth_id_of(product: &Value) -> String {
     }
 }
 
+/// 差分クロールで配布ファイルの一致判定に使う識別キー。
+/// `downloadable_id` を優先し、無ければ `filename` を使う。どちらも空なら `None`。
+pub fn download_identity_key_parts(
+    downloadable_id: Option<&str>,
+    filename: &str,
+) -> Option<String> {
+    if let Some(id) = downloadable_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return Some(format!("id:{id}"));
+    }
+    let name = filename.trim();
+    if !name.is_empty() {
+        return Some(format!("name:{name}"));
+    }
+    None
+}
+
+fn download_identity_key(download: &Value) -> Option<String> {
+    let id = download
+        .get("downloadableId")
+        .or_else(|| download.get("downloadable_id"))
+        .and_then(|value| value.as_str());
+    let filename = download
+        .get("filename")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    download_identity_key_parts(id, filename)
+}
+
+/// 登録済み商品であり、かつページ上の配布ファイルがすべて既知のものなら差分クロールを打ち切る。
+/// 同じ商品の別バリエーションを買い足したときは新しいファイルが含まれるため false になり、取り込む。
+pub fn should_stop_on_known(product: &Value, known: &HashMap<String, HashSet<String>>) -> bool {
+    let id = booth_id_of(product);
+    if id.is_empty() {
+        return false;
+    }
+    let Some(known_files) = known.get(&id) else {
+        return false;
+    };
+    let Some(downloads) = product.get("downloads").and_then(|value| value.as_array()) else {
+        return true;
+    };
+    downloads
+        .iter()
+        .filter_map(download_identity_key)
+        .all(|key| known_files.contains(&key))
+}
+
 pub struct WalkMachine {
     section_index: usize,
     page: u32,
     last_page: u32,
     products: Vec<Value>,
     seen: HashSet<String>,
+    known: Option<HashMap<String, HashSet<String>>>,
+    stopped_early: bool,
     pages: u32,
     files: u32,
     named_files: u32,
@@ -346,12 +399,22 @@ pub struct WalkMachine {
 
 impl WalkMachine {
     pub fn new() -> Self {
+        Self::with_known(None)
+    }
+
+    pub fn new_incremental(known: HashMap<String, HashSet<String>>) -> Self {
+        Self::with_known(Some(known))
+    }
+
+    fn with_known(known: Option<HashMap<String, HashSet<String>>>) -> Self {
         Self {
             section_index: 0,
             page: 1,
             last_page: 1,
             products: Vec::new(),
             seen: HashSet::new(),
+            known,
+            stopped_early: false,
             pages: 0,
             files: 0,
             named_files: 0,
@@ -412,7 +475,22 @@ impl WalkMachine {
             self.advance_section();
             return;
         }
+        // 差分クロールでは既知の商品に当たってもページの残りは読み切り、既知の商品より
+        // 後ろに新しい商品が無かったページでだけこの一覧を打ち切る。「購入したファイルを
+        // 読み込む」などで個別に登録した商品が、同時に買った未登録の商品より上に並ぶこと
+        // があるため、最初の既知で止めると下の新着を取りこぼす。
+        let mut saw_known = false;
+        let mut new_after_known = false;
         for product in incoming {
+            if let Some(ref known) = self.known
+                && should_stop_on_known(&product, known)
+            {
+                saw_known = true;
+                continue;
+            }
+            if saw_known {
+                new_after_known = true;
+            }
             let id = booth_id_of(&product);
             if id.is_empty() || !self.seen.insert(id) {
                 continue;
@@ -424,6 +502,11 @@ impl WalkMachine {
             self.products.push(product);
         }
         self.pages += 1;
+        if saw_known && !new_after_known {
+            self.stopped_early = true;
+            self.advance_section();
+            return;
+        }
         if self.page == 1 {
             self.last_page = snapshot.last_page.clamp(1, MAX_PAGE);
         }
@@ -464,6 +547,7 @@ impl WalkMachine {
             unnamed_files: self.unnamed_files,
             stop: self.stop.clone().unwrap_or(WalkStop::Finished),
             error: self.error.clone(),
+            stopped_early: self.stopped_early,
         }
     }
 
@@ -1028,5 +1112,182 @@ process.stdout.write(JSON.stringify({ products, lastPage }));
             String::from_utf8_lossy(&output.stderr)
         );
         serde_json::from_slice(&output.stdout).expect("extract.js の結果")
+    }
+
+    fn drive_with_machine<R>(mut machine: WalkMachine, mut read: R) -> (CollectedWalk, Vec<String>)
+    where
+        R: FnMut(&Url) -> Result<PageSnapshot, String>,
+    {
+        let mut opened = Vec::new();
+        loop {
+            let Some(planned) = machine.plan() else {
+                break;
+            };
+            opened.push(planned.url.to_string());
+            match read(&planned.url) {
+                Ok(snapshot) => machine.accept(snapshot),
+                Err(err) => {
+                    machine.fail(err);
+                    break;
+                }
+            }
+            if machine.stopped() {
+                break;
+            }
+        }
+        (machine.collected(), opened)
+    }
+
+    #[test]
+    fn incremental_walk_stops_section_on_known_unchanged_product() {
+        let mut known = HashMap::new();
+        known.insert("200".to_string(), HashSet::from(["id:9002".to_string()]));
+        known.insert("300".to_string(), HashSet::new());
+
+        let (collected, opened) = drive_with_machine(WalkMachine::new_incremental(known), |url| {
+            let path = url.path();
+            if path == "/library" {
+                Ok(snapshot(
+                    LIBRARY_PAGE,
+                    serde_json::json!([
+                        {"boothId": "100", "title": "新着A", "downloads": [{"filename": "a.zip", "downloadableId": "9001"}]},
+                        {"boothId": "200", "title": "既知B", "downloads": [{"filename": "b.zip", "downloadableId": "9002"}]},
+                        {"boothId": "300", "title": "既知C", "downloads": []}
+                    ]),
+                    5,
+                ))
+            } else if path == "/library/gifts" {
+                Ok(snapshot(
+                    GIFT_PAGE,
+                    serde_json::json!([
+                        {"boothId": "300", "title": "既知ギフト", "downloads": []}
+                    ]),
+                    2,
+                ))
+            } else {
+                Ok(snapshot(FREE_PAGE, serde_json::json!([]), 1))
+            }
+        });
+
+        assert_eq!(collected.stop, WalkStop::Finished);
+        assert!(collected.stopped_early);
+        assert_eq!(collected.pages, 3);
+        assert_eq!(opened.len(), 3, "どのセクションも 2 ページ目へ進まない");
+        let ids: Vec<_> = collected.products.iter().map(booth_id_of).collect();
+        assert_eq!(ids, vec!["100"]);
+    }
+
+    #[test]
+    fn incremental_walk_reads_on_when_a_new_product_follows_a_known_one() {
+        // 同時に買った 1 件だけを先に個別登録した場合など、既知の商品の下に未登録の商品がある。
+        let mut known = HashMap::new();
+        known.insert("200".to_string(), HashSet::from(["id:9002".to_string()]));
+        known.insert("300".to_string(), HashSet::new());
+
+        let (collected, opened) = drive_with_machine(WalkMachine::new_incremental(known), |url| {
+            let page = url
+                .query_pairs()
+                .find(|(key, _)| key == "page")
+                .map(|(_, value)| value.into_owned())
+                .unwrap_or_else(|| "1".to_string());
+            match (url.path(), page.as_str()) {
+                ("/library", "1") => Ok(snapshot(
+                    LIBRARY_PAGE,
+                    serde_json::json!([
+                        {"boothId": "200", "title": "先に個別登録", "downloads": [{"filename": "b.zip", "downloadableId": "9002"}]},
+                        {"boothId": "101", "title": "同時購入の未登録", "downloads": [{"filename": "d.zip", "downloadableId": "9101"}]}
+                    ]),
+                    5,
+                )),
+                ("/library", "2") => Ok(snapshot(
+                    url.as_str(),
+                    serde_json::json!([
+                        {"boothId": "102", "title": "次のページの未登録", "downloads": []},
+                        {"boothId": "300", "title": "既知", "downloads": []}
+                    ]),
+                    5,
+                )),
+                _ => Ok(snapshot(url.as_str(), serde_json::json!([]), 1)),
+            }
+        });
+
+        assert_eq!(collected.stop, WalkStop::Finished);
+        assert!(collected.stopped_early);
+        let ids: Vec<_> = collected.products.iter().map(booth_id_of).collect();
+        assert_eq!(ids, vec!["101", "102"]);
+        assert!(
+            !opened.iter().any(|url| url.contains("page=3")),
+            "既知で終わったページの先へは進まない: {opened:?}"
+        );
+    }
+
+    #[test]
+    fn incremental_walk_keeps_known_product_with_newly_purchased_file() {
+        let mut known = HashMap::new();
+        known.insert("200".to_string(), HashSet::from(["id:9001".to_string()]));
+        known.insert("300".to_string(), HashSet::from(["id:9003".to_string()]));
+
+        let (collected, opened) = drive_with_machine(WalkMachine::new_incremental(known), |url| {
+            let path = url.path();
+            if path == "/library" {
+                Ok(snapshot(
+                    LIBRARY_PAGE,
+                    serde_json::json!([
+                        {
+                            "boothId": "200",
+                            "title": "別バージョン追加購入",
+                            "downloads": [
+                                {"filename": "v1.zip", "downloadableId": "9001"},
+                                {"filename": "v2.zip", "downloadableId": "9002"}
+                            ]
+                        },
+                        {
+                            "boothId": "300",
+                            "title": "変化なし既知",
+                            "downloads": [{"filename": "c.zip", "downloadableId": "9003"}]
+                        }
+                    ]),
+                    4,
+                ))
+            } else {
+                Ok(snapshot(url.as_str(), serde_json::json!([]), 1))
+            }
+        });
+
+        assert_eq!(collected.stop, WalkStop::Finished);
+        assert!(collected.stopped_early);
+        assert_eq!(opened.len(), 3);
+        let ids: Vec<_> = collected.products.iter().map(booth_id_of).collect();
+        assert_eq!(ids, vec!["200"]);
+    }
+
+    #[test]
+    fn incremental_walk_stops_immediately_when_first_entry_of_each_section_is_known() {
+        let mut known = HashMap::new();
+        known.insert("1".to_string(), HashSet::from(["name:one.zip".to_string()]));
+        known.insert("2".to_string(), HashSet::from(["id:20".to_string()]));
+        known.insert("3".to_string(), HashSet::new());
+
+        let (collected, opened) = drive_with_machine(WalkMachine::new_incremental(known), |url| {
+            let id = match url.path() {
+                "/library" => ("1", serde_json::json!([{"filename": "one.zip"}])),
+                "/library/gifts" => (
+                    "2",
+                    serde_json::json!([{"filename": "two.zip", "downloadableId": "20"}]),
+                ),
+                _ => ("3", serde_json::json!([])),
+            };
+            Ok(snapshot(
+                url.as_str(),
+                serde_json::json!([{"boothId": id.0, "title": "既知", "downloads": id.1}]),
+                10,
+            ))
+        });
+
+        assert_eq!(collected.stop, WalkStop::Finished);
+        assert!(collected.stopped_early);
+        assert_eq!(collected.pages, 3);
+        assert_eq!(opened.len(), 3);
+        assert!(collected.products.is_empty());
     }
 }

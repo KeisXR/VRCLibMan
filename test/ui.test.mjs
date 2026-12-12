@@ -235,12 +235,17 @@ test("setup, import and version flows with synthetic local data", async (t) => {
         await route("#/import");
         await wait(() => text().includes("最後の受信:"));
         assert.deepEqual(
+          [...document.querySelectorAll("main .import-card h2")].map((h) => h.textContent),
+          ["BOOTH の更新", "PC のファイルを結び付ける"],
+        );
+        assert.deepEqual(
           [
             ...document.querySelectorAll("main .settings-section > header h2"),
           ].map((h) => h.textContent),
-          ["1. BOOTH から読み込む", "2. 分類", "3. 手元のファイル", "商品の管理", "その他"],
+          ["商品の管理", "詳細・メンテナンス"],
         );
-        assert.ok(text().includes("決まらない商品はタイトルと説明から分類します"));
+        assert.ok(text().includes("持っているアセットの更新を確認"));
+        await click(button("管理・詳細"));
         const drop = document.querySelector(".drop");
         assert.ok(drop.closest("details"));
         assert.ok(!drop.closest("details").hasAttribute("open"));
@@ -305,8 +310,10 @@ test("setup, import and version flows with synthetic local data", async (t) => {
           await delay();
         });
         await wait(() => text().includes("直前の JSON インポート結果"));
-        assert.ok(text().includes("無料商品を登録"));
         assert.ok(button("サムネイルを保存"));
+        await click(button("取り込み・更新"));
+        await click(button("無料 URL を追加"));
+        await wait(() => text().includes("無料商品を登録"));
       },
     );
 
@@ -1219,7 +1226,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
           await delay();
         });
         await route("#/import");
-        await wait(() => button("ライブラリ全取得", document.querySelector("main")));
+        await wait(() => button("新しい商品を取り込む", document.querySelector("main")));
         assert.ok(!button("このページをインポート", document.querySelector("main")));
         await wait(() => !document.querySelector("main").textContent.includes("ペアリング"));
         assert.ok(!document.querySelector("main").textContent.includes("拡張機能の使い方・受信履歴"));
@@ -1229,7 +1236,7 @@ test("setup, import and version flows with synthetic local data", async (t) => {
         assert.ok(document.querySelector("main").textContent.includes("年齢制限の商品は確認しません"));
         assert.ok(document.querySelector("main").textContent.includes("BOOTHへのアクセス間隔"));
         await route("#/browser");
-        await wait(() => button("ライブラリ全取得", document.querySelector("main")));
+        await wait(() => button("新しい商品を取り込む", document.querySelector("main")));
         await route("#/import");
         await wait(() => document.querySelector(".account-menu .account-pill"));
         await click(document.querySelector(".account-menu .account-pill"));
@@ -1243,7 +1250,8 @@ test("setup, import and version flows with synthetic local data", async (t) => {
           await delay();
         });
         await wait(() => document.querySelector("main").textContent.includes("拡張機能の使い方・受信履歴"));
-        assert.ok(!button("ライブラリ全取得", document.querySelector("main")));
+        assert.ok(!button("新しい商品を取り込む", document.querySelector("main")));
+        assert.ok(!button("すべて再取得", document.querySelector("main")));
       },
     );
     await t.test("genre move menu pins a product and can be undone from the notice", async () => {
